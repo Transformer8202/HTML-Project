@@ -158,6 +158,7 @@ button.suite-primary:hover:not(:disabled){background:linear-gradient(135deg,#3b8
 .pill.skipped{border-color:#445269;color:#b2c1d6;background:#161e2b}
 .pill.action{border-color:var(--amber-line);color:var(--amber);background:var(--amber-bg)}
 .pill.running{border-color:#3b82f6;color:#93c5fd;background:#0f203d}
+.pill.timeout{border-color:#d97706;color:#fde68a;background:#3a1610}
 details.suite-steps-box{background:var(--panel-soft);border:1px solid var(--line);border-radius:10px;overflow:hidden}
 details.suite-steps-box > summary{list-style:none;cursor:pointer;padding:8px 12px;display:flex;align-items:center;justify-content:space-between;gap:8px;font-size:.83rem;font-weight:600;color:#cfe2f8;user-select:none}
 details.suite-steps-box > summary::-webkit-details-marker{display:none}
@@ -602,7 +603,7 @@ details.suite-steps-box > summary:hover{background:#121e30}
   const STALE_LOCK_MIN_AGE_MS = 20000;  // Minimum heartbeat age before manual strict-IDB override prompt is offered (never proves death!)
   const LOCK_LIVENESS_CHANNEL_NAME = 'ejs-proof-v63-lock-liveness';
   const EXPECTED_ABC = 'ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad';
-  const RUN_SCOPED_KEYS = ['t5-paths', 't8-evidence', 't9-evidence', 'committed-slots', 'switch-transitions', 'pending-launch', 'pending-launch-auth', 'reload-perm-check', 'last-exit-trace', 'consumed-exit-loads', 'confirmed-dir-handle', 'state-restore-history', 'suite-state', 'suite-verified-cache'];
+  const RUN_SCOPED_KEYS = ['t5-paths', 't8-evidence', 't9-evidence', 'committed-slots', 'switch-transitions', 'pending-launch', 'pending-launch-auth', 'reload-perm-check', 'last-exit-trace', 'consumed-exit-loads', 'confirmed-dir-handle', 'state-restore-history', 'suite-state', 'suite-verified-cache', 'suite-uncertain-mutation'];
   const TAB_ID = 'tab-' + Math.random().toString(16).slice(2, 10) + '-' + Date.now().toString(36);
   const PAGE_LOAD_ID = 'load-' + Math.random().toString(16).slice(2, 10) + '-' + Date.now().toString(36);
 
@@ -714,11 +715,15 @@ details.suite-steps-box > summary:hover{background:#121e30}
   let uiReady = false;                  // Prevents UI sync from running before all state & handlers finish initializing
   const SUITE_STATE_KEY = 'suite-state';
   const SUITE_VERIFIED_CACHE_KEY = 'suite-verified-cache';
-  const SUITE_VERIFIER_SCHEMA_VERSION = 'v4.3.10-orchestrator-1';
+  const SUITE_UNCERTAIN_MUTATION_KEY = 'suite-uncertain-mutation';
+  const SUITE_VERIFIER_SCHEMA_VERSION = 'v4.3.10-orchestrator-3';
   let suiteRunning = false;
   let suiteStarting = false;
   let suiteCancelRequested = false;
   let suiteReloadScheduled = false;
+  let suitePendingOperation = null;     // Non-null while an async auto step (e.g. T0/T1a/T2) has not yet settled in THIS page context
+  let suiteUncertainMutation = null;    // Persistent fail-closed safety state when a reload interrupts an unsettled/timed-out operation
+  let suiteReconciliationBusy = false;  // Single-flight guard for read-only reconciliation
   let suiteActiveState = null;
   let suiteVerifiedCache = {};
   let selfVec = null;                   // Computed inside boot() so T0 never triggers UI sync during top-level init
@@ -3833,21 +3838,30 @@ details.suite-steps-box > summary:hover{background:#121e30}
     }
   }
 
+  function isUncertainMutationBlocked() {
+    return !!(
+      (suiteUncertainMutation && suiteUncertainMutation.active === true) ||
+      (suiteActiveState && suiteActiveState.status === 'UNCERTAIN_MUTATION_BLOCKED') ||
+      (suiteActiveState && suiteActiveState.uncertainMutation && suiteActiveState.uncertainMutation.active === true)
+    );
+  }
+
   function setWriteControlsDisabled(disabled) {
-    const activeSession = !!(launched || launchInProgress || slotSwitchReloading);
-    const blocked = disabled || activeSession || runIdentityConflictBlocked;
+    const uncertainBlocked = isUncertainMutationBlocked();
+    const activeSession = !!(launched || launchInProgress || slotSwitchReloading || (suitePendingOperation && !suitePendingOperation.settled));
+    const blocked = disabled || activeSession || uncertainBlocked || runIdentityConflictBlocked;
     $('btnRunT1a').disabled = blocked;
     $('btnReloadPerm').disabled = blocked || !!(manualHeldLock && !manualHeldLock.released);
     $('btnRunT2').disabled = blocked;
     $('btnLockHold').disabled = blocked || manualLockBusy || !!(manualHeldLock && !manualHeldLock.released);
     $('btnLockTryCommit').disabled = blocked;
     $('btnLaunchProof').disabled = blocked;
-    $('btnPickProofFolder').disabled = activeSession;
-    $('btnPickProofRom').disabled = activeSession;
+    $('btnPickProofFolder').disabled = activeSession || uncertainBlocked;
+    $('btnPickProofRom').disabled = activeSession || uncertainBlocked;
     $('btnRequestRW').disabled = activeSession;
     $('chkConfirmPhysicalDir').disabled = !dirValidation.valid || activeSession;
-    $('btnCleanProofLS').disabled = activeSession;
-    $('btnNewRun').disabled = activeSession;
+    $('btnCleanProofLS').disabled = activeSession || uncertainBlocked;
+    $('btnNewRun').disabled = activeSession || uncertainBlocked;
     if (typeof syncRedesignedUI === 'function') syncRedesignedUI();
   }
 
@@ -3993,6 +4007,10 @@ details.suite-steps-box > summary:hover{background:#121e30}
 
   // --- Finding #1: T3 Real Slot Hold + Contested commitSlotGeneration() + Disk Unchanged Check ---
   $('btnLockHold').addEventListener('click', async () => {
+    if (isUncertainMutationBlocked()) {
+      status('Blocked manual lock hold (fail-closed): uncertain-mutation safety state is active after reload — complete explicit read-only reconciliation first.', 'bad');
+      return;
+    }
     if (isT9bFixtureStaged()) {
       const msg = 'Blocked manual lock hold: T9b synthetic SRAM fixture is staged in Slot C — complete T9b Step 2 (Clear Verified Slot C SRAM) first.';
       log(msg);
@@ -4058,6 +4076,10 @@ details.suite-steps-box > summary:hover{background:#121e30}
   });
 
   $('btnLockTryCommit').addEventListener('click', async () => {
+    if (isUncertainMutationBlocked()) {
+      status('Blocked T3 contested commit (fail-closed): uncertain-mutation safety state is active after reload — complete explicit read-only reconciliation first.', 'bad');
+      return;
+    }
     if (isT9bFixtureStaged()) {
       const msg = 'Blocked T3 contested commit: T9b synthetic SRAM fixture is staged in Slot C — complete T9b Step 2 first.';
       log(msg);
@@ -4175,6 +4197,10 @@ details.suite-steps-box > summary:hover{background:#121e30}
   });
 
   $('btnForceClearLock').addEventListener('click', async () => {
+    if (isUncertainMutationBlocked()) {
+      status('Blocked Force-Clear Stale Lock (fail-closed): uncertain-mutation safety state is active after reload — complete explicit read-only reconciliation first.', 'bad');
+      return;
+    }
     if (isT9bFixtureStaged()) {
       const msg = 'Blocked Force-Clear Stale Lock: T9b synthetic SRAM fixture is staged in Slot C — complete T9b Step 2 (Clear Verified Slot C SRAM) first.';
       log(msg);
@@ -4341,6 +4367,10 @@ details.suite-steps-box > summary:hover{background:#121e30}
   }
 
   $('btnManualResumeSwitch').addEventListener('click', async () => {
+    if (isUncertainMutationBlocked()) {
+      status('Blocked manual switch resume (fail-closed): uncertain-mutation safety state is active after reload — complete explicit read-only reconciliation first.', 'bad');
+      return;
+    }
     if (isT9bFixtureStaged()) {
       const msg = 'Blocked manual switch resume: T9b synthetic SRAM fixture is staged in Slot C — complete T9b Step 2 first.';
       log(msg);
@@ -4483,6 +4513,10 @@ details.suite-steps-box > summary:hover{background:#121e30}
   });
 
   $('btnRecoverTransition').addEventListener('click', async () => {
+    if (isUncertainMutationBlocked()) {
+      status('Blocked Recover Abandoned Transition (fail-closed): uncertain-mutation safety state is active after reload — complete explicit read-only reconciliation first.', 'bad');
+      return;
+    }
     if (isT9bFixtureStaged()) {
       const msg = 'Blocked Recover Abandoned Transition: T9b synthetic SRAM fixture is staged in Slot C — complete T9b Step 2 (Clear Verified Slot C SRAM) first.';
       log(msg);
@@ -5577,6 +5611,10 @@ details.suite-steps-box > summary:hover{background:#121e30}
   }
 
   async function launchProofMode(mode, restoreMode, testT6Seed, verifiedSwitchTransition = null) {
+    if (isUncertainMutationBlocked()) {
+      status('Blocked launch (fail-closed): uncertain-mutation safety state is active after reload — complete explicit read-only reconciliation first.', 'bad');
+      return;
+    }
     if (isT9bFixtureStaged()) {
       status('Blocked launch: T9b synthetic SRAM fixture is staged in Slot C — complete T9b Step 2 first.', 'bad');
       return;
@@ -6300,6 +6338,7 @@ details.suite-steps-box > summary:hover{background:#121e30}
   }
 
   function getSessionWriteBlockReason(ignoreOpToken = null) {
+    if (isUncertainMutationBlocked()) return 'uncertain-mutation safety state is active after reload — explicit read-only reconciliation required';
     if (!launched || !gameWasStarted || !ejsInitCompleted) return 'emulator session is not yet initialized';
     if (slotSwitchReloading) return 'slot-switch reload is in progress';
     if (sessionSafetyFailed) return `hard safety failure latched (${sessionSafetyFailureReason})`;
@@ -6321,6 +6360,7 @@ details.suite-steps-box > summary:hover{background:#121e30}
   }
 
   function getSlotSwitchBlockReason() {
+    if (isUncertainMutationBlocked()) return 'uncertain-mutation safety state is active after reload — explicit read-only reconciliation required';
     if (slotSwitchReloading) return 'slot-switch reload is already in progress';
     if (!launched || !gameWasStarted || !ejsInitCompleted) return 'EmulatorJS initialization has not completed (gameWasStarted && ejsInitCompleted required)';
     if (isT9bFixtureStaged()) return 'T9b synthetic SRAM fixture is staged in Slot C — complete Step 2 (Clear Verified Slot C SRAM) before switching slots';
@@ -6332,9 +6372,10 @@ details.suite-steps-box > summary:hover{background:#121e30}
   }
 
   function updateSessionWriteButtons() {
-    const busy = !!(stateRestoreBusy || activeMutationOp || slotSwitchReloading);
+    const uncertainBlocked = isUncertainMutationBlocked();
+    const busy = !!(stateRestoreBusy || activeMutationOp || slotSwitchReloading || (suitePendingOperation && !suitePendingOperation.settled) || suiteReconciliationBusy);
     const initialized = !!(launched && gameWasStarted && ejsInitCompleted);
-    const hardFailed = !!sessionSafetyFailed;
+    const hardFailed = !!(sessionSafetyFailed || uncertainBlocked);
     const canSwitchNoWrite = (getSlotSwitchBlockReason() === null);
     const canWrite = (getSessionWriteBlockReason() === null);
     $('btnCaptureActive').disabled = !canWrite;
@@ -6398,8 +6439,8 @@ details.suite-steps-box > summary:hover{background:#121e30}
       $('btnPickProofFolder').disabled = true;
       $('btnPickProofRom').disabled = true;
     } else if (!launched && !launchInProgress && !slotSwitchReloading) {
-      $('btnForceClearLock').disabled = manualLockBusy;
-      $('btnRecoverTransition').disabled = manualLockBusy;
+      $('btnForceClearLock').disabled = manualLockBusy || uncertainBlocked || busy;
+      $('btnRecoverTransition').disabled = manualLockBusy || uncertainBlocked || busy;
     }
     if (typeof updateT9bStageStatusUI === 'function') updateT9bStageStatusUI();
     if (busy || hardFailed || fixtureStaged) {
@@ -9837,11 +9878,15 @@ details.suite-steps-box > summary:hover{background:#121e30}
   });
   // Cross-tab safe New Run: atomically refuses if ANY tab holds a slot lock or active transition.
   $('btnNewRun').addEventListener('click', async () => {
+    if (isUncertainMutationBlocked()) {
+      status('Blocked Start Fresh Test Run (fail-closed): uncertain-mutation safety state is active after reload — complete explicit read-only reconciliation first.', 'bad');
+      return;
+    }
     if (isT9bFixtureStaged()) {
       status('Blocked Start Fresh Test Run: T9b synthetic SRAM fixture is staged in Slot C — complete T9b Step 2 first.', 'bad');
       return;
     }
-    if (launched || launchInProgress || slotSwitchReloading || (manualHeldLock && !manualHeldLock.released)) {
+    if (launched || launchInProgress || slotSwitchReloading || suiteRunning || suiteReconciliationBusy || (suitePendingOperation && !suitePendingOperation.settled) || (manualHeldLock && !manualHeldLock.released)) {
       status('Blocked: cannot start a fresh test run while an emulator session or manual slot lock is active.', 'bad');
       log('Blocked New Run request: active session or held manual lock.');
       return;
@@ -9860,6 +9905,7 @@ details.suite-steps-box > summary:hover{background:#121e30}
       cachedCommittedSlots = {};
       suiteActiveState = null;
       suiteVerifiedCache = {};
+      suiteUncertainMutation = null;
       delete report.diagnosticSuite;
       renderResults();
       if (typeof renderSuiteUI === 'function') renderSuiteUI();
@@ -9902,6 +9948,10 @@ details.suite-steps-box > summary:hover{background:#121e30}
   }
 
   $('btnManualCompleteT1b').addEventListener('click', async () => {
+    if (isUncertainMutationBlocked()) {
+      status('Blocked T1b completion (fail-closed): uncertain-mutation safety state is active after reload — complete explicit read-only reconciliation first.', 'bad');
+      return;
+    }
     if (isT9bFixtureStaged()) {
       status('Blocked T1b completion: T9b synthetic SRAM fixture is staged in Slot C — complete T9b Step 2 first.', 'bad');
       return;
@@ -9947,8 +9997,12 @@ details.suite-steps-box > summary:hover{background:#121e30}
     }
   });
 
-  $('btnRunT1a').addEventListener('click', runT1a);
+  $('btnRunT1a').addEventListener('click', () => { if (isUncertainMutationBlocked()) { status('Blocked T1a (fail-closed): uncertain-mutation safety state is active after reload — complete explicit read-only reconciliation first.', 'bad'); return; } return runT1a(); });
   $('btnReloadPerm').addEventListener('click', async () => {
+    if (isUncertainMutationBlocked()) {
+      status('Blocked T1b reload (fail-closed): uncertain-mutation safety state is active after reload — complete explicit read-only reconciliation first.', 'bad');
+      return;
+    }
     if (isT9bFixtureStaged()) {
       status('Blocked T1b reload: T9b synthetic SRAM fixture is staged in Slot C — complete T9b Step 2 first.', 'bad');
       return;
@@ -9983,11 +10037,15 @@ details.suite-steps-box > summary:hover{background:#121e30}
       status('T1b reload setup failed (fail-closed): ' + (e && e.message ? e.message : String(e)), 'bad');
     }
   });
-  $('btnRunT2').addEventListener('click', runT2);
+  $('btnRunT2').addEventListener('click', () => { if (isUncertainMutationBlocked()) { status('Blocked T2 (fail-closed): uncertain-mutation safety state is active after reload — complete explicit read-only reconciliation first.', 'bad'); return; } return runT2(); });
   $('btnLaunchProof').addEventListener('click', () => launchProofMode($('selMode').value, $('selRestore').value, $('chkTestT6').checked));
 
   // Fail-closed, race-safe Clear Proof LocalStorage using atomic cross-tab cleanup lease + pending T10 preservation + strict key allowlist
   $('btnCleanProofLS').addEventListener('click', async () => {
+    if (isUncertainMutationBlocked()) {
+      status('Blocked Clear Proof LocalStorage (fail-closed): uncertain-mutation safety state is active after reload — complete explicit read-only reconciliation first.', 'bad');
+      return;
+    }
     if (isT9bFixtureStaged()) {
       status('Blocked Clear Proof LocalStorage: T9b synthetic SRAM fixture is staged in Slot C — complete T9b Step 2 first.', 'bad');
       return;
@@ -10734,42 +10792,108 @@ details.suite-steps-box > summary:hover{background:#121e30}
 
 
   // ============================================================================
-  // v4.3.10 Unified One-Button Diagnostic Suite Orchestrator
+  // v4.3.10 Unified One-Button Diagnostic Suite Orchestrator (Revision 3)
   // - Single-flight sequential state machine covering Preflight + T0..T10 & subtests
-  // - Strict identity-bound prior-evidence reuse (never mislabels reused PASS as newly run)
-  // - Preserves all safety latches, mutation leases, fail-closed restore checks, and T9b guards
+  // - Fail-closed timeout monitoring (zero Promise.race): retains mutation lease
+  //   until actual settlement in the current page context
+  // - Pending-operation reload safety: detects reload during unsettled/timed-out op,
+  //   records operationOutcome='UNKNOWN', originalOperationStillPending=null,
+  //   executionMode='interrupted_by_reload', and latches persistent
+  //   UNCERTAIN_MUTATION_BLOCKED until explicit read-only reconciliation succeeds
+  // - Strict prerequisite enforcement, optional T5a/T8b & contingency T9b catalog
   // - Zero destructive cleanup, zero automatic restore dispatch/retry, zero pagehide FS calls
   // ============================================================================
 
   const SUITE_STEP_DEFS = [
-    { id: 'PREFLIGHT', title: 'Preflight & Storage/Permissions', risk: 'read_only', timeoutMs: 10000, reusable: false, prereqs: [], mode: 'auto' },
-    { id: 'T0',  title: 'T0: SHA-256 Self-Test & ROM/Core Identity', risk: 'read_only', timeoutMs: 15000, reusable: false, prereqs: ['PREFLIGHT'], mode: 'auto' },
-    { id: 'T1a', title: 'T1a: file:// 512KB Write & Readback', risk: 'proof_fs_write', timeoutMs: 20000, reusable: true, prereqs: ['T0'], mode: 'auto_prelaunch' },
-    { id: 'T1b', title: 'T1b: Reload RW Permission Persistence', risk: 'reload_lifecycle', timeoutMs: 20000, reusable: true, prereqs: ['T1a'], mode: 'guided_reload' },
-    { id: 'T2',  title: 'T2: Recovery Semantics (5 Cases + Provenance)', risk: 'proof_fs_write', timeoutMs: 30000, reusable: true, prereqs: ['T0'], mode: 'auto_prelaunch' },
-    { id: 'T3',  title: 'T3: Cross-Tab Real Slot Lock & Commit Gate', risk: 'cross_tab_manual', timeoutMs: 0, reusable: true, prereqs: ['T0'], mode: 'manual_two_tab' },
-    { id: 'T4',  title: 'T4: saveDatabaseLoaded & Pre-callMain Path', risk: 'launch_observed', timeoutMs: 0, reusable: true, prereqs: ['T0'], mode: 'observed_on_launch' },
-    { id: 'T5',  title: 'T5 & T5a: getSaveFilePath() Slot Isolation', risk: 'launch_observed', timeoutMs: 0, reusable: true, prereqs: ['T0'], mode: 'observed_multi_launch' },
-    { id: 'T6',  title: 'T6: save-save-interval Override After loadSettings()', risk: 'launch_observed', timeoutMs: 0, reusable: true, prereqs: ['T0'], mode: 'observed_on_launch' },
-    { id: 'T7',  title: 'T7: Full Input Lock (Key + Pad + Virtual)', risk: 'launch_observed', timeoutMs: 0, reusable: true, prereqs: ['T0'], mode: 'observed_on_launch' },
-    { id: 'T8',  title: 'T8 / T8a / T8b: State Restore, Corrupt Safety & Confirm', risk: 'gated_restore_manual', timeoutMs: 0, reusable: true, prereqs: ['T6', 'T7'], mode: 'gated_manual' },
-    { id: 'T9a', title: 'T9a: Two-Slot A→B→A Switch Round-Trip', risk: 'gated_switch_manual', timeoutMs: 0, reusable: true, prereqs: ['T5', 'T8'], mode: 'gated_manual' },
-    { id: 'T9b', title: 'T9b: Blank Slot C & Synthetic SRAM Clear', risk: 'slot_c_sram_mutating', timeoutMs: 0, reusable: true, prereqs: ['T0'], mode: 'slot_c_guided' },
-    { id: 'T10', title: 'T10: Fresh Exit / beforeunload / pagehide Trace', risk: 'tab_close_lifecycle', timeoutMs: 0, reusable: true, prereqs: ['T0'], mode: 'tab_close_manual' }
+    { id: 'PREFLIGHT', title: 'Preflight & Storage/Permissions', required: true, risk: 'read_only', timeoutMs: 10000, reusable: false, prereqs: [], mode: 'auto' },
+    { id: 'T0',  title: 'T0: SHA-256 Self-Test & ROM/Core Identity', required: true, risk: 'read_only', timeoutMs: 15000, reusable: false, prereqs: ['PREFLIGHT'], mode: 'auto' },
+    { id: 'T1a', title: 'T1a: file:// 512KB Write & Readback', required: true, risk: 'proof_fs_write', timeoutMs: 20000, reusable: true, prereqs: ['T0'], mode: 'auto_prelaunch' },
+    { id: 'T1b', title: 'T1b: Reload RW Permission Persistence', required: true, risk: 'reload_lifecycle', timeoutMs: 20000, reusable: true, prereqs: ['T1a'], mode: 'guided_reload' },
+    { id: 'T2',  title: 'T2: Recovery Semantics (5 Cases + Provenance)', required: true, risk: 'proof_fs_write', timeoutMs: 30000, reusable: true, prereqs: ['T0'], mode: 'auto_prelaunch' },
+    { id: 'T3',  title: 'T3: Cross-Tab Real Slot Lock & Commit Gate', required: true, risk: 'cross_tab_manual', timeoutMs: 0, reusable: true, prereqs: ['T0'], mode: 'manual_two_tab' },
+    { id: 'T4',  title: 'T4: saveDatabaseLoaded & Pre-callMain Path', required: true, risk: 'launch_observed', timeoutMs: 0, reusable: true, prereqs: ['T0'], mode: 'observed_on_launch' },
+    { id: 'T5',  title: 'T5: getSaveFilePath() Slot Isolation (T5a optional)', required: true, risk: 'launch_observed', timeoutMs: 0, reusable: true, prereqs: ['T0'], mode: 'observed_multi_launch', optionalSubtests: ['T5a'] },
+    { id: 'T6',  title: 'T6: save-save-interval Override After loadSettings()', required: true, risk: 'launch_observed', timeoutMs: 0, reusable: true, prereqs: ['T0'], mode: 'observed_on_launch' },
+    { id: 'T7',  title: 'T7: Full Input Lock (Key + Pad + Virtual)', required: true, risk: 'launch_observed', timeoutMs: 0, reusable: true, prereqs: ['T0'], mode: 'observed_on_launch' },
+    { id: 'T8',  title: 'T8 & T8a: State Restore, Corrupt Safety & Confirm (T8b optional)', required: true, risk: 'gated_restore_manual', timeoutMs: 0, reusable: true, prereqs: ['T6', 'T7'], mode: 'gated_manual', optionalSubtests: ['T8b'] },
+    { id: 'T9a', title: 'T9a: Two-Slot A→B→A Switch Round-Trip', required: true, risk: 'gated_switch_manual', timeoutMs: 0, reusable: true, prereqs: ['T5', 'T8'], mode: 'gated_manual' },
+    { id: 'T9b', title: 'T9b: Blank Slot C & Synthetic SRAM Clear', required: true, risk: 'slot_c_sram_mutating', timeoutMs: 0, reusable: true, prereqs: ['T0'], mode: 'slot_c_guided', contingencyControls: ['btnT9bRecoverSlotC'] },
+    { id: 'T10', title: 'T10: Fresh Exit / beforeunload / pagehide Trace', required: true, risk: 'tab_close_lifecycle', timeoutMs: 0, reusable: true, prereqs: ['T0'], mode: 'tab_close_manual' }
   ];
+
+  const SUITE_OPERATION_OUTCOMES = {
+    NOT_RUN: { code: 'NOT_RUN', label: 'Not executed' },
+    SETTLED_SUCCESS: { code: 'SETTLED_SUCCESS', label: 'Operation settled successfully' },
+    SETTLED_ERROR: { code: 'SETTLED_ERROR', label: 'Operation settled with an error' },
+    UNKNOWN: { code: 'UNKNOWN', label: 'Operation interrupted; outcome unknown' },
+    PENDING_CURRENT_CONTEXT: { code: 'PENDING_CURRENT_CONTEXT', label: 'Operation still pending in the current page context' }
+  };
+
+  const SUITE_OPTIONAL_AND_CONTINGENCY_CATALOG = {
+    optionalDiagnostics: [
+      {
+        id: 'T5a',
+        parentStepId: 'T5',
+        classification: 'optional',
+        requiredForParentPass: false,
+        requiredForSuitePass: false,
+        controlLocation: 'Setup -> Launch Mode (t5a-A / t5a-B)',
+        rationale: 'Confirms EJS_gameName alone is ignored when fileName is identical; T5 passes on distinct approved Slot A and Slot B paths.'
+      },
+      {
+        id: 'T8b',
+        parentStepId: 'T8',
+        classification: 'optional',
+        requiredForParentPass: false,
+        requiredForSuitePass: false,
+        controlLocation: 'Advanced Details -> Group 4 (btnProbeImportSrmA)',
+        rationale: 'Standalone Slot A SRM-only probe is not required by T8 verification (btnMarkM1) and marks non-Slot-A sessions read-only; raw SRAM clearing is verified separately by T9b on Slot C.'
+      }
+    ],
+    contingencyControls: [
+      {
+        id: 'T9b_SLOT_C_RECOVERY',
+        parentStepId: 'T9b',
+        classification: 'contingency_only',
+        requiredForParentPass: false,
+        requiredForSuitePass: false,
+        controlId: 'btnT9bRecoverSlotC',
+        controlLocation: 'Advanced Details -> Group 4 (Recover Blank Slot C SRAM — Slot C Only)',
+        rationale: 'Strictly an explicit contingency recovery control for Slot C after a stale boot audit or T9b failure; never part of the normal diagnostic suite happy path and never auto-invoked.'
+      }
+    ]
+  };
+
+  function setStepOperationOutcome(rec, outcomeCode, stillPendingVal) {
+    const info = SUITE_OPERATION_OUTCOMES[outcomeCode] || SUITE_OPERATION_OUTCOMES.UNKNOWN;
+    rec.operationOutcome = info.code;
+    rec.operationOutcomeLabel = info.label;
+    rec.originalOperationStillPending = stillPendingVal;
+  }
 
   function createEmptySuiteStepRecord(def) {
     return {
       id: def.id,
       title: def.title,
+      required: def.required !== false,
       risk: def.risk,
       mode: def.mode,
       prereqs: def.prereqs.slice(),
+      optionalSubtests: Array.isArray(def.optionalSubtests) ? def.optionalSubtests.slice() : [],
+      contingencyControls: Array.isArray(def.contingencyControls) ? def.contingencyControls.slice() : [],
       timeoutMs: def.timeoutMs,
       status: 'UNTESTED',
       executionMode: 'untested',
       executedInCurrentSuite: false,
       reusedEvidence: null,
+      blockedByPrereqs: null,
+      timedOut: false,
+      operationOutcome: SUITE_OPERATION_OUTCOMES.NOT_RUN.code,
+      operationOutcomeLabel: SUITE_OPERATION_OUTCOMES.NOT_RUN.label,
+      originalOperationStillPending: false,
+      cooperativeCancelSupported: false,
+      lateSettlement: null,
+      interruptedOperation: null,
       startedAt: null,
       completedAt: null,
       durationMs: null,
@@ -10802,6 +10926,9 @@ details.suite-steps-box > summary:hover{background:#121e30}
       currentStepId: null,
       lastPageLoadId: PAGE_LOAD_ID,
       reloadPendingForStep: null,
+      pendingTimeoutStepId: null,
+      inFlightOperation: null,
+      uncertainMutation: null,
       safetyStopReason: null,
       skippedSteps: {},
       lifecycleDiagnostics: null,
@@ -10869,6 +10996,10 @@ details.suite-steps-box > summary:hover{background:#121e30}
       t9bSafetyLatched,
       nonT9bSafetyFailed,
       t9bFixtureStaged: isT9bFixtureStaged(),
+      suitePendingOperationActive: !!(suitePendingOperation && !suitePendingOperation.settled),
+      suitePendingOperationStepId: (suitePendingOperation && !suitePendingOperation.settled) ? suitePendingOperation.stepId : null,
+      uncertainMutationBlocked: isUncertainMutationBlocked(),
+      uncertainMutationStepId: suiteUncertainMutation && suiteUncertainMutation.active ? suiteUncertainMutation.stepId : null,
       priorRestoreFailureObserved: hasPriorRestoreFailure,
       lastRestoreFailureSummary,
       sameFilenameReloadHypothesisNote: 'Hypothesis recorded (not assumed root cause): replacing a local file:// HTML artifact in place under the same filename and reloading may interact with browser/EmulatorJS startup timing; pre-dispatch frame advancement remains strictly fail-closed.'
@@ -10914,6 +11045,53 @@ details.suite-steps-box > summary:hover{background:#121e30}
     return true;
   }
 
+  function isStepSatisfiedForPrereq(prereqId, st) {
+    const pRec = (st && st.steps && st.steps[prereqId]) ? st.steps[prereqId] : null;
+    if (!pRec) return false;
+    if (pRec.status === 'PASS') return true;
+    if (pRec.status === 'PREVIOUSLY VERIFIED / REUSED' && pRec.reusedEvidence) {
+      const rv = pRec.reusedEvidence;
+      if (activeRun && rv.runId && rv.runId !== activeRun.runId) return false;
+      if (romIdentity && rv.romSha256 && rv.romSha256 !== romIdentity.sha256) return false;
+      if (coreIdentity && rv.coreSha256 && rv.coreSha256 !== coreIdentity.sha256) return false;
+      if (rv.harnessVersion && rv.harnessVersion !== HARNESS_VERSION && rv.source !== 'idb:t5-paths' && rv.source !== 'idb:t9-evidence') {
+        return false;
+      }
+      return true;
+    }
+    return false;
+  }
+
+  // Enforces SUITE_STEP_DEFS[].prereqs strictly:
+  // Only PASS and valid PREVIOUSLY VERIFIED / REUSED satisfy required predecessors.
+  // SKIPPED, FAIL, TIMEOUT, BLOCKED, INCONCLUSIVE, UNTESTED, RUNNING, and NEEDS USER ACTION do NOT.
+  function evaluateStepPrerequisites(def, st) {
+    const unsatisfied = [];
+    const reqList = Array.isArray(def.prereqs) ? def.prereqs : [];
+    for (const prereqId of reqList) {
+      if (!isStepSatisfiedForPrereq(prereqId, st)) {
+        const pRec = (st && st.steps && st.steps[prereqId]) ? st.steps[prereqId] : null;
+        unsatisfied.push({
+          id: prereqId,
+          status: pRec ? pRec.status : 'UNTESTED'
+        });
+      }
+    }
+    return {
+      satisfied: unsatisfied.length === 0,
+      unsatisfied
+    };
+  }
+
+  async function persistUncertainMutationState() {
+    if (!activeRun) return;
+    try {
+      await writeScopedState(SUITE_UNCERTAIN_MUTATION_KEY, suiteUncertainMutation);
+    } catch (e) {
+      log('Uncertain-mutation safety state persistence warning: ' + (e && e.message ? e.message : String(e)));
+    }
+  }
+
   async function persistSuiteState() {
     if (!suiteActiveState || !activeRun) return;
     suiteActiveState.updatedAt = new Date().toISOString();
@@ -10921,6 +11099,7 @@ details.suite-steps-box > summary:hover{background:#121e30}
     suiteActiveState.romSha256 = romIdentity ? romIdentity.sha256 : suiteActiveState.romSha256;
     suiteActiveState.coreSha256 = coreIdentity ? coreIdentity.sha256 : suiteActiveState.coreSha256;
     suiteActiveState.lastPageLoadId = PAGE_LOAD_ID;
+    suiteActiveState.uncertainMutation = suiteUncertainMutation;
     refreshConsolidatedSuiteReport();
     try {
       await writeScopedState(SUITE_STATE_KEY, suiteActiveState);
@@ -10932,9 +11111,12 @@ details.suite-steps-box > summary:hover{background:#121e30}
   function computeSuiteCountsAndOverallStatus(st, opts = {}) {
     const counts = {
       total: SUITE_STEP_DEFS.length,
+      requiredTotal: 0,
+      optionalTotal: 0,
       pass: 0,
       reused: 0,
       fail: 0,
+      timeout: 0,
       inconclusive: 0,
       blocked: 0,
       skipped: 0,
@@ -10942,24 +11124,42 @@ details.suite-steps-box > summary:hover{background:#121e30}
       untested: 0,
       executedInCurrentSuite: 0
     };
+    let allRequiredSatisfied = true;
     for (const def of SUITE_STEP_DEFS) {
+      const isReq = def.required !== false;
+      if (isReq) counts.requiredTotal++;
+      else counts.optionalTotal++;
       const rec = (st && st.steps && st.steps[def.id]) ? st.steps[def.id] : createEmptySuiteStepRecord(def);
       if (rec.executedInCurrentSuite) counts.executedInCurrentSuite++;
       if (rec.status === 'PASS') counts.pass++;
       else if (rec.status === 'PREVIOUSLY VERIFIED / REUSED') counts.reused++;
       else if (rec.status === 'FAIL') counts.fail++;
+      else if (rec.status === 'TIMEOUT') counts.timeout++;
       else if (rec.status === 'INCONCLUSIVE') counts.inconclusive++;
       else if (rec.status === 'BLOCKED') counts.blocked++;
       else if (rec.status === 'SKIPPED') counts.skipped++;
       else if (rec.status === 'NEEDS USER ACTION') counts.needsUserAction++;
       else counts.untested++;
+
+      if (isReq) {
+        const stepOk = isStepSatisfiedForPrereq(def.id, st);
+        const prereqOk = evaluateStepPrerequisites(def, st).satisfied;
+        if (!stepOk || !prereqOk) allRequiredSatisfied = false;
+      }
     }
 
+    const hasPendingOp = !!(suitePendingOperation && !suitePendingOperation.settled);
     let overallStatus = 'IDLE';
     if (sessionSafetyFailed || (st && st.status === 'SAFETY_STOP')) {
       overallStatus = 'SAFETY_STOP';
+    } else if (isUncertainMutationBlocked()) {
+      overallStatus = 'UNCERTAIN_MUTATION_BLOCKED';
+    } else if ((hasPendingOp && suitePendingOperation.timedOut) || (st && st.status === 'TIMEOUT_BLOCKED')) {
+      overallStatus = 'TIMEOUT / BLOCKED';
     } else if (suiteRunning && !opts.ignoreRunningFlag) {
       overallStatus = 'RUNNING';
+    } else if (counts.timeout > 0) {
+      overallStatus = 'TIMEOUT / BLOCKED';
     } else if (st && st.status === 'PAUSED_FOR_RELOAD') {
       overallStatus = 'PAUSED_FOR_RELOAD';
     } else if (counts.fail > 0) {
@@ -10972,26 +11172,92 @@ details.suite-steps-box > summary:hover{background:#121e30}
       overallStatus = 'INCOMPLETE';
     } else if (counts.inconclusive > 0) {
       overallStatus = 'INCONCLUSIVE';
-    } else if ((counts.pass + counts.reused) === counts.total) {
+    } else if (allRequiredSatisfied && (counts.pass + counts.reused) >= counts.requiredTotal) {
       overallStatus = 'PASS';
     }
-    return { counts, overallStatus };
+    return { counts, overallStatus, allRequiredSatisfied };
+  }
+
+  function buildOperationOutcomeBreakdown(orderedSteps) {
+    const breakdown = {
+      settledSuccess: [],
+      settledError: [],
+      interruptedOutcomeUnknown: [],
+      pendingCurrentContext: []
+    };
+    for (const s of orderedSteps) {
+      if (s.operationOutcome === 'SETTLED_SUCCESS') {
+        breakdown.settledSuccess.push({
+          stepId: s.id,
+          status: s.status,
+          originalOperationStillPending: s.originalOperationStillPending,
+          label: SUITE_OPERATION_OUTCOMES.SETTLED_SUCCESS.label
+        });
+      } else if (s.operationOutcome === 'SETTLED_ERROR') {
+        breakdown.settledError.push({
+          stepId: s.id,
+          status: s.status,
+          originalOperationStillPending: s.originalOperationStillPending,
+          error: s.error || null,
+          label: SUITE_OPERATION_OUTCOMES.SETTLED_ERROR.label
+        });
+      } else if (s.operationOutcome === 'UNKNOWN' || s.executionMode === 'interrupted_by_reload') {
+        breakdown.interruptedOutcomeUnknown.push({
+          stepId: s.id,
+          status: s.status,
+          executionMode: s.executionMode,
+          operationOutcome: 'UNKNOWN',
+          originalOperationStillPending: s.originalOperationStillPending,
+          interruptedOperation: s.interruptedOperation || null,
+          label: SUITE_OPERATION_OUTCOMES.UNKNOWN.label
+        });
+      } else if (s.operationOutcome === 'PENDING_CURRENT_CONTEXT' || s.originalOperationStillPending === true) {
+        breakdown.pendingCurrentContext.push({
+          stepId: s.id,
+          status: s.status,
+          originalOperationStillPending: true,
+          timedOut: !!s.timedOut,
+          label: SUITE_OPERATION_OUTCOMES.PENDING_CURRENT_CONTEXT.label
+        });
+      }
+    }
+    return breakdown;
   }
 
   function refreshConsolidatedSuiteReport() {
-    if (!suiteActiveState) return;
-    const { counts, overallStatus } = computeSuiteCountsAndOverallStatus(suiteActiveState);
-    const orderedSteps = SUITE_STEP_DEFS.map(def => suiteActiveState.steps[def.id] || createEmptySuiteStepRecord(def));
-    const startedMs = suiteActiveState.startedAt ? Date.parse(suiteActiveState.startedAt) : NaN;
-    const endMs = suiteActiveState.completedAt ? Date.parse(suiteActiveState.completedAt) : Date.now();
+    if (!suiteActiveState && !suiteUncertainMutation) return;
+    const st = suiteActiveState || createFreshSuiteState(false);
+    const { counts, overallStatus, allRequiredSatisfied } = computeSuiteCountsAndOverallStatus(st);
+    const orderedSteps = SUITE_STEP_DEFS.map(def => st.steps[def.id] || createEmptySuiteStepRecord(def));
+    const startedMs = st.startedAt ? Date.parse(st.startedAt) : NaN;
+    const endMs = st.completedAt ? Date.parse(st.completedAt) : Date.now();
     const totalDurationMs = Number.isFinite(startedMs) ? Math.max(0, endMs - startedMs) : null;
 
     const requiredUserActions = orderedSteps
       .filter(s => s.status === 'NEEDS USER ACTION' && s.requiredUserAction)
       .map(s => ({ stepId: s.id, action: s.requiredUserAction }));
 
+    const pendingTimeoutOp = suitePendingOperation ? {
+      stepId: suitePendingOperation.stepId,
+      operationType: suitePendingOperation.operationType,
+      startedAt: suitePendingOperation.startedAtIso,
+      timeoutMs: suitePendingOperation.timeoutMs,
+      timedOut: !!suitePendingOperation.timedOut,
+      timedOutAt: suitePendingOperation.timedOutAtIso || null,
+      settled: !!suitePendingOperation.settled,
+      settledAt: suitePendingOperation.settledAtIso || null,
+      operationOutcome: suitePendingOperation.settled
+        ? (suitePendingOperation.settledError ? 'SETTLED_ERROR' : 'SETTLED_SUCCESS')
+        : 'PENDING_CURRENT_CONTEXT',
+      originalOperationStillPending: !suitePendingOperation.settled,
+      settledOutcome: suitePendingOperation.settledOutcome || null,
+      settledError: suitePendingOperation.settledError ? (suitePendingOperation.settledError.message || String(suitePendingOperation.settledError)) : null,
+      mutationLeaseHeld: !!(suitePendingOperation.opLease && suitePendingOperation.opLease.owned && activeMutationOp === suitePendingOperation.opLease.token),
+      cooperativeCancelSupported: !!suitePendingOperation.cooperativeCancelSupported
+    } : null;
+
     report.diagnosticSuite = {
-      suiteId: suiteActiveState.suiteId,
+      suiteId: st.suiteId,
       schemaVersion: SUITE_VERIFIER_SCHEMA_VERSION,
       harnessVersion: HARNESS_VERSION,
       buildIdentity: {
@@ -11002,22 +11268,27 @@ details.suite-steps-box > summary:hover{background:#121e30}
       runId: activeRun ? activeRun.runId : null,
       pageLoadId: PAGE_LOAD_ID,
       tabId: TAB_ID,
-      startedAt: suiteActiveState.startedAt,
-      updatedAt: suiteActiveState.updatedAt,
-      completedAt: suiteActiveState.completedAt,
+      startedAt: st.startedAt,
+      updatedAt: st.updatedAt,
+      completedAt: st.completedAt,
       totalDurationMs,
       romIdentity: romIdentity ? { name: romIdentity.name, byteLength: romIdentity.byteLength, sha256: romIdentity.sha256 } : null,
       coreIdentity: coreIdentity ? { name: coreIdentity.name, byteLength: coreIdentity.byteLength, sha256: coreIdentity.sha256 } : null,
       overallStatus,
+      allRequiredSatisfied,
       counts,
+      operationOutcomeBreakdown: buildOperationOutcomeBreakdown(orderedSteps),
+      pendingTimeoutOperation: pendingTimeoutOp,
+      uncertainMutationSafety: suiteUncertainMutation ? { ...suiteUncertainMutation } : { active: false },
       safetyStop: {
         latched: !!sessionSafetyFailed,
-        reason: sessionSafetyFailureReason || suiteActiveState.safetyStopReason || null,
+        reason: sessionSafetyFailureReason || st.safetyStopReason || null,
         t9bSafetyLatched: !!t9bSafetyLatched,
         nonT9bSafetyFailed: !!nonT9bSafetyFailed
       },
+      optionalAndContingencyCatalog: SUITE_OPTIONAL_AND_CONTINGENCY_CATALOG,
       requiredUserActions,
-      lifecycleDiagnostics: suiteActiveState.lifecycleDiagnostics || collectNonDestructiveLifecycleDiagnostics(),
+      lifecycleDiagnostics: st.lifecycleDiagnostics || collectNonDestructiveLifecycleDiagnostics(),
       steps: orderedSteps
     };
   }
@@ -11025,7 +11296,8 @@ details.suite-steps-box > summary:hover{background:#121e30}
   function pillClassForSuiteStatus(st) {
     if (st === 'PASS') return 'pass';
     if (st === 'PREVIOUSLY VERIFIED / REUSED') return 'reused';
-    if (st === 'FAIL' || st === 'SAFETY_STOP') return 'fail';
+    if (st === 'FAIL' || st === 'SAFETY_STOP' || st === 'UNCERTAIN_MUTATION_BLOCKED') return 'fail';
+    if (st === 'TIMEOUT' || st === 'TIMEOUT / BLOCKED' || st === 'TIMEOUT_BLOCKED') return 'timeout';
     if (st === 'BLOCKED') return 'blocked';
     if (st === 'SKIPPED') return 'skipped';
     if (st === 'NEEDS USER ACTION' || st === 'PAUSED_FOR_RELOAD') return 'action';
@@ -11047,86 +11319,122 @@ details.suite-steps-box > summary:hover{background:#121e30}
     const actionTitle = $('suiteUserActionTitle');
     const actionText = $('suiteUserActionText');
     const guidedBtn = $('btnSuiteGuidedAction');
+    const resumeBtn = $('btnSuiteResumeAfterAction');
     const skipBtn = $('btnSuiteSkipStep');
     const tbody = $('suiteStepsBody');
     if (!runBtn || !tbody) return;
 
     const st = suiteActiveState;
     const { counts, overallStatus } = computeSuiteCountsAndOverallStatus(st);
-    const doneCount = counts.pass + counts.reused + counts.fail + counts.inconclusive + counts.blocked + counts.skipped;
+    const doneCount = counts.pass + counts.reused + counts.fail + counts.timeout + counts.inconclusive + counts.blocked + counts.skipped;
     const pct = Math.round((doneCount / counts.total) * 100);
+    const hasPendingOp = !!(suitePendingOperation && !suitePendingOperation.settled);
+    const uncertainBlocked = isUncertainMutationBlocked();
 
-    const suiteBusyOrLocked = !!(suiteRunning || suiteStarting || activeMutationOp || stateRestoreBusy || slotSwitchReloading || manualLockBusy || isT9bFixtureStaged());
+    const suiteBusyOrLocked = !!(suiteRunning || suiteStarting || hasPendingOp || uncertainBlocked || suiteReconciliationBusy || activeMutationOp || stateRestoreBusy || slotSwitchReloading || manualLockBusy || isT9bFixtureStaged());
     runBtn.disabled = suiteBusyOrLocked;
-    runBtn.textContent = suiteRunning
-      ? 'RUNNING DIAGNOSTIC SUITE…'
-      : (st && (overallStatus === 'NEEDS USER ACTION' || overallStatus === 'PAUSED_FOR_RELOAD' || overallStatus === 'STOPPED')
-        ? 'RESUME DIAGNOSTIC SUITE'
-        : 'RUN FULL DIAGNOSTIC SUITE');
-    stopBtn.disabled = !suiteRunning;
+    runBtn.textContent = uncertainBlocked
+      ? 'BLOCKED (UNCERTAIN MUTATION — RECONCILE FIRST)'
+      : (hasPendingOp && suitePendingOperation.timedOut
+        ? 'BLOCKED (TIMED-OUT OP STILL PENDING)…'
+        : (suiteRunning
+          ? 'RUNNING DIAGNOSTIC SUITE…'
+          : (st && (overallStatus === 'NEEDS USER ACTION' || overallStatus === 'PAUSED_FOR_RELOAD' || overallStatus === 'STOPPED' || overallStatus === 'TIMEOUT / BLOCKED')
+            ? 'RESUME DIAGNOSTIC SUITE'
+            : 'RUN FULL DIAGNOSTIC SUITE')));
+    stopBtn.disabled = !(suiteRunning && !suiteCancelRequested);
 
     overallPill.textContent = `Suite: ${overallStatus}`;
     overallPill.className = 'pill ' + pillClassForSuiteStatus(overallStatus);
     progPill.textContent = `${doneCount}/${counts.total} Evaluated (${pct}%)`;
-    progPill.className = 'pill ' + (counts.fail > 0 || sessionSafetyFailed ? 'fail' : (doneCount === counts.total && counts.pass + counts.reused === counts.total ? 'pass' : (doneCount > 0 ? 'inconclusive' : 'untested')));
+    progPill.className = 'pill ' + (counts.fail > 0 || counts.timeout > 0 || sessionSafetyFailed || uncertainBlocked ? 'fail' : (overallStatus === 'PASS' ? 'pass' : (doneCount > 0 ? 'inconclusive' : 'untested')));
     progFill.style.width = `${pct}%`;
-    progFill.className = 'suite-progress-fill' + ((counts.fail > 0 || sessionSafetyFailed) ? ' has-fail' : '');
+    progFill.className = 'suite-progress-fill' + ((counts.fail > 0 || counts.timeout > 0 || sessionSafetyFailed || uncertainBlocked) ? ' has-fail' : '');
 
     if (idBadge) idBadge.textContent = st ? `Suite ID: ${st.suiteId}` : 'Suite ID: none';
     if (sumEl) {
-      sumEl.textContent = `Executed: ${counts.executedInCurrentSuite} · Reused: ${counts.reused} · Pass: ${counts.pass} · Fail: ${counts.fail} · Inconclusive: ${counts.inconclusive} · Action: ${counts.needsUserAction} · Blocked/Skipped: ${counts.blocked + counts.skipped}`;
+      sumEl.textContent = `Executed: ${counts.executedInCurrentSuite} · Reused: ${counts.reused} · Pass: ${counts.pass} · Fail: ${counts.fail} · Timeout: ${counts.timeout} · Inconclusive: ${counts.inconclusive} · Action: ${counts.needsUserAction} · Blocked/Skipped: ${counts.blocked + counts.skipped}`;
     }
 
     if (sessionSafetyFailed) {
       stageEl.textContent = `SAFETY STOP: Suite halted to preserve evidence (${sessionSafetyFailureReason}).`;
+    } else if (uncertainBlocked) {
+      const um = suiteUncertainMutation || (st && st.uncertainMutation) || {};
+      stageEl.textContent = `UNCERTAIN MUTATION SAFETY BLOCK: Reload interrupted ${um.stepId || 'unknown'} (${um.operationType || 'unknown'}, started ${um.startedAt || 'unknown'}, timedOut=${!!um.timedOut}). Outcome=UNKNOWN (originalOperationStillPending=null). All writes, recovery ops, and suite starts are blocked until explicit read-only reconciliation verifies proof readback and locks.`;
+    } else if (hasPendingOp && suitePendingOperation.timedOut) {
+      stageEl.textContent = `TIMEOUT / BLOCKED: Step ${suitePendingOperation.stepId} exceeded ${suitePendingOperation.timeoutMs}ms and is STILL PENDING in current page context (mutation lease held; subsequent stages blocked until original operation settles).`;
     } else if (isT9bFixtureStaged()) {
       stageEl.textContent = 'Staged Fixture Lock: Complete T9b Step 2 (Clear Verified Slot C SRAM) before running other suite stages.';
+    } else if (suiteRunning && suiteCancelRequested && st && st.currentStepId) {
+      stageEl.textContent = `Stop requested: waiting for active stage (${st.currentStepId}) to settle cleanly without prematurely releasing locks…`;
     } else if (suiteRunning && st && st.currentStepId) {
       const curRec = st.steps[st.currentStepId];
       stageEl.textContent = `Running: ${curRec ? curRec.title : st.currentStepId}…`;
     } else if (st && st.status === 'PAUSED_FOR_RELOAD') {
       stageEl.textContent = `Resumed after reload (Suite ${st.suiteId}): confirm pending reload stage to continue.`;
     } else if (st && overallStatus === 'PASS') {
-      stageEl.textContent = `Complete (${st.suiteId}): All ${counts.total} diagnostic stages verified (${counts.pass} executed in this suite, ${counts.reused} reused from valid prior evidence).`;
+      stageEl.textContent = `Complete (${st.suiteId}): All ${counts.requiredTotal} required diagnostic stages verified (${counts.pass} executed in this suite, ${counts.reused} reused from valid prior evidence).`;
     } else if (st && overallStatus !== 'IDLE') {
-      stageEl.textContent = `Suite ${overallStatus} (${st.suiteId}): ${counts.pass} pass, ${counts.reused} reused, ${counts.fail} fail, ${counts.inconclusive} inconclusive, ${counts.needsUserAction} awaiting user action.`;
+      stageEl.textContent = `Suite ${overallStatus} (${st.suiteId}): ${counts.pass} pass, ${counts.reused} reused, ${counts.fail} fail, ${counts.timeout} timeout, ${counts.inconclusive} inconclusive, ${counts.blocked} blocked, ${counts.needsUserAction} awaiting user action.`;
     } else {
       stageEl.textContent = 'Stage: Ready — click RUN FULL DIAGNOSTIC SUITE to run preflight, reuse valid prior proof evidence, and execute eligible diagnostics in dependency order.';
     }
 
-    // Action Needed Banner
-    let activeActionStep = null;
-    if (st && !sessionSafetyFailed) {
-      for (const def of SUITE_STEP_DEFS) {
-        const rec = st.steps[def.id];
-        if (rec && rec.status === 'NEEDS USER ACTION') {
-          activeActionStep = rec;
-          break;
+    // Action Needed Banner (Uncertain-Mutation Read-Only Reconciliation takes highest priority when active!)
+    if (uncertainBlocked && !sessionSafetyFailed) {
+      const um = suiteUncertainMutation || (st && st.uncertainMutation) || {};
+      const lastAttempt = um.lastReconciliationAttempt;
+      const lastAttemptNote = lastAttempt
+        ? ` Last reconciliation attempt (${lastAttempt.at}): ${lastAttempt.outcome} — ${lastAttempt.summary}`
+        : '';
+      actionBox.classList.remove('hidden');
+      actionTitle.textContent = `Uncertain-Mutation Safety Block — Read-Only Reconciliation Required (${um.stepId || 'Interrupted Step'})`;
+      actionText.textContent =
+        `A page reload interrupted ${um.stepId || 'an operation'} (type=${um.operationType || 'unknown'}, lease=${um.leaseMetadata ? um.leaseMetadata.kind : 'none'}, timedOut=${!!um.timedOut}). ` +
+        `Reloading does NOT prove whether File System Access API writes or IndexedDB transactions committed or aborted (outcome=UNKNOWN, originalOperationStillPending=null). ` +
+        `Run safe read-only reconciliation to check proof-path readback and lock state before resuming write-capable diagnostics.${lastAttemptNote}`;
+      guidedBtn.textContent = suiteReconciliationBusy ? 'Running Read-Only Reconciliation…' : 'Run Read-Only Reconciliation Check';
+      guidedBtn.classList.remove('hidden');
+      guidedBtn.disabled = suiteReconciliationBusy || suiteRunning;
+      guidedBtn.dataset.stepId = um.stepId || '';
+      guidedBtn.dataset.actionType = 'reconcile_uncertain_mutation';
+      if (resumeBtn) resumeBtn.disabled = true;
+      skipBtn.classList.add('hidden');
+    } else {
+      let activeActionStep = null;
+      if (st && !sessionSafetyFailed && !hasPendingOp) {
+        for (const def of SUITE_STEP_DEFS) {
+          const rec = st.steps[def.id];
+          if (rec && rec.status === 'NEEDS USER ACTION') {
+            activeActionStep = rec;
+            break;
+          }
         }
       }
-    }
-    if (activeActionStep) {
-      actionBox.classList.remove('hidden');
-      actionTitle.textContent = `User Action Required — ${activeActionStep.title}`;
-      actionText.textContent = activeActionStep.requiredUserAction || activeActionStep.evidence;
-      const ak = activeActionStep.guidedActionKind;
-      if (ak && ak.label) {
-        guidedBtn.textContent = ak.label;
-        guidedBtn.classList.remove('hidden');
-        guidedBtn.disabled = suiteRunning;
-        guidedBtn.dataset.stepId = activeActionStep.id;
-        guidedBtn.dataset.actionType = ak.type;
+      if (activeActionStep) {
+        actionBox.classList.remove('hidden');
+        actionTitle.textContent = `User Action Required — ${activeActionStep.title}`;
+        actionText.textContent = activeActionStep.requiredUserAction || activeActionStep.evidence;
+        const ak = activeActionStep.guidedActionKind;
+        if (ak && ak.label) {
+          guidedBtn.textContent = ak.label;
+          guidedBtn.classList.remove('hidden');
+          guidedBtn.disabled = suiteBusyOrLocked;
+          guidedBtn.dataset.stepId = activeActionStep.id;
+          guidedBtn.dataset.actionType = ak.type;
+        } else {
+          guidedBtn.classList.add('hidden');
+          guidedBtn.dataset.stepId = '';
+          guidedBtn.dataset.actionType = '';
+        }
+        if (resumeBtn) resumeBtn.disabled = suiteBusyOrLocked;
+        const canSkip = !!(activeActionStep.id !== 'PREFLIGHT' && activeActionStep.id !== 'T0');
+        skipBtn.classList.toggle('hidden', !canSkip);
+        skipBtn.disabled = suiteBusyOrLocked;
+        skipBtn.dataset.stepId = activeActionStep.id;
       } else {
-        guidedBtn.classList.add('hidden');
-        guidedBtn.dataset.stepId = '';
-        guidedBtn.dataset.actionType = '';
+        actionBox.classList.add('hidden');
       }
-      const canSkip = !!(activeActionStep.id !== 'PREFLIGHT' && activeActionStep.id !== 'T0');
-      skipBtn.classList.toggle('hidden', !canSkip);
-      skipBtn.disabled = suiteRunning;
-      skipBtn.dataset.stepId = activeActionStep.id;
-    } else {
-      actionBox.classList.add('hidden');
     }
 
     // Stage Breakdown Table
@@ -11181,25 +11489,196 @@ details.suite-steps-box > summary:hover{background:#121e30}
     }
   }
 
-  function runWithStepTimeout(promise, timeoutMs, stepId) {
-    if (!timeoutMs || timeoutMs <= 0) return promise;
-    return Promise.race([
-      promise,
-      new Promise((_, reject) => {
-        setTimeout(() => reject(makeLockError('SUITE_STEP_TIMEOUT', `Suite step ${stepId} exceeded timeout of ${timeoutMs}ms (fail-closed).`)), timeoutMs);
-      })
-    ]);
+  // Fail-closed monitored execution with honest timeout & reload-interruption semantics:
+  // - Persists inFlightOperation metadata BEFORE starting stepFn() so a mid-operation reload
+  //   or a reload before post-settlement persistence ALWAYS leaves traceable evidence.
+  // - Acquires any requested mutation lease BEFORE invoking stepFn and releases it ONLY when
+  //   the underlying promise actually settles in THIS page context (never on timeout).
+  // - Never uses Promise.race; never auto-retries; distinguishes all 4 operation outcomes.
+  async function executeMonitoredSuiteStep(stepId, stepFn, timeoutMs, opts = {}) {
+    if (isUncertainMutationBlocked()) {
+      throw makeLockError(
+        'UNCERTAIN_MUTATION_BLOCKED',
+        `Cannot start ${stepId}: uncertain-mutation safety state is active after reload — explicit read-only reconciliation required.`
+      );
+    }
+    if (suitePendingOperation && !suitePendingOperation.settled) {
+      throw makeLockError(
+        'SUITE_PENDING_OPERATION',
+        `Cannot start ${stepId}: prior timed-out operation (${suitePendingOperation.stepId}) has not yet settled.`
+      );
+    }
+    let opLease = null;
+    if (opts.acquireLease) {
+      opLease = acquireMutationOp(opts.leaseKind || ('suite_' + stepId.toLowerCase()), opts.leaseLabel || (`Suite:${stepId}`));
+    }
+
+    const startedAtIso = new Date().toISOString();
+    const leaseMetadata = opLease ? {
+      leaseId: opLease.token.id,
+      kind: opLease.token.kind,
+      label: opLease.token.label,
+      startedAt: opLease.token.startedAt,
+      ownerTabId: TAB_ID,
+      pageLoadId: PAGE_LOAD_ID,
+      expectedLockIds: Array.isArray(opts.expectedLockIds) ? opts.expectedLockIds.slice() : []
+    } : {
+      leaseId: null,
+      kind: opts.operationType || ('suite_' + stepId.toLowerCase()),
+      label: opts.leaseLabel || (`Suite:${stepId}`),
+      startedAt: startedAtIso,
+      ownerTabId: TAB_ID,
+      pageLoadId: PAGE_LOAD_ID,
+      expectedLockIds: []
+    };
+
+    const inFlightMeta = {
+      stepId,
+      operationType: opts.operationType || opts.leaseKind || ('suite_' + stepId.toLowerCase()),
+      mutating: !!opts.acquireLease,
+      leaseMetadata,
+      proofTargetSubdir: opts.proofTargetSubdir || null,
+      startedAt: startedAtIso,
+      timeoutMs: timeoutMs || 0,
+      timedOut: false,
+      timedOutAt: null,
+      pageLoadId: PAGE_LOAD_ID,
+      tabId: TAB_ID,
+      suiteId: suiteActiveState ? suiteActiveState.suiteId : null,
+      availableEvidence: report.results[stepId] ? { ...report.results[stepId] } : null
+    };
+
+    if (suiteActiveState) {
+      suiteActiveState.status = 'RUNNING';
+      suiteActiveState.currentStepId = stepId;
+      suiteActiveState.inFlightOperation = inFlightMeta;
+      if (suiteActiveState.steps && suiteActiveState.steps[stepId]) {
+        setStepOperationOutcome(suiteActiveState.steps[stepId], 'PENDING_CURRENT_CONTEXT', true);
+      }
+      // Persist in-flight journal BEFORE starting the underlying operation so any reload is detectable fail-closed.
+      await persistSuiteState();
+    }
+
+    const pendingOp = {
+      stepId,
+      operationType: inFlightMeta.operationType,
+      opLease,
+      inFlightMeta,
+      startedAtIso,
+      startedAtPerfMs: performance.now(),
+      timeoutMs: timeoutMs || 0,
+      timedOut: false,
+      timedOutAtIso: null,
+      settled: false,
+      settledAtIso: null,
+      settledOutcome: null,
+      settledError: null,
+      cooperativeCancelSupported: false,
+      promise: null
+    };
+    suitePendingOperation = pendingOp;
+
+    let opPromise;
+    try {
+      opPromise = Promise.resolve().then(() => stepFn());
+    } catch (syncErr) {
+      opPromise = Promise.reject(syncErr);
+    }
+    pendingOp.promise = opPromise;
+
+    return await new Promise(resolve => {
+      let monitorSettled = false;
+      let timerId = null;
+
+      if (timeoutMs && timeoutMs > 0) {
+        timerId = setTimeout(() => {
+          if (monitorSettled || pendingOp.settled) return;
+          monitorSettled = true;
+          pendingOp.timedOut = true;
+          pendingOp.timedOutAtIso = new Date().toISOString();
+          inFlightMeta.timedOut = true;
+          inFlightMeta.timedOutAt = pendingOp.timedOutAtIso;
+          log(`SUITE TIMEOUT (fail-closed) on ${stepId}: exceeded ${timeoutMs}ms while underlying operation is STILL PENDING in current page context (cooperativeCancelSupported=false). Holding mutation ownership and blocking all subsequent stages until original operation settles.`);
+          if (typeof setWriteControlsDisabled === 'function') setWriteControlsDisabled(true);
+          resolve({ timedOut: true, settled: false, error: null, pendingOp });
+        }, timeoutMs);
+      }
+
+      opPromise.then(
+        () => {
+          pendingOp.settledOutcome = 'fulfilled';
+        },
+        err => {
+          pendingOp.settledOutcome = 'rejected';
+          pendingOp.settledError = err;
+        }
+      ).finally(() => {
+        if (timerId !== null) { clearTimeout(timerId); timerId = null; }
+        pendingOp.settled = true;
+        pendingOp.settledAtIso = new Date().toISOString();
+        if (pendingOp.opLease) {
+          releaseMutationOp(pendingOp.opLease);
+        }
+        if (suitePendingOperation === pendingOp) {
+          suitePendingOperation = null;
+        }
+
+        if (!monitorSettled) {
+          monitorSettled = true;
+          resolve({
+            timedOut: false,
+            settled: true,
+            error: pendingOp.settledError,
+            pendingOp
+          });
+        } else {
+          // Late settlement observed in the SAME page context: record honest settled outcome without auto-retrying or marking PASS!
+          const lateErrMsg = pendingOp.settledError
+            ? (pendingOp.settledError.message || String(pendingOp.settledError))
+            : null;
+          const settledCode = pendingOp.settledError ? 'SETTLED_ERROR' : 'SETTLED_SUCCESS';
+          if (suiteActiveState && suiteActiveState.steps && suiteActiveState.steps[stepId]) {
+            const rec = suiteActiveState.steps[stepId];
+            setStepOperationOutcome(rec, settledCode, false);
+            rec.lateSettlement = {
+              settledAt: pendingOp.settledAtIso,
+              outcome: pendingOp.settledOutcome,
+              operationOutcome: settledCode,
+              error: lateErrMsg,
+              elapsedTotalMs: +(performance.now() - pendingOp.startedAtPerfMs).toFixed(1)
+            };
+            rec.evidence = `TIMEOUT (fail-closed): ${stepId} exceeded ${timeoutMs}ms. Underlying operation later settled in the current page context at ${pendingOp.settledAtIso} (${rec.operationOutcomeLabel}${lateErrMsg ? ': ' + lateErrMsg : ''}); mutation lease released safely. Suite did NOT auto-retry or advance.`;
+          }
+          if (suiteActiveState) {
+            if (suiteActiveState.pendingTimeoutStepId === stepId) suiteActiveState.pendingTimeoutStepId = null;
+            if (suiteActiveState.inFlightOperation && suiteActiveState.inFlightOperation.stepId === stepId) {
+              suiteActiveState.inFlightOperation = null;
+            }
+          }
+          log(`SUITE LATE SETTLEMENT on ${stepId}: timed-out operation settled in current page context at ${pendingOp.settledAtIso} (${settledCode}${lateErrMsg ? ', error=' + lateErrMsg : ''}); mutation lease released safely.`);
+          persistSuiteState().catch(() => {});
+          renderSuiteUI();
+          if (typeof updateSessionWriteButtons === 'function') updateSessionWriteButtons();
+          if (!launched && !launchInProgress && !slotSwitchReloading && typeof updateAccessUI === 'function') updateAccessUI().catch(() => {});
+        }
+      });
+    });
   }
 
   function applyReusedPriorEvidence(stepRec, cachedEntry, extraNote = '') {
     stepRec.status = 'PREVIOUSLY VERIFIED / REUSED';
     stepRec.executionMode = 'reused';
     stepRec.executedInCurrentSuite = false;
+    stepRec.blockedByPrereqs = null;
+    stepRec.timedOut = false;
+    setStepOperationOutcome(stepRec, 'NOT_RUN', false);
     stepRec.reusedEvidence = {
       verifiedAt: cachedEntry.verifiedAt,
       verifiedInSuiteId: cachedEntry.suiteId || null,
       harnessVersion: cachedEntry.harnessVersion,
       runId: cachedEntry.runId,
+      romSha256: cachedEntry.romSha256 || null,
+      coreSha256: cachedEntry.coreSha256 || null,
       pageLoadId: cachedEntry.pageLoadId || null
     };
     stepRec.evidence = `[Reused prior verified PASS from ${cachedEntry.verifiedAt}${extraNote ? '; ' + extraNote : ''}] ${cachedEntry.evidence}`;
@@ -11209,16 +11688,361 @@ details.suite-steps-box > summary:hover{background:#121e30}
     stepRec.durationMs = 0;
   }
 
+  function recordStepTimeoutOutcome(rec, def, t0) {
+    rec.status = 'TIMEOUT';
+    rec.executionMode = 'timeout_blocked';
+    rec.executedInCurrentSuite = true;
+    rec.timedOut = true;
+    setStepOperationOutcome(rec, 'PENDING_CURRENT_CONTEXT', true);
+    rec.cooperativeCancelSupported = false;
+    rec.error = `Step ${def.id} exceeded ${def.timeoutMs}ms timeout while underlying operation remained pending in the current page context.`;
+    rec.evidence = `TIMEOUT / BLOCKED (fail-closed): ${def.id} exceeded ${def.timeoutMs}ms while original operation is still pending in the current page context (cooperative cancellation unsupported). Mutation ownership remains held and all subsequent stages are blocked until the original operation settles.`;
+    rec.durationMs = +(performance.now() - t0).toFixed(1);
+    rec.completedAt = null;
+    return 'stop_timeout';
+  }
+
+  // Strictly READ-ONLY reconciliation for an uncertain-mutation safety state caused by a reload
+  // interrupting an unsettled or timed-out operation.
+  // - Performs ZERO filesystem writes, ZERO unlinks, ZERO lock deletions, ZERO automatic retries.
+  // - Verifies directory identity, read permission, cross-tab lock cleanliness, and exact proof-path readback.
+  // - Only clears uncertain-mutation safety state when read-only evidence is unambiguous AND user explicitly confirms.
+  async function reconcileUncertainMutationReadOnly() {
+    if (!isUncertainMutationBlocked()) {
+      status('No active uncertain-mutation safety state requires reconciliation.', '');
+      return { reconciled: false, reason: 'not_active' };
+    }
+    if (suiteReconciliationBusy || suiteRunning || (suitePendingOperation && !suitePendingOperation.settled)) {
+      status('Reconciliation blocked: another suite or reconciliation check is currently active.', 'bad');
+      return { reconciled: false, reason: 'busy' };
+    }
+    suiteReconciliationBusy = true;
+    renderSuiteUI();
+    updateSessionWriteButtons();
+
+    const um = suiteUncertainMutation || (suiteActiveState && suiteActiveState.uncertainMutation);
+    const attemptAt = new Date().toISOString();
+    const attempt = {
+      at: attemptAt,
+      pageLoadId: PAGE_LOAD_ID,
+      stepId: um ? um.stepId : 'unknown',
+      operationType: um ? um.operationType : 'unknown',
+      readOnly: true,
+      checks: {
+        directoryValidated: false,
+        readPermissionGranted: false,
+        locksClean: false,
+        webLocksQuerySupported: !!(typeof navigator !== 'undefined' && navigator.locks && typeof navigator.locks.query === 'function'),
+        heldLocksObserved: [],
+        proofPathVerified: false,
+        readbackVerified: false,
+        freshnessChecked: null
+      },
+      outcome: 'AMBIGUOUS_OR_FAILED',
+      summary: ''
+    };
+
+    try {
+      // 1. Validate directory & read permission (read-only; never creates directories or files!)
+      if (!folderHandle || !dirValidation.valid || folderHandle.name !== EXPECTED_ROOT_NAME || !manualDirConfirmed) {
+        attempt.outcome = 'BLOCKED_DIRECTORY_NOT_VALIDATED';
+        attempt.summary = 'Validated EmulatorJS-Test folder handle and manual physical-directory confirmation are required before read-only reconciliation can inspect proof paths.';
+        throw makeLockError('RECONCILE_DIR_UNVALIDATED', attempt.summary);
+      }
+      attempt.checks.directoryValidated = true;
+      const readPerm = await folderHandle.queryPermission({ mode: 'read' });
+      if (readPerm !== 'granted') {
+        attempt.outcome = 'BLOCKED_READ_PERMISSION_REQUIRED';
+        attempt.summary = `Read permission on "${folderHandle.name}" is "${readPerm}". Grant permission in Setup (no writes will be performed), then re-run Read-Only Reconciliation.`;
+        throw makeLockError('RECONCILE_READ_PERM_MISSING', attempt.summary);
+      }
+      attempt.checks.readPermissionGranted = true;
+
+      // 2. Read-only lock ownership & cross-tab activity inspection (IndexedDB + navigator.locks.query)
+      const activity = await checkCrossTabActiveWorkReadOnly();
+      const expectedLockIds = (um && um.leaseMetadata && Array.isArray(um.leaseMetadata.expectedLockIds)) ? um.leaseMetadata.expectedLockIds : [];
+      const priorTabId = um ? um.priorTabId : null;
+      const blockingIdbLocks = (activity.locks || []).filter(l =>
+        (priorTabId && l.tabId === priorTabId) ||
+        expectedLockIds.includes(l.slotId)
+      );
+      let heldWebLocks = [];
+      if (attempt.checks.webLocksQuerySupported) {
+        try {
+          const wlState = await navigator.locks.query();
+          const held = (wlState && Array.isArray(wlState.held)) ? wlState.held : [];
+          heldWebLocks = held.filter(h =>
+            h && typeof h.name === 'string' &&
+            expectedLockIds.some(id => h.name === ('ejs-proof-slot:' + id))
+          ).map(h => h.name);
+        } catch (_) {
+          heldWebLocks = [];
+        }
+      }
+      attempt.checks.heldLocksObserved = {
+        idbLocks: blockingIdbLocks,
+        webLocks: heldWebLocks,
+        activeTransitions: (activity.activeTransitions || []).length,
+        cleanupLease: !!activity.cleanupLease
+      };
+      if (blockingIdbLocks.length > 0 || heldWebLocks.length > 0 || (activity.activeTransitions && activity.activeTransitions.length > 0) || activity.cleanupLease) {
+        attempt.outcome = 'FAILED_LOCK_OR_ACTIVITY_PRESENT';
+        attempt.summary = `Reconciliation refused (fail-closed): unresolved lock or cross-tab activity detected (idbLocks=${blockingIdbLocks.length}, webLocks=${heldWebLocks.length}, transitions=${(activity.activeTransitions || []).length}, cleanupLease=${!!activity.cleanupLease}).`;
+        throw makeLockError('RECONCILE_LOCKS_NOT_CLEAN', attempt.summary);
+      }
+      attempt.checks.locksClean = true;
+
+      // 3. Step-specific read-only proof-path readback verification
+      const startedAtMs = (um && um.startedAt) ? Date.parse(um.startedAt) : NaN;
+      const stepId = um ? um.stepId : null;
+
+      if (stepId === 'T1a') {
+        let ioDir;
+        try {
+          const savesDir = await folderHandle.getDirectoryHandle('saves', { create: false });
+          const proofDir = await savesDir.getDirectoryHandle('_proof', { create: false });
+          ioDir = await proofDir.getDirectoryHandle('io-test', { create: false });
+        } catch (_) {
+          attempt.outcome = 'AMBIGUOUS_PROOF_DIR_ABSENT';
+          attempt.summary = 'Approved proof path EmulatorJS-Test/saves/_proof/io-test/ does not exist; cannot prove whether the interrupted T1a write aborted cleanly or failed to flush.';
+          throw makeLockError('RECONCILE_PROOF_ABSENT', attempt.summary);
+        }
+        attempt.checks.proofPathVerified = true;
+
+        let payloadFile, manifestFile;
+        try {
+          payloadFile = await (await ioDir.getFileHandle('payload.bin', { create: false })).getFile();
+          manifestFile = await (await ioDir.getFileHandle('manifest.json', { create: false })).getFile();
+        } catch (_) {
+          attempt.outcome = 'AMBIGUOUS_PARTIAL_FILES';
+          attempt.summary = 'Incomplete T1a files in saves/_proof/io-test/ (payload.bin or manifest.json missing); outcome remains unknown and blocked.';
+          throw makeLockError('RECONCILE_PARTIAL_FILES', attempt.summary);
+        }
+
+        const expectedPayload = new Uint8Array(512 * 1024);
+        for (let i = 0; i < expectedPayload.length; i++) expectedPayload[i] = (i * 31 + 7) & 0xff;
+        const [expectedHash, actualPayloadBytes, actualManifestBytes] = await Promise.all([
+          sha256Hex(expectedPayload),
+          payloadFile.arrayBuffer().then(b => new Uint8Array(b)),
+          manifestFile.arrayBuffer().then(b => new Uint8Array(b))
+        ]);
+        const actualHash = await sha256Hex(actualPayloadBytes);
+        let manifestObj = null;
+        try { manifestObj = JSON.parse(new TextDecoder().decode(actualManifestBytes)); } catch (_) { manifestObj = null; }
+
+        const bytesMatch = (
+          actualPayloadBytes.byteLength === expectedPayload.byteLength &&
+          actualHash.hex === expectedHash.hex &&
+          !!(manifestObj && manifestObj.ok === true && manifestObj.bin && manifestObj.bin.byteLength === expectedPayload.byteLength && manifestObj.bin.sha256 === actualHash.hex)
+        );
+        const freshMtime = Number.isFinite(startedAtMs)
+          ? (typeof manifestFile.lastModified === 'number' && manifestFile.lastModified >= (startedAtMs - 2000))
+          : true;
+        attempt.checks.freshnessChecked = freshMtime;
+        attempt.checks.t1aReadback = {
+          payloadBytes: actualPayloadBytes.byteLength,
+          payloadSha256: actualHash.hex,
+          expectedSha256: expectedHash.hex,
+          manifestValid: !!(manifestObj && manifestObj.ok === true),
+          manifestLastModified: manifestFile.lastModified
+        };
+        if (!bytesMatch || !freshMtime) {
+          attempt.outcome = bytesMatch ? 'AMBIGUOUS_STALE_TIMESTAMP' : 'FAILED_READBACK_MISMATCH';
+          attempt.summary = !bytesMatch
+            ? `T1a readback mismatch in saves/_proof/io-test/ (size=${actualPayloadBytes.byteLength}B, sha256=${actualHash.hex.slice(0, 12)}… vs expected ${expectedHash.hex.slice(0, 12)}…, manifestValid=${!!(manifestObj && manifestObj.ok === true)}). Remaining blocked.`
+            : `T1a files in saves/_proof/io-test/ are older than interrupted operation start time (${new Date(manifestFile.lastModified).toISOString()} < ${um.startedAt}); cannot confirm whether interrupted write settled. Remaining blocked.`;
+          throw makeLockError('RECONCILE_T1A_MISMATCH', attempt.summary);
+        }
+        attempt.checks.readbackVerified = true;
+      } else if (stepId === 'T2') {
+        await computeIdentitiesIfReady();
+        if (!romIdentity || !coreIdentity) {
+          attempt.outcome = 'AMBIGUOUS_IDENTITY_MISSING';
+          attempt.summary = 'Current ROM/core SHA-256 identity unavailable for T2 read-only provenance reconciliation.';
+          throw makeLockError('RECONCILE_IDENTITY_MISSING', attempt.summary);
+        }
+        let recRoot;
+        try {
+          const savesDir = await folderHandle.getDirectoryHandle('saves', { create: false });
+          const proofDir = await savesDir.getDirectoryHandle('_proof', { create: false });
+          recRoot = await proofDir.getDirectoryHandle('recovery-test', { create: false });
+        } catch (_) {
+          attempt.outcome = 'AMBIGUOUS_PROOF_DIR_ABSENT';
+          attempt.summary = 'Approved proof path EmulatorJS-Test/saves/_proof/recovery-test/ does not exist; cannot verify T2 settlement readback.';
+          throw makeLockError('RECONCILE_PROOF_ABSENT', attempt.summary);
+        }
+        attempt.checks.proofPathVerified = true;
+
+        const stateA = new TextEncoder().encode('PROOF_STATE_GEN_A_PAYLOAD_0001');
+        const stateB = new TextEncoder().encode('PROOF_STATE_GEN_B_PAYLOAD_0002');
+        const provFor = id => ({ expectedSlotId: id, expectedRomSha256: romIdentity.sha256, expectedCoreSha256: coreIdentity.sha256 });
+        const caseSummary = {};
+        try {
+          const c1 = await recRoot.getDirectoryHandle('case-1', { create: false });
+          const r1 = await resolveSlotGeneration(c1, provFor('_recovery-case-1'));
+          caseSummary.case1 = !!(r1.ok && r1.generation === 'A' && r1.usedScan === false && bytesEqual(r1.stateBytes, stateA));
+
+          const c2 = await recRoot.getDirectoryHandle('case-2', { create: false });
+          const r2 = await resolveSlotGeneration(c2, provFor('_recovery-case-2'));
+          caseSummary.case2 = !!(r2.ok && r2.generation === 'B' && r2.usedScan === true && r2.sequenceNumber === 2 && bytesEqual(r2.stateBytes, stateB));
+
+          const c3 = await recRoot.getDirectoryHandle('case-3', { create: false });
+          const r3 = await resolveSlotGeneration(c3, provFor('_recovery-case-3'));
+          caseSummary.case3 = !!(r3.ok && r3.generation === 'B' && r3.usedScan === true && r3.pointerError === 'pointer_missing');
+
+          const c4 = await recRoot.getDirectoryHandle('case-4', { create: false });
+          const r4 = await resolveSlotGeneration(c4, provFor('_recovery-case-4'));
+          caseSummary.case4 = !!(r4.ok && r4.generation === 'A' && r4.usedScan === true && bytesEqual(r4.stateBytes, stateA));
+
+          const c5 = await recRoot.getDirectoryHandle('case-5', { create: false });
+          const r5 = await resolveSlotGeneration(c5, provFor('_recovery-case-5'));
+          caseSummary.case5 = !!(r5.ok === false && r5.mode === 'failed_closed');
+
+          const genB5 = await c5.getDirectoryHandle('generation-B', { create: false });
+          const stFile5 = await (await genB5.getFileHandle('game.state', { create: false })).getFile();
+          const freshMtime = Number.isFinite(startedAtMs)
+            ? (typeof stFile5.lastModified === 'number' && stFile5.lastModified >= (startedAtMs - 2000))
+            : true;
+          attempt.checks.freshnessChecked = freshMtime;
+          attempt.checks.t2Readback = { ...caseSummary, case5LastModified: stFile5.lastModified };
+
+          const allCasesOk = caseSummary.case1 && caseSummary.case2 && caseSummary.case3 && caseSummary.case4 && caseSummary.case5;
+          if (!allCasesOk || !freshMtime) {
+            attempt.outcome = allCasesOk ? 'AMBIGUOUS_STALE_TIMESTAMP' : 'FAILED_READBACK_MISMATCH';
+            attempt.summary = !allCasesOk
+              ? `T2 read-only readback verification failed across recovery-test cases (${JSON.stringify(caseSummary)}). Remaining blocked.`
+              : `T2 case-5 files are older than interrupted operation start time; cannot confirm interrupted T2 settled. Remaining blocked.`;
+            throw makeLockError('RECONCILE_T2_MISMATCH', attempt.summary);
+          }
+          attempt.checks.readbackVerified = true;
+        } catch (caseErr) {
+          if (caseErr && caseErr.code && String(caseErr.code).startsWith('RECONCILE_')) throw caseErr;
+          attempt.outcome = 'AMBIGUOUS_T2_READ_ERROR';
+          attempt.summary = `T2 read-only inspection could not verify all 5 cases: ${caseErr && caseErr.message ? caseErr.message : String(caseErr)}. Remaining blocked.`;
+          throw makeLockError('RECONCILE_T2_ERROR', attempt.summary);
+        }
+      } else if (stepId === 'T0') {
+        await computeIdentitiesIfReady();
+        const dbRun = await proofStateGet('active-test-run').catch(() => null);
+        const t0Consistent = !!(
+          romIdentity && coreIdentity &&
+          dbRun && activeRun && dbRun.runId === activeRun.runId &&
+          dbRun.romSha256 === romIdentity.sha256 && dbRun.coreSha256 === coreIdentity.sha256
+        );
+        attempt.checks.proofPathVerified = true;
+        attempt.checks.readbackVerified = t0Consistent;
+        if (!t0Consistent) {
+          attempt.outcome = 'AMBIGUOUS_T0_RUN_MISMATCH';
+          attempt.summary = 'IndexedDB active-test-run did not match live read-only ROM/core SHA-256 identity. Remaining blocked.';
+          throw makeLockError('RECONCILE_T0_MISMATCH', attempt.summary);
+        }
+      } else {
+        attempt.outcome = 'AMBIGUOUS_UNSUPPORTED_STEP';
+        attempt.summary = `No read-only reconciliation verifier exists for interrupted step "${String(stepId)}". Remaining blocked fail-closed.`;
+        throw makeLockError('RECONCILE_UNSUPPORTED_STEP', attempt.summary);
+      }
+
+      // 4. All read-only checks passed -> require explicit human confirmation before clearing uncertain-mutation safety state
+      attempt.outcome = 'READBACK_VERIFIED_AWAITING_USER_CONFIRM';
+      attempt.summary = `Read-only reconciliation verified approved proof path, exact readback SHA-256/invariants, and clean locks for interrupted step ${stepId}.`;
+
+      const ok = confirm(
+        `EXPLICIT READ-ONLY RECONCILIATION CONFIRMATION\n\n` +
+        `Interrupted step: ${stepId} (type=${um.operationType}, started=${um.startedAt}, timedOut=${!!um.timedOut}).\n` +
+        `Verified read-only evidence:\n` +
+        `• Approved proof path & readback integrity: VERIFIED\n` +
+        `• Lock ownership & cross-tab activity: CLEAN (0 leftover locks/transitions)\n` +
+        `• Interrupted step remains INCONCLUSIVE (never marked PASS)\n\n` +
+        `Clear the uncertain-mutation safety block so you can safely resume or re-run diagnostics?`
+      );
+      if (!ok) {
+        attempt.outcome = 'USER_CANCELLED_CLEAR';
+        attempt.summary = 'Read-only evidence matched, but user cancelled clearing the uncertain-mutation safety block; block remains active.';
+        throw makeLockError('RECONCILE_USER_CANCELLED', attempt.summary);
+      }
+
+      // Clear uncertain-mutation safety state ONLY after read-only evidence + explicit confirmation
+      attempt.outcome = 'RECONCILED_CLEARED';
+      attempt.summary = `Explicitly reconciled interrupted step ${stepId} using read-only proof readback & lock verification. Interrupted step remains INCONCLUSIVE (never PASS).`;
+      um.active = false;
+      um.reconciledAt = new Date().toISOString();
+      um.reconciledOnPageLoadId = PAGE_LOAD_ID;
+      um.reconciledOutcome = 'CLEARED_AFTER_READONLY_VERIFICATION';
+      um.lastReconciliationAttempt = attempt;
+      if (!Array.isArray(um.reconciliationHistory)) um.reconciliationHistory = [];
+      um.reconciliationHistory.push(attempt);
+      suiteUncertainMutation = um;
+
+      if (suiteActiveState) {
+        suiteActiveState.uncertainMutation = um;
+        suiteActiveState.inFlightOperation = null;
+        suiteActiveState.pendingTimeoutStepId = null;
+        suiteActiveState.status = 'STOPPED';
+        suiteActiveState.currentStepId = null;
+        if (suiteActiveState.steps && suiteActiveState.steps[stepId]) {
+          const rec = suiteActiveState.steps[stepId];
+          // Interrupted step stays INCONCLUSIVE & operationOutcome remains UNKNOWN (never rewritten to PASS!)
+          rec.status = 'INCONCLUSIVE';
+          rec.executionMode = 'interrupted_by_reload';
+          setStepOperationOutcome(rec, 'UNKNOWN', null);
+          rec.evidence = `Interrupted by reload (outcome=UNKNOWN, originalOperationStillPending=null). Read-only reconciliation verified proof-path readback & clean locks at ${um.reconciledAt}; step remains INCONCLUSIVE (not PASS) and safe to re-run.`;
+        }
+      }
+      await persistUncertainMutationState();
+      await persistSuiteState();
+      log(`UNCERTAIN-MUTATION RECONCILED [${stepId}]: ${attempt.summary}`);
+      status(`Read-only reconciliation succeeded for ${stepId}. Uncertain-mutation block cleared; ${stepId} remains INCONCLUSIVE and may now be safely re-run.`, 'good');
+      return { reconciled: true, attempt };
+    } catch (e) {
+      if (um) {
+        um.lastReconciliationAttempt = attempt;
+        if (!Array.isArray(um.reconciliationHistory)) um.reconciliationHistory = [];
+        um.reconciliationHistory.push(attempt);
+        suiteUncertainMutation = um;
+        await persistUncertainMutationState().catch(() => {});
+        await persistSuiteState().catch(() => {});
+      }
+      const msg = attempt.summary || (e && e.message ? e.message : String(e));
+      log(`UNCERTAIN-MUTATION RECONCILIATION BLOCKED [${um ? um.stepId : 'unknown'}]: ${msg}`);
+      status(`Reconciliation incomplete (block retained fail-closed): ${msg}`, 'bad');
+      return { reconciled: false, attempt, error: msg };
+    } finally {
+      suiteReconciliationBusy = false;
+      renderSuiteUI();
+      updateSessionWriteButtons();
+      if (!isUncertainMutationBlocked() && !launched && !launchInProgress && !slotSwitchReloading && typeof updateAccessUI === 'function') {
+        updateAccessUI().catch(() => {});
+      }
+    }
+  }
+
   async function evaluateSingleSuiteStep(def, st) {
     const rec = st.steps[def.id] || createEmptySuiteStepRecord(def);
     st.steps[def.id] = rec;
     st.currentStepId = def.id;
+
+    // Immediate uncertain-mutation safety gate
+    if (isUncertainMutationBlocked()) {
+      rec.status = 'BLOCKED';
+      rec.executionMode = 'blocked';
+      rec.evidence = 'Blocked by active uncertain-mutation safety state after reload; complete explicit read-only reconciliation first.';
+      return 'stop_uncertain_mutation';
+    }
+
+    // Immediate pending-operation gate: NEVER evaluate a step while any prior timed-out operation is still pending!
+    if (suitePendingOperation && !suitePendingOperation.settled) {
+      rec.status = 'BLOCKED';
+      rec.executionMode = 'blocked';
+      rec.evidence = `Blocked while prior timed-out operation (${suitePendingOperation.stepId}) is still pending in current page context.`;
+      return 'stop_timeout';
+    }
 
     // Preserve explicit user skip for this suite unless rerun forced
     if (st.skippedSteps && st.skippedSteps[def.id] && !st.forceFullRerun) {
       rec.status = 'SKIPPED';
       rec.executionMode = 'skipped';
       rec.executedInCurrentSuite = false;
+      rec.blockedByPrereqs = null;
       rec.requiredUserAction = null;
       rec.guidedActionKind = null;
       return 'continue';
@@ -11240,10 +12064,30 @@ details.suite-steps-box > summary:hover{background:#121e30}
       return 'continue';
     }
 
+    // Strict prerequisite gate (SUITE_STEP_DEFS[].prereqs):
+    // Only PASS and valid PREVIOUSLY VERIFIED / REUSED satisfy required predecessors.
+    // SKIPPED, FAIL, TIMEOUT, BLOCKED, INCONCLUSIVE, UNTESTED, and NEEDS USER ACTION NEVER satisfy dependencies.
+    const prereqCheck = evaluateStepPrerequisites(def, st);
+    if (!prereqCheck.satisfied) {
+      const missingText = prereqCheck.unsatisfied.map(x => `${x.id} (${x.status})`).join(', ');
+      rec.status = 'BLOCKED';
+      rec.executionMode = 'blocked';
+      rec.executedInCurrentSuite = false;
+      rec.blockedByPrereqs = prereqCheck.unsatisfied.slice();
+      rec.requiredUserAction = null;
+      rec.guidedActionKind = null;
+      rec.evidence = `Blocked by unsatisfied required prerequisite(s): ${missingText}. Downstream stage cannot execute or contribute to overall PASS until prerequisites succeed.`;
+      rec.durationMs = 0;
+      rec.completedAt = new Date().toISOString();
+      return 'continue';
+    }
+    rec.blockedByPrereqs = null;
+
     const t0 = performance.now();
     rec.startedAt = new Date().toISOString();
     rec.status = 'RUNNING';
     rec.error = null;
+    rec.timedOut = false;
     rec.requiredUserAction = null;
     rec.guidedActionKind = null;
     renderSuiteUI();
@@ -11259,6 +12103,7 @@ details.suite-steps-box > summary:hover{background:#121e30}
         if (runIdentityConflictBlocked) {
           rec.status = 'BLOCKED';
           rec.executionMode = 'blocked';
+          setStepOperationOutcome(rec, 'SETTLED_ERROR', false);
           rec.evidence = `Cross-tab run identity conflict: ${runIdentityConflictReason}`;
           rec.durationMs = +(performance.now() - t0).toFixed(1);
           rec.completedAt = new Date().toISOString();
@@ -11267,6 +12112,7 @@ details.suite-steps-box > summary:hover{background:#121e30}
         if (!folderHandle || !romHandle || !dirValidation.valid) {
           rec.status = 'NEEDS USER ACTION';
           rec.executionMode = 'needs_user_action';
+          setStepOperationOutcome(rec, 'NOT_RUN', false);
           rec.evidence = `Folder/ROM setup incomplete (${dirValidation.reason || 'select EmulatorJS-Test folder and GBA ROM'}).`;
           rec.requiredUserAction = 'Open Setup above, select your EmulatorJS-Test folder and GBA ROM, and grant access, then click Continue / Re-Check Suite.';
           rec.guidedActionKind = { type: 'open_setup', label: 'Open Setup Panel' };
@@ -11276,6 +12122,7 @@ details.suite-steps-box > summary:hover{background:#121e30}
         if (!permsOk) {
           rec.status = 'NEEDS USER ACTION';
           rec.executionMode = 'needs_user_action';
+          setStepOperationOutcome(rec, 'NOT_RUN', false);
           rec.evidence = `Browser requires explicit user gesture for read/write permission (dirRW=${perms.dirRW || 'unknown'}, romR=${perms.romR || 'unknown'}).`;
           rec.requiredUserAction = 'Click "Grant Read/Write Permission" below to approve folder access, then the suite will continue.';
           rec.guidedActionKind = { type: 'request_rw', label: 'Grant Read/Write Permission' };
@@ -11285,6 +12132,7 @@ details.suite-steps-box > summary:hover{background:#121e30}
         if (!manualDirConfirmed) {
           rec.status = 'NEEDS USER ACTION';
           rec.executionMode = 'needs_user_action';
+          setStepOperationOutcome(rec, 'NOT_RUN', false);
           rec.evidence = 'Manual physical-directory confirmation checkbox in Setup is not checked yet.';
           rec.requiredUserAction = 'Open Setup and check the physical EmulatorJS-Test directory confirmation box (browser APIs cannot verify full disk paths), then click Continue / Re-Check Suite.';
           rec.guidedActionKind = { type: 'open_setup', label: 'Open Setup Panel' };
@@ -11294,6 +12142,7 @@ details.suite-steps-box > summary:hover{background:#121e30}
         rec.status = 'PASS';
         rec.executionMode = 'executed';
         rec.executedInCurrentSuite = true;
+        setStepOperationOutcome(rec, 'SETTLED_SUCCESS', false);
         rec.evidence = `Preflight passed: EmulatorJS-Test validated & confirmed, RW permissions granted, lock backend=${lockProbe.selectedBackend}, Run ID=${activeRun ? activeRun.runId : 'none'}.`;
         rec.durationMs = +(performance.now() - t0).toFixed(1);
         rec.completedAt = new Date().toISOString();
@@ -11301,11 +12150,19 @@ details.suite-steps-box > summary:hover{background:#121e30}
       }
 
       if (def.id === 'T0') {
-        await runWithStepTimeout(computeIdentitiesIfReady(), def.timeoutMs, 'T0');
+        const execRes = await executeMonitoredSuiteStep('T0', () => computeIdentitiesIfReady(), def.timeoutMs, {
+          acquireLease: false,
+          operationType: 'read_only_identity_and_run_bind',
+          leaseLabel: 'Suite:T0(SHA-256 Identity)'
+        });
+        if (execRes.timedOut) return recordStepTimeoutOutcome(rec, def, t0);
+        st.inFlightOperation = null;
+        if (execRes.error) throw execRes.error;
         const r0 = report.results.T0;
         rec.status = r0.status;
         rec.executionMode = 'executed';
         rec.executedInCurrentSuite = true;
+        setStepOperationOutcome(rec, r0.status === 'PASS' ? 'SETTLED_SUCCESS' : 'SETTLED_ERROR', false);
         rec.evidence = r0.evidence;
         rec.durationMs = +(performance.now() - t0).toFixed(1);
         rec.completedAt = new Date().toISOString();
@@ -11317,6 +12174,7 @@ details.suite-steps-box > summary:hover{background:#121e30}
           rec.status = 'PASS';
           rec.executionMode = 'executed';
           rec.executedInCurrentSuite = true;
+          setStepOperationOutcome(rec, 'SETTLED_SUCCESS', false);
           rec.evidence = report.results.T1a.evidence;
           rec.durationMs = 0;
           rec.completedAt = new Date().toISOString();
@@ -11329,15 +12187,27 @@ details.suite-steps-box > summary:hover{background:#121e30}
         if (launched || launchInProgress || slotSwitchReloading) {
           rec.status = 'BLOCKED';
           rec.executionMode = 'blocked';
+          setStepOperationOutcome(rec, 'NOT_RUN', false);
           rec.evidence = 'T1a standalone 512KB proof-FS test must run before launching an emulator session. Reload to a fresh pre-launch page to execute T1a.';
           rec.durationMs = +(performance.now() - t0).toFixed(1);
           rec.completedAt = new Date().toISOString();
           return 'continue';
         }
-        await runWithStepTimeout(runT1a(), def.timeoutMs, 'T1a');
+        const execRes = await executeMonitoredSuiteStep('T1a', () => runT1a(), def.timeoutMs, {
+          acquireLease: true,
+          operationType: 'proof_fs_write_t1a',
+          leaseKind: 'suite_t1a',
+          leaseLabel: 'Suite:T1a(512KB I/O)',
+          proofTargetSubdir: 'io-test',
+          expectedLockIds: []
+        });
+        if (execRes.timedOut) return recordStepTimeoutOutcome(rec, def, t0);
+        st.inFlightOperation = null;
+        if (execRes.error) throw execRes.error;
         rec.status = report.results.T1a.status;
         rec.executionMode = 'executed';
         rec.executedInCurrentSuite = true;
+        setStepOperationOutcome(rec, rec.status === 'PASS' ? 'SETTLED_SUCCESS' : 'SETTLED_ERROR', false);
         rec.evidence = report.results.T1a.evidence;
         rec.durationMs = +(performance.now() - t0).toFixed(1);
         rec.completedAt = new Date().toISOString();
@@ -11349,6 +12219,7 @@ details.suite-steps-box > summary:hover{background:#121e30}
           rec.status = 'PASS';
           rec.executionMode = 'executed';
           rec.executedInCurrentSuite = true;
+          setStepOperationOutcome(rec, 'SETTLED_SUCCESS', false);
           rec.evidence = report.results.T1b.evidence;
           rec.durationMs = 0;
           rec.completedAt = new Date().toISOString();
@@ -11361,6 +12232,7 @@ details.suite-steps-box > summary:hover{background:#121e30}
         if (manualReloadPermCandidate && !tabContext.clonedSessionDetected && !launched) {
           rec.status = 'NEEDS USER ACTION';
           rec.executionMode = 'needs_user_action';
+          setStepOperationOutcome(rec, 'NOT_RUN', false);
           rec.evidence = 'Reload completed for T1b; Chrome cannot prove original-tab identity across reload, so explicit confirmation is required.';
           rec.requiredUserAction = 'Click "Complete T1b After Reload" below to confirm this is the original reloaded tab and grade RW permission persistence.';
           rec.guidedActionKind = { type: 'complete_t1b_manual', label: 'Complete T1b After Reload' };
@@ -11370,6 +12242,7 @@ details.suite-steps-box > summary:hover{background:#121e30}
         if (launched || launchInProgress || slotSwitchReloading) {
           rec.status = 'BLOCKED';
           rec.executionMode = 'blocked';
+          setStepOperationOutcome(rec, 'NOT_RUN', false);
           rec.evidence = 'T1b reload permission check cannot trigger while an emulator session is active.';
           rec.durationMs = +(performance.now() - t0).toFixed(1);
           rec.completedAt = new Date().toISOString();
@@ -11379,6 +12252,7 @@ details.suite-steps-box > summary:hover{background:#121e30}
           rec.status = 'FAIL';
           rec.executionMode = 'executed';
           rec.executedInCurrentSuite = true;
+          setStepOperationOutcome(rec, 'SETTLED_ERROR', false);
           rec.evidence = report.results.T1b.evidence;
           rec.durationMs = 0;
           rec.completedAt = new Date().toISOString();
@@ -11386,6 +12260,7 @@ details.suite-steps-box > summary:hover{background:#121e30}
         }
         rec.status = 'NEEDS USER ACTION';
         rec.executionMode = 'needs_user_action';
+        setStepOperationOutcome(rec, 'NOT_RUN', false);
         rec.evidence = 'T1b requires a real page reload to verify whether Chrome persists read/write folder permission.';
         rec.requiredUserAction = 'Click "Reload Page for T1b" below (the suite will save its ID and resume right after reload), or Skip for Now to run remaining pre-launch checks first.';
         rec.guidedActionKind = { type: 'trigger_t1b_reload', label: 'Reload Page for T1b' };
@@ -11398,6 +12273,7 @@ details.suite-steps-box > summary:hover{background:#121e30}
           rec.status = 'PASS';
           rec.executionMode = 'executed';
           rec.executedInCurrentSuite = true;
+          setStepOperationOutcome(rec, 'SETTLED_SUCCESS', false);
           rec.evidence = report.results.T2.evidence;
           rec.durationMs = 0;
           rec.completedAt = new Date().toISOString();
@@ -11410,15 +12286,27 @@ details.suite-steps-box > summary:hover{background:#121e30}
         if (launched || launchInProgress || slotSwitchReloading) {
           rec.status = 'BLOCKED';
           rec.executionMode = 'blocked';
+          setStepOperationOutcome(rec, 'NOT_RUN', false);
           rec.evidence = 'T2 5-case recovery & provenance suite runs pre-launch so it never interferes with an active emulator session.';
           rec.durationMs = +(performance.now() - t0).toFixed(1);
           rec.completedAt = new Date().toISOString();
           return 'continue';
         }
-        await runWithStepTimeout(runT2(), def.timeoutMs, 'T2');
+        const execRes = await executeMonitoredSuiteStep('T2', () => runT2(), def.timeoutMs, {
+          acquireLease: true,
+          operationType: 'proof_fs_write_t2',
+          leaseKind: 'suite_t2',
+          leaseLabel: 'Suite:T2(Recovery 5-Case)',
+          proofTargetSubdir: 'recovery-test',
+          expectedLockIds: ['_recovery-case-1', '_recovery-case-2', '_recovery-case-3', '_recovery-case-4', '_recovery-case-5']
+        });
+        if (execRes.timedOut) return recordStepTimeoutOutcome(rec, def, t0);
+        st.inFlightOperation = null;
+        if (execRes.error) throw execRes.error;
         rec.status = report.results.T2.status;
         rec.executionMode = 'executed';
         rec.executedInCurrentSuite = true;
+        setStepOperationOutcome(rec, rec.status === 'PASS' ? 'SETTLED_SUCCESS' : 'SETTLED_ERROR', false);
         rec.evidence = report.results.T2.evidence;
         rec.durationMs = +(performance.now() - t0).toFixed(1);
         rec.completedAt = new Date().toISOString();
@@ -11430,6 +12318,7 @@ details.suite-steps-box > summary:hover{background:#121e30}
           rec.status = 'PASS';
           rec.executionMode = 'executed';
           rec.executedInCurrentSuite = true;
+          setStepOperationOutcome(rec, 'SETTLED_SUCCESS', false);
           rec.evidence = report.results.T3.evidence;
           rec.durationMs = 0;
           rec.completedAt = new Date().toISOString();
@@ -11441,6 +12330,7 @@ details.suite-steps-box > summary:hover{background:#121e30}
         }
         rec.status = 'NEEDS USER ACTION';
         rec.executionMode = 'needs_user_action';
+        setStepOperationOutcome(rec, 'NOT_RUN', false);
         rec.evidence = report.results.T3.status === 'UNTESTED'
           ? 'T3 requires two real browser tabs to verify cross-tab lock denial and zero disk mutations.'
           : report.results.T3.evidence;
@@ -11455,6 +12345,7 @@ details.suite-steps-box > summary:hover{background:#121e30}
           rec.status = report.results.T4.status;
           rec.executionMode = 'executed';
           rec.executedInCurrentSuite = true;
+          setStepOperationOutcome(rec, rec.status === 'FAIL' ? 'SETTLED_ERROR' : 'SETTLED_SUCCESS', false);
           rec.evidence = report.results.T4.evidence;
           rec.durationMs = +(performance.now() - t0).toFixed(1);
           rec.completedAt = new Date().toISOString();
@@ -11466,6 +12357,7 @@ details.suite-steps-box > summary:hover{background:#121e30}
         }
         rec.status = 'NEEDS USER ACTION';
         rec.executionMode = 'needs_user_action';
+        setStepOperationOutcome(rec, 'NOT_RUN', false);
         rec.evidence = 'T4 runs automatically during emulator startup (saveDatabaseLoaded before callMain).';
         rec.requiredUserAction = 'Launch a fresh session (no-restore boot recommended while restore diagnostics are gated) to observe T4, T6, and T7 automatically, then resume the suite.';
         rec.guidedActionKind = { type: 'launch_fresh_slot_a', label: 'Launch Fresh Slot A (No Restore)' };
@@ -11479,28 +12371,39 @@ details.suite-steps-box > summary:hover{background:#121e30}
         const hasB = !!(t5Data && t5Data['slot-B'] && isApprovedProofFsPath(t5Data['slot-B'].savePath));
         const has5aA = !!(t5Data && t5Data['t5a-A']);
         const has5aB = !!(t5Data && t5Data['t5a-B']);
+        const hasBoth5a = !!(has5aA && has5aB);
+        const t5aSamePath = !!(hasBoth5a && t5Data['t5a-A'].savePath === t5Data['t5a-B'].savePath);
         rec.subtests = {
           T5_slotA_slotB_distinct: !!(hasA && hasB && t5Data['slot-A'].savePath !== t5Data['slot-B'].savePath),
-          T5a_observed: !!(has5aA && has5aB),
-          T5a_same_path_as_predicted: !!(has5aA && has5aB && t5Data['t5a-A'].savePath === t5Data['t5a-B'].savePath)
+          T5a: {
+            classification: 'optional',
+            requiredForParentPass: false,
+            requiredForSuitePass: false,
+            status: hasBoth5a ? (t5aSamePath ? 'OBSERVED_SAME_PATH' : 'OBSERVED_DISTINCT_PATH') : 'NOT_RUN',
+            completed: hasBoth5a,
+            samePathAsPredicted: hasBoth5a ? t5aSamePath : null,
+            controlLocation: 'Setup -> Launch Mode (t5a-A / t5a-B)'
+          }
         };
         if (report.results.T5.status === 'PASS') {
           rec.status = 'PASS';
           rec.executionMode = 'executed';
           rec.executedInCurrentSuite = true;
+          setStepOperationOutcome(rec, 'SETTLED_SUCCESS', false);
           rec.evidence = report.results.T5.evidence;
           rec.durationMs = +(performance.now() - t0).toFixed(1);
           rec.completedAt = new Date().toISOString();
           return 'continue';
         }
         if (hasA && hasB && t5Data['slot-A'].savePath !== t5Data['slot-B'].savePath) {
-          const evTxt = `Run-scoped distinct approved proof paths persisted in t5-paths: slot-A=${t5Data['slot-A'].savePath} | slot-B=${t5Data['slot-B'].savePath} (T5a observed=${rec.subtests.T5a_observed}).`;
+          const evTxt = `Run-scoped distinct approved proof paths persisted in t5-paths: slot-A=${t5Data['slot-A'].savePath} | slot-B=${t5Data['slot-B'].savePath} (optional T5a status=${rec.subtests.T5a.status}).`;
           if (hasValidCachedPass) {
-            applyReusedPriorEvidence(rec, cached, `T5a observed=${rec.subtests.T5a_observed}`);
+            applyReusedPriorEvidence(rec, cached, `optional T5a=${rec.subtests.T5a.status}`);
           } else {
             rec.status = 'PREVIOUSLY VERIFIED / REUSED';
             rec.executionMode = 'reused';
             rec.executedInCurrentSuite = false;
+            setStepOperationOutcome(rec, 'NOT_RUN', false);
             rec.reusedEvidence = { source: 'idb:t5-paths', runId: activeRun.runId, romSha256: romIdentity.sha256, coreSha256: coreIdentity.sha256 };
             rec.evidence = evTxt;
             rec.completedAt = new Date().toISOString();
@@ -11510,8 +12413,9 @@ details.suite-steps-box > summary:hover{background:#121e30}
         }
         rec.status = 'NEEDS USER ACTION';
         rec.executionMode = 'needs_user_action';
-        rec.evidence = `Recorded paths so far: ${Object.keys(t5Data || {}).join(', ') || 'none'}. Both Slot A and Slot B must be launched in this run.`;
-        rec.requiredUserAction = 'Launch both Slot A and Slot B (and optionally T5a-A / T5a-B in Setup) within this Run ID to verify distinct proof save paths.';
+        setStepOperationOutcome(rec, 'NOT_RUN', false);
+        rec.evidence = `Recorded paths so far: ${Object.keys(t5Data || {}).join(', ') || 'none'}. Both Slot A and Slot B must be launched in this run (T5a is optional).`;
+        rec.requiredUserAction = 'Launch both Slot A and Slot B within this Run ID to verify distinct proof save paths (optional T5a-A / T5a-B available in Setup).';
         rec.durationMs = +(performance.now() - t0).toFixed(1);
         return 'pause_for_user';
       }
@@ -11521,6 +12425,7 @@ details.suite-steps-box > summary:hover{background:#121e30}
           rec.status = report.results.T6.status;
           rec.executionMode = 'executed';
           rec.executedInCurrentSuite = true;
+          setStepOperationOutcome(rec, rec.status === 'FAIL' ? 'SETTLED_ERROR' : 'SETTLED_SUCCESS', false);
           rec.evidence = report.results.T6.evidence;
           rec.durationMs = +(performance.now() - t0).toFixed(1);
           rec.completedAt = new Date().toISOString();
@@ -11532,6 +12437,7 @@ details.suite-steps-box > summary:hover{background:#121e30}
         }
         rec.status = 'NEEDS USER ACTION';
         rec.executionMode = 'needs_user_action';
+        setStepOperationOutcome(rec, 'NOT_RUN', false);
         rec.evidence = 'T6 runs automatically on emulator launch when the T6 seed checkbox is enabled.';
         rec.requiredUserAction = 'Launch a fresh session with T6 checked to verify persisted save-save-interval="30" override enforcement.';
         rec.guidedActionKind = { type: 'launch_fresh_slot_a', label: 'Launch Fresh Slot A (No Restore)' };
@@ -11544,6 +12450,7 @@ details.suite-steps-box > summary:hover{background:#121e30}
           rec.status = report.results.T7.status;
           rec.executionMode = 'executed';
           rec.executedInCurrentSuite = true;
+          setStepOperationOutcome(rec, rec.status === 'FAIL' ? 'SETTLED_ERROR' : 'SETTLED_SUCCESS', false);
           rec.evidence = report.results.T7.evidence;
           rec.durationMs = +(performance.now() - t0).toFixed(1);
           rec.completedAt = new Date().toISOString();
@@ -11555,6 +12462,7 @@ details.suite-steps-box > summary:hover{background:#121e30}
         }
         rec.status = 'NEEDS USER ACTION';
         rec.executionMode = 'needs_user_action';
+        setStepOperationOutcome(rec, 'NOT_RUN', false);
         rec.evidence = 'T7 runs automatically at startup to verify keyboard, gamepadEvent, and simulateInput locking.';
         rec.requiredUserAction = 'Launch a fresh session to execute T7 automatically.';
         rec.guidedActionKind = { type: 'launch_fresh_slot_a', label: 'Launch Fresh Slot A (No Restore)' };
@@ -11573,32 +12481,45 @@ details.suite-steps-box > summary:hover{background:#121e30}
         const exactA = !!(latestMap['slot-A'] && latestMap['slot-A'].manualCheckpointConfirmed === true && confirmationMatchesRestore(latestMap['slot-A'], confMap['slot-A']));
         const exactB = !!(latestMap['slot-B'] && latestMap['slot-B'].manualCheckpointConfirmed === true && confirmationMatchesRestore(latestMap['slot-B'], confMap['slot-B']));
         const corruptPassedTech = !!(t8Ev && t8Ev.corrupt && t8Ev.corrupt.technicalProbePassed === true);
-        const srmOnlyObserved = !!(t8Ev && t8Ev.srmOnly);
+        const srmOnlyRec = (t8Ev && t8Ev.srmOnly) ? t8Ev.srmOnly : null;
+        const srmOnlyVerified = !!(srmOnlyRec && srmOnlyRec.fsWriteVerified === true && srmOnlyRec.coreReadbackMatches === true);
         rec.subtests = {
           T8_slotA_confirmed: exactA,
           T8_slotB_confirmed: exactB,
           T8a_corrupt_probe_ready: !$('btnProbeCorruptState').disabled,
           T8a_corrupt_technical_pass: corruptPassedTech,
-          T8b_srm_only_observed: srmOnlyObserved
+          T8b: {
+            classification: 'optional',
+            requiredForParentPass: false,
+            requiredForSuitePass: false,
+            status: srmOnlyRec ? (srmOnlyVerified ? 'OBSERVED_VERIFIED' : 'OBSERVED_UNVERIFIED') : 'NOT_RUN',
+            completed: srmOnlyVerified,
+            observedAt: srmOnlyRec ? (srmOnlyRec.at || null) : null,
+            inputErasedOrEmpty: srmOnlyRec ? !!srmOnlyRec.inputErasedOrEmpty : null,
+            bytesWritten: srmOnlyRec ? (srmOnlyRec.bytesWritten || 0) : null,
+            controlLocation: 'Advanced Details -> Group 4 (btnProbeImportSrmA)'
+          }
         };
 
         if (report.results.T8.status === 'PASS' && !st.forceFullRerun) {
           rec.status = 'PASS';
           rec.executionMode = 'executed';
           rec.executedInCurrentSuite = true;
-          rec.evidence = report.results.T8.evidence;
+          setStepOperationOutcome(rec, 'SETTLED_SUCCESS', false);
+          rec.evidence = `${report.results.T8.evidence} [Optional T8b status=${rec.subtests.T8b.status}]`;
           rec.durationMs = +(performance.now() - t0).toFixed(1);
           rec.completedAt = new Date().toISOString();
           return 'continue';
         }
         if (hasValidCachedPass && report.results.T8.status !== 'FAIL') {
-          applyReusedPriorEvidence(rec, cached);
+          applyReusedPriorEvidence(rec, cached, `optional T8b=${rec.subtests.T8b.status}`);
           return 'continue';
         }
         if (report.results.T8.status === 'FAIL') {
           rec.status = 'FAIL';
           rec.executionMode = 'executed';
           rec.executedInCurrentSuite = true;
+          setStepOperationOutcome(rec, 'SETTLED_ERROR', false);
           rec.evidence = report.results.T8.evidence;
           rec.durationMs = +(performance.now() - t0).toFixed(1);
           rec.completedAt = new Date().toISOString();
@@ -11607,6 +12528,7 @@ details.suite-steps-box > summary:hover{background:#121e30}
         if (pendingManualConfirm) {
           rec.status = 'NEEDS USER ACTION';
           rec.executionMode = 'needs_user_action';
+          setStepOperationOutcome(rec, 'NOT_RUN', false);
           rec.evidence = `Pending manual checkpoint confirmation for ${pendingManualConfirm.slotId} (${pendingManualConfirm.restoreId}).`;
           rec.requiredUserAction = 'Inspect the game screen and use the amber Manual Checkpoint Confirmation banner above, then click Continue / Re-Check Suite.';
           rec.durationMs = +(performance.now() - t0).toFixed(1);
@@ -11615,7 +12537,8 @@ details.suite-steps-box > summary:hover{background:#121e30}
         if (launched && currentSessionRestore && !$('btnProbeCorruptState').disabled && !corruptPassedTech) {
           rec.status = 'NEEDS USER ACTION';
           rec.executionMode = 'needs_user_action';
-          rec.evidence = `Current session restore (${currentSessionRestore.slotId}) is confirmed and T8a corrupt-state probe is unlocked (SlotA=${exactA}, SlotB=${exactB}).`;
+          setStepOperationOutcome(rec, 'NOT_RUN', false);
+          rec.evidence = `Current session restore (${currentSessionRestore.slotId}) is confirmed and T8a corrupt-state probe is unlocked (SlotA=${exactA}, SlotB=${exactB}; optional T8b=${rec.subtests.T8b.status}).`;
           rec.requiredUserAction = 'Click "Run T8a Corrupt loadState Probe" below to verify session safety against corrupt state bytes, then inspect gameplay and verify T8.';
           rec.guidedActionKind = { type: 'run_t8a_corrupt', label: 'Run T8a Corrupt loadState Probe' };
           rec.durationMs = +(performance.now() - t0).toFixed(1);
@@ -11624,7 +12547,8 @@ details.suite-steps-box > summary:hover{background:#121e30}
         if (launched && currentSessionRestore && exactA && exactB && corruptPassedTech) {
           rec.status = 'NEEDS USER ACTION';
           rec.executionMode = 'needs_user_action';
-          rec.evidence = 'Slot A & Slot B confirmations and T8a technical probe are complete; awaiting visual integrity confirmation via Verify T8.';
+          setStepOperationOutcome(rec, 'NOT_RUN', false);
+          rec.evidence = `Slot A & Slot B confirmations and T8a technical probe are complete; awaiting visual integrity confirmation via Verify T8 (optional T8b=${rec.subtests.T8b.status}).`;
           rec.requiredUserAction = 'Inspect gameplay visually to confirm no corruption occurred after T8a, then click "Verify T8" below.';
           rec.guidedActionKind = { type: 'verify_t8', label: 'Verify T8 Checkpoint & Corrupt-Safety' };
           rec.durationMs = +(performance.now() - t0).toFixed(1);
@@ -11632,7 +12556,8 @@ details.suite-steps-box > summary:hover{background:#121e30}
         }
         rec.status = 'NEEDS USER ACTION';
         rec.executionMode = 'needs_user_action';
-        rec.evidence = `T8 requires live confirmed Slot A (exact=${exactA}) and Slot B (exact=${exactB}) restorations plus T8a corrupt-state verification. Automatic restore dispatch is intentionally disabled (fail-closed).`;
+        setStepOperationOutcome(rec, 'NOT_RUN', false);
+        rec.evidence = `T8 requires live confirmed Slot A (exact=${exactA}) and Slot B (exact=${exactB}) restorations plus T8a corrupt-state verification (optional T8b=${rec.subtests.T8b.status}, available in Advanced Details). Automatic restore dispatch is intentionally disabled (fail-closed).`;
         rec.requiredUserAction = 'Manually restore and confirm Slot A and Slot B checkpoints (when startup restore conditions are verified), run T8a, and verify T8 — or click Skip for Now.';
         rec.durationMs = +(performance.now() - t0).toFixed(1);
         return 'pause_for_user';
@@ -11645,6 +12570,7 @@ details.suite-steps-box > summary:hover{background:#121e30}
           rec.status = 'PASS';
           rec.executionMode = 'executed';
           rec.executedInCurrentSuite = true;
+          setStepOperationOutcome(rec, 'SETTLED_SUCCESS', false);
           rec.evidence = report.results.T9a.evidence;
           rec.durationMs = +(performance.now() - t0).toFixed(1);
           rec.completedAt = new Date().toISOString();
@@ -11657,6 +12583,7 @@ details.suite-steps-box > summary:hover{background:#121e30}
         if (Array.isArray(switchTransitions) && switchTransitions.length >= 2) {
           rec.status = 'NEEDS USER ACTION';
           rec.executionMode = 'needs_user_action';
+          setStepOperationOutcome(rec, 'NOT_RUN', false);
           rec.evidence = `${switchTransitions.length} persisted switch transitions recorded in Run ${activeRun.runId}; manual confirmation required to grade T9a.`;
           rec.requiredUserAction = 'Click "Verify T9a A↔B Round-Trip" below (this also preserves the v4.3.9 T8a availability refresh).';
           rec.guidedActionKind = { type: 'verify_t9a', label: 'Verify T9a A↔B Round-Trip' };
@@ -11665,6 +12592,7 @@ details.suite-steps-box > summary:hover{background:#121e30}
         }
         rec.status = 'NEEDS USER ACTION';
         rec.executionMode = 'needs_user_action';
+        setStepOperationOutcome(rec, 'NOT_RUN', false);
         rec.evidence = `T9a requires a persisted verified Slot A → Slot B → Slot A switch-transition chain (currently ${Array.isArray(switchTransitions) ? switchTransitions.length : 0} transition(s) in Run ${activeRun.runId}).`;
         rec.requiredUserAction = 'Complete cross-reload Slot A → Slot B → Slot A switches with confirmed checkpoints, then verify T9a — or click Skip for Now.';
         rec.durationMs = +(performance.now() - t0).toFixed(1);
@@ -11700,13 +12628,20 @@ details.suite-steps-box > summary:hover{background:#121e30}
           fixtureVerified: !!(fix && fix.verified === true && fix.nonErasedVerified === true),
           clearVerifiedAllFF: !!(clr && clr.clearedFromVerifiedFixture === true && clr.postFlushUniformFFVerified === true),
           visualConfirmed: !!(vis && vis.visualOk === true),
-          fixtureCurrentlyStaged: isT9bFixtureStaged()
+          fixtureCurrentlyStaged: isT9bFixtureStaged(),
+          slotCRecoveryControl: {
+            classification: 'contingency_only',
+            requiredForParentPass: false,
+            controlId: 'btnT9bRecoverSlotC',
+            controlLocation: 'Advanced Details -> Group 4'
+          }
         };
 
         if (report.results.T9b.status === 'PASS' && !st.forceFullRerun) {
           rec.status = 'PASS';
           rec.executionMode = 'executed';
           rec.executedInCurrentSuite = true;
+          setStepOperationOutcome(rec, 'SETTLED_SUCCESS', false);
           rec.evidence = report.results.T9b.evidence;
           rec.durationMs = +(performance.now() - t0).toFixed(1);
           rec.completedAt = new Date().toISOString();
@@ -11721,13 +12656,16 @@ details.suite-steps-box > summary:hover{background:#121e30}
           rec.status = 'PREVIOUSLY VERIFIED / REUSED';
           rec.executionMode = 'reused';
           rec.executedInCurrentSuite = false;
+          setStepOperationOutcome(rec, 'NOT_RUN', false);
           rec.reusedEvidence = {
             source: 'idb:t9-evidence',
             fixtureId: fix.fixtureId,
             clearAttemptId: clr.attemptId || null,
             verifiedAt: vis.at || clr.at || null,
             harnessVersion: clr.harnessVersion || null,
-            runId: activeRun.runId
+            runId: activeRun.runId,
+            romSha256: fix.romSha256 || null,
+            coreSha256: fix.coreSha256 || null
           };
           rec.evidence = `[Reused prior verified T9b PASS in Run ${activeRun.runId}] Fixture ${fix.fixtureId} (${fix.byteLength}B) cleared via verified all-0xFF load+flush (${clr.postFlushSha256 ? clr.postFlushSha256.slice(0, 12) : '?'}…) and Radical Red visual check confirmed; mutating Slot C steps not repeated.`;
           rec.durationMs = +(performance.now() - t0).toFixed(1);
@@ -11737,6 +12675,7 @@ details.suite-steps-box > summary:hover{background:#121e30}
         if (isT9bFixtureStaged()) {
           rec.status = 'NEEDS USER ACTION';
           rec.executionMode = 'needs_user_action';
+          setStepOperationOutcome(rec, 'NOT_RUN', false);
           rec.evidence = 'Synthetic SRAM fixture is currently staged in Slot C (emulator paused & input-locked).';
           rec.requiredUserAction = 'Click "Run T9b Step 2: Clear Verified Slot C SRAM" below to complete the all-0xFF erased-image clear.';
           rec.guidedActionKind = { type: 'run_t9b_step2', label: 'Run T9b Step 2: Clear Verified Slot C SRAM' };
@@ -11747,12 +12686,14 @@ details.suite-steps-box > summary:hover{background:#121e30}
           if (currentT9bClear && currentT9bClear.clearedFromVerifiedFixture === true && currentT9bClear.postFlushUniformFFVerified === true) {
             rec.status = 'NEEDS USER ACTION';
             rec.executionMode = 'needs_user_action';
+            setStepOperationOutcome(rec, 'NOT_RUN', false);
             rec.evidence = 'Slot C boot audit, synthetic fixture, and all-0xFF clear all succeeded; awaiting separate Radical Red visual check.';
             rec.requiredUserAction = 'Inspect the Radical Red title screen, then click "Verify T9b" below.';
             rec.guidedActionKind = { type: 'verify_t9b', label: 'Verify T9b (Visual Confirmation)' };
           } else {
             rec.status = 'NEEDS USER ACTION';
             rec.executionMode = 'needs_user_action';
+            setStepOperationOutcome(rec, 'NOT_RUN', false);
             rec.evidence = 'Active Blank Slot C session ready for T9b Step 1 (synthetic non-erased SRAM fixture) and Step 2 (all-0xFF clear).';
             rec.requiredUserAction = 'Click "Run T9b Step 1: Create Synthetic Fixture" below to begin the Slot C SRAM clear proof.';
             rec.guidedActionKind = { type: 'run_t9b_step1', label: 'Run T9b Step 1: Create Synthetic Fixture' };
@@ -11762,6 +12703,7 @@ details.suite-steps-box > summary:hover{background:#121e30}
         }
         rec.status = 'NEEDS USER ACTION';
         rec.executionMode = 'needs_user_action';
+        setStepOperationOutcome(rec, 'NOT_RUN', false);
         rec.evidence = 'T9b runs strictly on an active Blank Slot C session (Slot A & Slot B are protected).';
         rec.requiredUserAction = 'Launch or switch to Slot C (Blank, No Restore) when ready to test T9b, or click Skip for Now.';
         rec.durationMs = +(performance.now() - t0).toFixed(1);
@@ -11773,6 +12715,7 @@ details.suite-steps-box > summary:hover{background:#121e30}
           rec.status = 'PASS';
           rec.executionMode = 'executed';
           rec.executedInCurrentSuite = true;
+          setStepOperationOutcome(rec, 'SETTLED_SUCCESS', false);
           rec.evidence = report.results.T10.evidence;
           rec.durationMs = 0;
           rec.completedAt = new Date().toISOString();
@@ -11786,6 +12729,7 @@ details.suite-steps-box > summary:hover{background:#121e30}
           rec.status = 'FAIL';
           rec.executionMode = 'executed';
           rec.executedInCurrentSuite = true;
+          setStepOperationOutcome(rec, 'SETTLED_ERROR', false);
           rec.evidence = report.results.T10.evidence;
           rec.durationMs = 0;
           rec.completedAt = new Date().toISOString();
@@ -11793,6 +12737,7 @@ details.suite-steps-box > summary:hover{background:#121e30}
         }
         rec.status = 'NEEDS USER ACTION';
         rec.executionMode = 'needs_user_action';
+        setStepOperationOutcome(rec, 'NOT_RUN', false);
         rec.evidence = report.results.T10.status === 'INCONCLUSIVE'
           ? report.results.T10.evidence
           : 'T10 requires closing this browser tab completely after starting gameplay and reopening the file to observe emu.exit, beforeunload, and pagehide with 0 pagehide FS calls.';
@@ -11807,6 +12752,7 @@ details.suite-steps-box > summary:hover{background:#121e30}
       rec.status = 'FAIL';
       rec.executionMode = 'executed';
       rec.executedInCurrentSuite = true;
+      setStepOperationOutcome(rec, 'SETTLED_ERROR', false);
       rec.error = errMsg;
       rec.evidence = `Step ${def.id} failed: ${errMsg}`;
       rec.durationMs = +(performance.now() - t0).toFixed(1);
@@ -11816,7 +12762,17 @@ details.suite-steps-box > summary:hover{background:#121e30}
   }
 
   async function runUnifiedDiagnosticSuite(opts = {}) {
-    if (suiteRunning || suiteStarting) {
+    if (isUncertainMutationBlocked()) {
+      status('UNCERTAIN MUTATION SAFETY BLOCK: Cannot start or resume suite while an interrupted operation outcome is UNKNOWN. Complete explicit read-only reconciliation first.', 'bad');
+      renderSuiteUI();
+      return;
+    }
+    if (suitePendingOperation && !suitePendingOperation.settled) {
+      status(`TIMEOUT / BLOCKED: Cannot run or resume suite while timed-out operation (${suitePendingOperation.stepId}) is still pending in current page context. Wait for it to settle.`, 'bad');
+      renderSuiteUI();
+      return;
+    }
+    if (suiteRunning || suiteStarting || suiteReconciliationBusy) {
       status('Diagnostic suite is already running (duplicate start blocked).', '');
       return;
     }
@@ -11843,6 +12799,7 @@ details.suite-steps-box > summary:hover{background:#121e30}
         opts.resumeExisting !== false &&
         suiteActiveState &&
         suiteActiveState.harnessVersion === HARNESS_VERSION &&
+        suiteActiveState.schemaVersion === SUITE_VERIFIER_SCHEMA_VERSION &&
         suiteActiveState.runId === (activeRun ? activeRun.runId : null) &&
         (!romIdentity || !suiteActiveState.romSha256 || suiteActiveState.romSha256 === romIdentity.sha256) &&
         (!coreIdentity || !suiteActiveState.coreSha256 || suiteActiveState.coreSha256 === coreIdentity.sha256) &&
@@ -11854,6 +12811,7 @@ details.suite-steps-box > summary:hover{background:#121e30}
       } else {
         suiteActiveState.status = 'RUNNING';
         suiteActiveState.reloadPendingForStep = null;
+        suiteActiveState.pendingTimeoutStepId = null;
         suiteActiveState.completedAt = null;
       }
 
@@ -11877,6 +12835,10 @@ details.suite-steps-box > summary:hover{background:#121e30}
           handleSuiteSafetyLatch(sessionSafetyFailureReason);
           break;
         }
+        if (isUncertainMutationBlocked()) {
+          suiteActiveState.status = 'UNCERTAIN_MUTATION_BLOCKED';
+          break;
+        }
 
         const outcome = await evaluateSingleSuiteStep(def, suiteActiveState);
         await persistSuiteState();
@@ -11884,6 +12846,17 @@ details.suite-steps-box > summary:hover{background:#121e30}
 
         if (outcome === 'safety_stop') {
           handleSuiteSafetyLatch(sessionSafetyFailureReason);
+          break;
+        }
+        if (outcome === 'stop_uncertain_mutation') {
+          suiteActiveState.status = 'UNCERTAIN_MUTATION_BLOCKED';
+          break;
+        }
+        if (outcome === 'stop_timeout') {
+          suiteActiveState.status = 'TIMEOUT_BLOCKED';
+          suiteActiveState.pendingTimeoutStepId = def.id;
+          suiteActiveState.currentStepId = def.id;
+          status(`TIMEOUT / BLOCKED: ${def.id} exceeded ${def.timeoutMs}ms while still pending in current page context. Mutation ownership retained; subsequent stages blocked until settlement.`, 'bad');
           break;
         }
         if (outcome === 'stop_fail' || outcome === 'stop_blocked') {
@@ -11897,9 +12870,17 @@ details.suite-steps-box > summary:hover{background:#121e30}
           suiteActiveState.currentStepId = def.id;
           break;
         }
+        if (suiteCancelRequested) {
+          suiteActiveState.status = 'STOPPED';
+          suiteActiveState.currentStepId = null;
+          suiteActiveState.completedAt = new Date().toISOString();
+          log(`Diagnostic suite [${suiteActiveState.suiteId}] stopped cleanly after ${def.id} settled.`);
+          status(`Diagnostic suite stopped safely after ${def.id} completed; no subsequent stages executed.`, '');
+          break;
+        }
       }
 
-      if (suiteRunning && !suiteCancelRequested && !sessionSafetyFailed && suiteActiveState.status === 'RUNNING') {
+      if (suiteRunning && !suiteCancelRequested && !sessionSafetyFailed && !isUncertainMutationBlocked() && suiteActiveState.status === 'RUNNING') {
         suiteActiveState.currentStepId = null;
         suiteActiveState.completedAt = new Date().toISOString();
         suiteRunning = false;
@@ -11927,24 +12908,52 @@ details.suite-steps-box > summary:hover{background:#121e30}
 
   async function restoreSuiteStateOnBoot() {
     try {
-      const [savedCache, savedSuite] = await Promise.all([
+      const [savedCache, savedSuite, savedUncertain] = await Promise.all([
         readScopedState(SUITE_VERIFIED_CACHE_KEY, {}),
-        readScopedState(SUITE_STATE_KEY, null)
+        readScopedState(SUITE_STATE_KEY, null),
+        readScopedState(SUITE_UNCERTAIN_MUTATION_KEY, null)
       ]);
       if (savedCache && typeof savedCache === 'object') {
         suiteVerifiedCache = savedCache;
+      }
+      if (savedUncertain && savedUncertain.active === true) {
+        suiteUncertainMutation = savedUncertain;
       }
       if (
         savedSuite &&
         savedSuite.suiteId &&
         savedSuite.harnessVersion === HARNESS_VERSION &&
+        savedSuite.schemaVersion === SUITE_VERIFIER_SCHEMA_VERSION &&
         savedSuite.runId === (activeRun ? activeRun.runId : null) &&
         (!romIdentity || !savedSuite.romSha256 || savedSuite.romSha256 === romIdentity.sha256) &&
         (!coreIdentity || !savedSuite.coreSha256 || savedSuite.coreSha256 === coreIdentity.sha256)
       ) {
         suiteActiveState = savedSuite;
         suiteActiveState.lifecycleDiagnostics = collectNonDestructiveLifecycleDiagnostics();
-        if (suiteActiveState.reloadPendingForStep === 'T1b' && manualReloadPermCandidate && !tabContext.clonedSessionDetected) {
+
+        if (!suiteUncertainMutation && suiteActiveState.uncertainMutation && suiteActiveState.uncertainMutation.active === true) {
+          suiteUncertainMutation = suiteActiveState.uncertainMutation;
+        }
+
+        const wasInterruptedByReload = !!(
+          suiteActiveState.lastPageLoadId !== PAGE_LOAD_ID &&
+          (
+            suiteActiveState.status === 'RUNNING' ||
+            suiteActiveState.status === 'TIMEOUT_BLOCKED' ||
+            !!suiteActiveState.inFlightOperation
+          )
+        );
+
+        if (isUncertainMutationBlocked()) {
+          // Reopened while uncertain-mutation safety is already active: preserve block strictly!
+          suiteActiveState.status = 'UNCERTAIN_MUTATION_BLOCKED';
+          suiteActiveState.uncertainMutation = suiteUncertainMutation;
+          $('suiteStepsDetails').open = true;
+          setWriteControlsDisabled(true);
+          updateSessionWriteButtons();
+          status(`UNCERTAIN MUTATION SAFETY BLOCK RETAINED: Prior interrupted step (${suiteUncertainMutation.stepId || 'unknown'}) has UNKNOWN outcome (originalOperationStillPending=null). Complete explicit read-only reconciliation before resuming writes.`, 'bad');
+          log(`Diagnostic suite [${suiteActiveState.suiteId}] reopened with persistent UNCERTAIN_MUTATION_BLOCKED active for ${suiteUncertainMutation.stepId || 'unknown'} (not cleared automatically).`);
+        } else if (suiteActiveState.reloadPendingForStep === 'T1b' && manualReloadPermCandidate && !tabContext.clonedSessionDetected && !suiteActiveState.inFlightOperation) {
           const rec = suiteActiveState.steps && suiteActiveState.steps.T1b;
           if (rec) {
             rec.status = 'NEEDS USER ACTION';
@@ -11956,10 +12965,88 @@ details.suite-steps-box > summary:hover{background:#121e30}
           suiteActiveState.status = 'PAUSED_FOR_RELOAD';
           $('suiteStepsDetails').open = true;
           log(`Diagnostic suite [${suiteActiveState.suiteId}] restored after reload: awaiting original-tab manual confirmation for T1b.`);
+        } else if (wasInterruptedByReload) {
+          const inFlight = suiteActiveState.inFlightOperation || null;
+          const curId = (inFlight && inFlight.stepId) || suiteActiveState.pendingTimeoutStepId || suiteActiveState.currentStepId || 'unknown';
+          const prevRec = (curId && suiteActiveState.steps && suiteActiveState.steps[curId]) ? suiteActiveState.steps[curId] : null;
+          const preservedEvidence = (inFlight && inFlight.availableEvidence) || (prevRec ? { status: prevRec.status, evidence: prevRec.evidence, error: prevRec.error } : null);
+          const timedOutState = !!(
+            (inFlight && inFlight.timedOut) ||
+            suiteActiveState.status === 'TIMEOUT_BLOCKED' ||
+            (prevRec && prevRec.timedOut)
+          );
+          const preservedOp = {
+            active: true,
+            state: 'UNCERTAIN_MUTATION_BLOCKED',
+            detectedAt: new Date().toISOString(),
+            detectedOnPageLoadId: PAGE_LOAD_ID,
+            stepId: curId,
+            operationType: (inFlight && inFlight.operationType) || (prevRec ? prevRec.risk : 'unknown'),
+            mutating: inFlight ? !!inFlight.mutating : true,
+            leaseMetadata: (inFlight && inFlight.leaseMetadata) ? { ...inFlight.leaseMetadata } : null,
+            proofTargetSubdir: (inFlight && inFlight.proofTargetSubdir) || null,
+            startedAt: (inFlight && inFlight.startedAt) || (prevRec ? prevRec.startedAt : null),
+            timeoutMs: (inFlight && inFlight.timeoutMs) || (prevRec ? prevRec.timeoutMs : 0),
+            timedOut: timedOutState,
+            timedOutAt: (inFlight && inFlight.timedOutAt) || null,
+            priorPageLoadId: (inFlight && inFlight.pageLoadId) || suiteActiveState.lastPageLoadId || null,
+            priorTabId: (inFlight && inFlight.tabId) || null,
+            priorSuiteId: suiteActiveState.suiteId,
+            executionMode: 'interrupted_by_reload',
+            operationOutcome: 'UNKNOWN',
+            operationOutcomeLabel: SUITE_OPERATION_OUTCOMES.UNKNOWN.label,
+            originalOperationStillPending: null,
+            availableEvidence: preservedEvidence,
+            lastReconciliationAttempt: null,
+            reconciliationHistory: [],
+            reconciledAt: null,
+            reconciledOutcome: null
+          };
+
+          suiteUncertainMutation = preservedOp;
+          suiteActiveState.uncertainMutation = preservedOp;
+          suiteActiveState.status = 'UNCERTAIN_MUTATION_BLOCKED';
+          suiteActiveState.pendingTimeoutStepId = null;
+          suiteActiveState.currentStepId = curId;
+
+          if (prevRec) {
+            prevRec.status = 'INCONCLUSIVE';
+            prevRec.executionMode = 'interrupted_by_reload';
+            setStepOperationOutcome(prevRec, 'UNKNOWN', null);
+            prevRec.timedOut = timedOutState;
+            prevRec.interruptedOperation = {
+              stepId: preservedOp.stepId,
+              operationType: preservedOp.operationType,
+              leaseMetadata: preservedOp.leaseMetadata,
+              startedAt: preservedOp.startedAt,
+              timedOut: preservedOp.timedOut,
+              timedOutAt: preservedOp.timedOutAt,
+              priorPageLoadId: preservedOp.priorPageLoadId,
+              availableEvidence: preservedOp.availableEvidence
+            };
+            prevRec.evidence = `Interrupted by page reload while unsettled (executionMode=interrupted_by_reload, operationOutcome=UNKNOWN, originalOperationStillPending=null, timedOut=${timedOutState}). Reload does not prove whether File System Access API writes or IndexedDB transactions committed or aborted. Persistent uncertain-mutation safety state activated; explicit read-only reconciliation required.`;
+          }
+
+          await persistUncertainMutationState();
+          await persistSuiteState();
+          $('suiteStepsDetails').open = true;
+          setWriteControlsDisabled(true);
+          updateSessionWriteButtons();
+          status(`UNCERTAIN MUTATION SAFETY BLOCK: Page reload interrupted ${curId} (outcome=UNKNOWN, originalOperationStillPending=null). Writes, recovery ops, and new suite runs are blocked until explicit read-only reconciliation succeeds.`, 'bad');
+          log(`Diagnostic suite [${suiteActiveState.suiteId}] detected reload interruption of ${curId}: set executionMode=interrupted_by_reload, operationOutcome=UNKNOWN, originalOperationStillPending=null, and latched persistent UNCERTAIN_MUTATION_BLOCKED.`);
         } else {
+          if (suiteActiveState.status === 'NEEDS USER ACTION') {
+            $('suiteStepsDetails').open = true;
+          }
           log(`Diagnostic suite [${suiteActiveState.suiteId}] restored for Run ${activeRun ? activeRun.runId : 'none'} (status=${suiteActiveState.status}).`);
         }
         refreshConsolidatedSuiteReport();
+      } else if (isUncertainMutationBlocked()) {
+        // Standalone persistent uncertain-mutation record found even without matching suite-state
+        setWriteControlsDisabled(true);
+        updateSessionWriteButtons();
+        refreshConsolidatedSuiteReport();
+        status(`UNCERTAIN MUTATION SAFETY BLOCK RETAINED for ${suiteUncertainMutation.stepId || 'unknown'} (outcome=UNKNOWN, originalOperationStillPending=null). Complete explicit read-only reconciliation first.`, 'bad');
       }
     } catch (e) {
       log('Suite boot restore warning: ' + (e && e.message ? e.message : String(e)));
@@ -11968,7 +13055,7 @@ details.suite-steps-box > summary:hover{background:#121e30}
   }
 
   async function notifySuiteAfterManualT1bComplete() {
-    if (!suiteActiveState || suiteRunning || sessionSafetyFailed) return;
+    if (!suiteActiveState || suiteRunning || sessionSafetyFailed || isUncertainMutationBlocked() || (suitePendingOperation && !suitePendingOperation.settled)) return;
     if (suiteActiveState.reloadPendingForStep === 'T1b' || suiteActiveState.status === 'PAUSED_FOR_RELOAD' || suiteActiveState.status === 'NEEDS USER ACTION') {
       suiteActiveState.reloadPendingForStep = null;
       await runUnifiedDiagnosticSuite({ resumeExisting: true });
@@ -11978,9 +13065,10 @@ details.suite-steps-box > summary:hover{background:#121e30}
   // Wire unified suite controls
   $('btnRunFullSuite').addEventListener('click', () => runUnifiedDiagnosticSuite({ resumeExisting: true }));
   $('btnStopSuite').addEventListener('click', () => {
-    if (suiteRunning) {
+    if (suiteRunning && !suiteCancelRequested) {
       suiteCancelRequested = true;
-      status('Stopping diagnostic suite safely after current check…', '');
+      renderSuiteUI();
+      status('Stop requested: waiting for active check to settle safely without releasing locks prematurely…', '');
     }
   });
   $('btnCopySuiteReport').addEventListener('click', copyConsolidatedJsonReport);
@@ -11991,7 +13079,7 @@ details.suite-steps-box > summary:hover{background:#121e30}
 
   $('btnSuiteSkipStep').addEventListener('click', async () => {
     const stepId = $('btnSuiteSkipStep').dataset.stepId;
-    if (!suiteActiveState || !stepId || stepId === 'PREFLIGHT' || stepId === 'T0' || suiteRunning) return;
+    if (!suiteActiveState || !stepId || stepId === 'PREFLIGHT' || stepId === 'T0' || suiteRunning || isUncertainMutationBlocked() || (suitePendingOperation && !suitePendingOperation.settled)) return;
     if (!suiteActiveState.skippedSteps || typeof suiteActiveState.skippedSteps !== 'object') {
       suiteActiveState.skippedSteps = {};
     }
@@ -12001,7 +13089,7 @@ details.suite-steps-box > summary:hover{background:#121e30}
       suiteActiveState.steps[stepId].executionMode = 'skipped';
       suiteActiveState.steps[stepId].requiredUserAction = null;
       suiteActiveState.steps[stepId].guidedActionKind = null;
-      suiteActiveState.steps[stepId].evidence = `Skipped by user during suite ${suiteActiveState.suiteId} (not executed; prevents overall suite PASS).`;
+      suiteActiveState.steps[stepId].evidence = `Skipped by user during suite ${suiteActiveState.suiteId} (not executed; prevents overall suite PASS and blocks dependent downstream stages).`;
     }
     await persistSuiteState();
     await runUnifiedDiagnosticSuite({ resumeExisting: true });
@@ -12009,7 +13097,15 @@ details.suite-steps-box > summary:hover{background:#121e30}
 
   $('btnSuiteGuidedAction').addEventListener('click', async () => {
     const actionType = $('btnSuiteGuidedAction').dataset.actionType;
-    if (!actionType || suiteRunning) return;
+    if (!actionType || suiteRunning || (suitePendingOperation && !suitePendingOperation.settled)) return;
+    if (actionType === 'reconcile_uncertain_mutation') {
+      await reconcileUncertainMutationReadOnly();
+      return;
+    }
+    if (isUncertainMutationBlocked()) {
+      status('Blocked: uncertain-mutation safety state is active — run explicit Read-Only Reconciliation first.', 'bad');
+      return;
+    }
     if (actionType === 'open_setup') {
       const d = $('setupDetails');
       d.dataset.userToggled = '1';
