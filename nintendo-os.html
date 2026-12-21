@@ -1,0 +1,66 @@
+<!DOCTYPE html>
+<html lang="en" data-profile="switch" data-theme-mode="dark" data-appearance-pref="system">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+  <meta name="color-scheme" content="dark light" />
+  <title>Nintendo-Inspired Universal Gaming Environment (v1.3)</title>
+  <link rel="stylesheet" href="app/styles/tokens.css" />
+  <link rel="stylesheet" href="app/styles/base.css" />
+  <link rel="stylesheet" href="app/styles/profiles.css" />
+</head>
+<body>
+  <div id="nge-app" aria-busy="true">
+    <noscript>
+      <div style="padding:24px;font-family:system-ui,sans-serif;">
+        <h1>JavaScript Required</h1>
+        <p>Enable JavaScript in your browser to run the offline Nintendo-Inspired Universal Gaming Environment.</p>
+      </div>
+    </noscript>
+  </div>
+
+  <!-- Core Layer (100% local, zero-build, direct file:// compatible) -->
+  <script defer src="app/core/namespace.js"></script>
+  <script defer src="app/core/crypto.js"></script>
+  <script defer src="app/core/capabilities.js"></script>
+  <script defer src="app/core/logger.js"></script>
+  <script defer src="app/core/audio-sfx.js"></script>
+  <script defer src="app/core/storage-adapter.js"></script>
+  <script defer src="app/core/lock-manager.js"></script>
+  <script defer src="app/core/settings-store.js"></script>
+  <script defer src="app/core/action-registry.js"></script>
+  <script defer src="app/core/router.js"></script>
+  <script defer src="app/core/modal.js"></script>
+
+  <!-- Library, Dynamic ROM Identification, Metadata & Artwork Discovery -->
+  <script defer src="app/library/platform-registry.js"></script>
+  <script defer src="app/library/game-catalog.js"></script>
+  <script defer src="app/library/rom-identifier.js"></script>
+  <script defer src="app/library/metadata-providers.js"></script>
+  <script defer src="app/library/artwork-cache.js"></script>
+  <script defer src="app/library/artwork-providers.js"></script>
+  <script defer src="app/library/rom-manager.js"></script>
+  <script defer src="app/library/library-service.js"></script>
+
+  <!-- Save Profiles (A/B/C), Backups & Recovery -->
+  <script defer src="app/saves/sram-utils.js"></script>
+  <script defer src="app/saves/save-profile-manager.js"></script>
+  <script defer src="app/saves/backup-manager.js"></script>
+
+  <!-- Emulator Integration & Universal Input -->
+  <script defer src="app/emulator/core-registry.js"></script>
+  <script defer src="app/emulator/session-manager.js"></script>
+  <script defer src="app/emulator/input-manager.js"></script>
+
+  <!-- 32 Nintendo Console Profiles, Icons, Theme Engine & Shared Views -->
+  <script defer src="app/profiles/console-icons.js"></script>
+  <script defer src="app/profiles/profile-registry.js"></script>
+  <script defer src="app/profiles/theme-engine.js"></script>
+  <script defer src="app/profiles/home-renderers.js"></script>
+  <script defer src="app/profiles/shared-views.js"></script>
+
+  <!-- One-Press Full Diagnostics & App Shell -->
+  <script defer src="app/diagnostics/diagnostics-suite.js"></script>
+  <script defer src="app/app.js"></script>
+</body>
+</html>
