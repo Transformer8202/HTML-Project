@@ -1075,9 +1075,9 @@ def discover_source(source: dict[str, Any], wishlist: list[dict[str, Any]], conf
             sitemap_result = fetcher.fetch_bytes(sitemap_url, MAX_PAGE_BYTES, accept_html=True)
             if not is_approved_sitemap_url(sitemap_result.final_url):
                 stats["external_sitemaps_skipped"] += 1
-                bootstrap_errors.append(
-                    f"{safe_report_url(sitemap_url)}: sitemap redirected outside the configured source host."
-                )
+                message = "redirected outside the configured source host"
+                bootstrap_errors.append(f"{safe_report_url(sitemap_url)}: sitemap {message}.")
+                print(f"  [bootstrap] Sitemap {seed_index}/{seed_total} skipped: {message}.", flush=True)
                 return False
             content_type = sitemap_result.headers.get("content-type", "").split(";", 1)[0].strip().casefold()
             sitemap_path = urllib.parse.urlsplit(sitemap_result.final_url).path.casefold()
@@ -1088,15 +1088,21 @@ def discover_source(source: dict[str, Any], wishlist: list[dict[str, Any]], conf
                 or sample.startswith((b"<?xml", b"<urlset", b"<sitemapindex", b"<feed", b"<rss"))
             )
             if not is_xml_content:
-                bootstrap_errors.append(f"{safe_report_url(sitemap_url)}: response was not an XML sitemap/feed.")
+                message = "response was not an XML sitemap/feed"
+                bootstrap_errors.append(f"{safe_report_url(sitemap_url)}: {message}.")
+                print(f"  [bootstrap] Sitemap {seed_index}/{seed_total} skipped: {message}.", flush=True)
                 return False
             page_key = sitemap_url.split("#", 1)[0]
-            if queue_page(sitemap_url, 0):
+            already_known = page_key in seen or page_key in queued
+            added_to_queue = queue_page(sitemap_url, 0)
+            if added_to_queue:
                 prefetched_pages[page_key] = sitemap_result
                 stats["sitemap_pages_queued"] += 1
+            queue_status = "queued for crawl" if added_to_queue else (
+                "already queued" if already_known else "not queued (queue safety limit reached)"
+            )
             print(
-                f"  [bootstrap] Sitemap {seed_index}/{seed_total}: "
-                f"{'queued for crawl' if page_key not in seen else 'already visited'}.",
+                f"  [bootstrap] Sitemap {seed_index}/{seed_total}: {queue_status}.",
                 flush=True,
             )
             # If the sitemap URL is already the queued homepage/seen page,
