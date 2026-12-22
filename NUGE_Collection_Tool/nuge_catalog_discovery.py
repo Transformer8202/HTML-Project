@@ -202,9 +202,24 @@ class CatalogScanner:
         self.max_requests = self._setting("catalog_max_requests_per_source", 30, 1, 100)
         self.max_leads = self._setting("catalog_max_leads_per_source", 500, 1, 2000)
         self.delay_seconds = self._setting("catalog_request_delay_ms", 250, 0, 5000) / 1000
-        timeout = self._setting("catalog_request_timeout_seconds", 10, 5, 45)
-        self.fetcher = core.SafeFetcher(timeout)
+        self.timeout = self._setting("catalog_request_timeout_seconds", 10, 5, 45)
+        self.fetcher = None
         self._request_times: dict[str, float] = {}
+
+    def _make_fetcher(self, root_host: str) -> Any:
+        parent = self.core.SafeFetcher
+        core = self.core
+        if hasattr(parent, "_request"):
+            class ExactHostFetcher(parent):
+                def _request(self, url: str, headers: dict[str, str]) -> Any:
+                    if not _same_host_url(url, root_host, core):
+                        raise core.SafeNetworkError(
+                            "Request or redirect outside the exact configured source hostname was blocked."
+                        )
+                    return super()._request(url, headers)
+            return ExactHostFetcher(self.timeout)
+        # Test doubles can implement fetch_bytes only; final URLs are still validated.
+        return parent(self.timeout)
 
     def _setting(self, name: str, default: int, minimum: int, maximum: int) -> int:
         try:
@@ -334,7 +349,8 @@ class CatalogScanner:
         record["last_seen"] = now_iso
         record["status"] = "catalog_only"
         self.index_entries[record_id] = record
-        summary["matches"] += 1
+        if key not in summary["matched_wishlist_keys"]:
+            summary["matches"] += 1
         summary["matched_wishlist_keys"].add(key)
         self._save_index()
         return True
@@ -622,6 +638,7 @@ class CatalogScanner:
             root_host = root_host.casefold().rstrip(".")
             summary["root_host"] = root_host
             origin = _origin(source_url)
+            self.fetcher = self._make_fetcher(root_host)
             try:
                 wp_ok = self._wordpress(source, wishlist, origin, summary)
                 if wp_ok:
