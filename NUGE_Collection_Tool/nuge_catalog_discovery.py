@@ -122,7 +122,7 @@ SAFE_SUFFIX_TOKENS = {
 }
 SUPPORTING_PAGE_TERMS = {
     "cheat", "cheats", "code", "codes", "guide", "guides",
-    "walkthrough", "walkthroughs", "tips", "strategy",
+    "walkthrough", "walkthroughs", "tips",
 }
 ADDON_PAGE_TERMS = {"addon", "addons", "dlc", "expansion", "expansions"}
 REMAKE_TERMS = {"remake", "remastered", "remaster", "hd"}
