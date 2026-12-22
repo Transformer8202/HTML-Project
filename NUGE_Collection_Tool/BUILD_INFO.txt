@@ -1,6 +1,6 @@
 NUGE COLLECTION TOOL — LIGHTWEIGHT EDITION
 =========================================
-Version: 1.4.5
+Version: 1.4.4
 Build date: 2026-12-22
 Runtime: Python 3.11+ standard library only
 Interface: Interactive Windows terminal menu
@@ -280,15 +280,3 @@ Validation target:
   nested HTML discovery beyond the former page cap, uncapped response links,
   request-budget behavior, and existing regression coverage.
 - CI fixtures do not establish live-site coverage or game-file identity.
-
-V1.4.5 — LIVE CATALOG SCAN PROGRESS
------------------------------------
-- Print the active source and effective request budget at source start.
-- Print adapter transitions for WordPress, robots/sitemaps, RSS/Atom, and HTML.
-- Print every network request's sequence number and URL path before fetch.
-- Update the free-mode startup banner so it accurately describes full index
-  traversal and the shared per-source request budget.
-- No data schema, cache format, or download eligibility changes.
-
-Validation target:
-- Python 3.12 compilation and complete unittest suite must pass in CI.
