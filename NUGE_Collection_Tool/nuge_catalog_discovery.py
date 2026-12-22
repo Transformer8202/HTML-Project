@@ -261,12 +261,25 @@ def classify_catalog_page(
         relation = assessment["relation"]
         markers = set(assessment["markers"])
         alias_tokens = set(_normalized_tokens(core, alias))
-        extras_global_markers = set(global_markers) - alias_tokens
-        if relation == "exact" and (has_hack_path or extras_global_markers):
-            slug_is_exact = any(item[1]["relation"] == "exact" for item in url_results)
-            if not slug_is_exact:
+        hack_path_markers = {"hack", "hacks", "romhack", "romhacks"}
+        extras_global_markers = set(global_markers) - alias_tokens - hack_path_markers
+        if relation == "exact" and extras_global_markers:
+            # A page title that adds a variant name overrides an exact-looking
+            # slug; the slug must not hide contradictory title evidence.
+            relation = "variant"
+            markers.update(extras_global_markers)
+        elif relation == "exact" and has_hack_path:
+            # A bare base-game title under a hacks category is not the original
+            # release. Distinct named fan-game titles remain exact when their
+            # identifying name is part of the wishlist entry.
+            named_fan_game = bool(alias_tokens & (VARIANT_MARKERS - hack_path_markers))
+            declared_fan_game = (
+                str(game.get("distribution_type", "")).casefold().strip()
+                == "authorized_fan_game"
+            )
+            if not (named_fan_game or declared_fan_game):
                 relation = "variant"
-                markers.update(extras_global_markers)
+                markers.update(hack_path_markers)
 
         expected_platform = core.platform_group(str(game.get("platform", "")))
         actual_platform = core.platform_group(candidate_platform)
@@ -530,7 +543,11 @@ class CatalogScanner:
         self.index_state = core.load_json(self.index_path, {"schema": INDEX_SCHEMA, "entries": []})
         if not isinstance(self.index_state, dict) or not isinstance(self.index_state.get("entries"), list):
             self.index_state = {"schema": INDEX_SCHEMA, "entries": []}
-        raw_schema = int(self.index_state.get("schema", 1) or 1)
+        try:
+            raw_schema = int(self.index_state.get("schema", 1) or 1)
+        except (TypeError, ValueError, OverflowError):
+            # Unknown legacy schemas are preserved as unverified v1-style history.
+            raw_schema = 1
         self.legacy_entries: list[dict[str, Any]] = [
             dict(item) for item in self.index_state.get("legacy_entries", [])
             if isinstance(item, dict)
