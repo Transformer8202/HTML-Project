@@ -118,33 +118,27 @@ A patch application report and manifest provenance record are written on success
 This release does not implement xdelta/VCDIFF or PPF. It does not fetch base ROMs.
 The user must provide the base game and a patch obtained from an appropriate source.
 
-DISCOVERY DIAGNOSTICS
----------------------
-Each source report now distinguishes:
-- Pages attempted, parsed, failed, and skipped by content type.
-- Link count, same-site links queued, external links not followed, and direct files.
-- Matches, unmatched filenames, ambiguous titles, platform mismatches, duplicates,
-  and web downloads blocked because distribution type is unspecified.
-- Page/depth limits, response content types, representative unmatched links,
-  external intermediate-link examples, and human-readable diagnosis.
-- Explicit partial-scan markers when page/depth limits leave queued pages unseen.
-- Separate classification for likely emulator/software downloads versus game files.
-- Variant-mismatch diagnostics when names such as `Pokemon_Randomized_Red_1.gbc`
-  embed a variant marker between a base title's words. These remain unmatched and
-  are never promoted to the original wishlist release.
-- External destination host counts; external hosts remain un-followed by default.
+CATALOG DISCOVERY DIAGNOSTICS
+-----------------------------
+Each source report distinguishes:
+- Public WordPress posts/pages examined and whether API pagination was truncated.
+- Sitemap files and page URLs indexed, plus external-host URLs skipped.
+- RSS/Atom records and bounded HTML index pages examined.
+- Unique wishlist title matches, ambiguous metadata, network request counts,
+  cache hits, request-budget exhaustion, and per-adapter errors.
+- Whether the source produced catalog page references or no exact title matches.
 
-A successful HTTP page fetch is not the same as supported discovery. Status values
-such as no_links_detected, no_direct_file_links, no_wishlist_matches,
-no_game_downloads_detected, variant_mismatch_only, content_scope_not_declared,
-and unsupported_content_type explain the outcome. Each report now states whether
-its scan was complete within the configured limits or partial because a page/depth
-limit was reached. A partial scan says nothing definitive about unscanned pages.
+The persistent catalog index is metadata, not verified game content. A title
+match does not prove that a page contains the correct regional/console release,
+that a game file is present, or that any distribution is authorized. Review the
+catalog page itself before relying on the metadata. The catalog scanner never
+stores direct game-file URLs in its index or parsed metadata cache.
 
-The crawler is intentionally limited to supported static HTML/XML pages and direct
-file links. It does not execute website JavaScript, follow external interstitial
-pages, or bypass login, CAPTCHA, anti-bot services, paywalls, DRM, rate limits, or
-other access controls. A custom permitted adapter may be needed for unusual sites.
+The old static crawler's detailed page/link/download diagnostics remain available
+only when free_discovery_engine is explicitly set to "legacy_static". Neither
+scanner executes website JavaScript, follows external interstitial download
+pages, or bypasses login, CAPTCHA, anti-bot services, paywalls, DRM, rate limits,
+or other access controls.
 
 WISHLIST INTEGRITY
 ------------------
