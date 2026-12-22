@@ -1,6 +1,6 @@
 NUGE COLLECTION TOOL — LIGHTWEIGHT EDITION
 =========================================
-Version: 1.4.0
+Version: 1.4.1
 Build date: 2026-12-22
 Runtime: Python 3.11+ standard library only
 Interface: Interactive Windows terminal menu
@@ -171,3 +171,39 @@ Validation target:
 - Existing automatic web-download eligibility rules remain unchanged:
   homebrew, public-domain, and independently authorized fan-game entries only.
 
+
+
+V1.4.1 — CATALOG IDENTITY AND PAGE-LEVEL CLASSIFICATION
+--------------------------------------------------------
+- Replaced broad substring acceptance in the free catalog indexer with a
+  page-level identity classifier that examines the visible title/link and URL
+  slug together.
+- Every catalog result is stored independently by source, wishlist entry, and
+  canonical page URL. Multiple different pages are no longer merged into one
+  apparently homogeneous game match.
+- Classifies exact title matches, modified-variant/fan-game references,
+  related titles/editions, explicit platform mismatches, and supporting
+  cheats/guide/add-on pages separately.
+- Checks an explicit platform hint from the candidate URL/title against the
+  wishlist platform. A remake/port on a different console is not counted as
+  an exact platform match.
+- Exact title confidence is no longer reported as 100; scores are explicitly
+  textual catalog identity only and are never file verification.
+- Only exact wishlist-title, platform-compatible primary pages contribute to
+  wishlist coverage. Variants and supporting/related pages remain separately
+  inspectable without inflating exact-match counts.
+- Migrates the previous schema-1 aggregate index into the legacy_entries field
+  with legacy_unverified status. Existing page references are retained; new
+  page-level records are rebuilt as the next scan runs.
+- Added regression tests for Pokemon Crystal variant detection, exact custom
+  fan-game titles, Fire Emblem related-title collision, Ocarina of Time
+  platform mismatch, cheat-page classification, per-page deduplication, and
+  preservation of the previous aggregate index.
+- Updated core/free-mode version to 1.4.1. Existing user config, wishlist,
+  sources, discoveries, cache, library, and patch files are not intentionally
+  replaced by the code update.
+
+Validation:
+- Pending GitHub Actions compile and full unittest result for this commit.
+- All tests use synthetic catalog fixtures. No live website catalog is fetched,
+  no game file is downloaded, and no game-file identity is verified.
