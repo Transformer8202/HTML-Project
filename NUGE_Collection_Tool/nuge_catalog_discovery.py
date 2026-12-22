@@ -82,7 +82,7 @@ def _plain_text(value: Any) -> str:
         return ""
     text = re.sub(r"<[^>]*>", " ", value)
     text = html.unescape(text)
-    text = re.sub(r"https?://\\S+", " ", text, flags=re.IGNORECASE)
+    text = re.sub(r"https?://\S+", " ", text, flags=re.IGNORECASE)
     return " ".join(text.split())[:1200]
 
 
