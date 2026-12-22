@@ -176,7 +176,7 @@ class CatalogDiscoveryTests(unittest.TestCase):
                 if parsed.path == "/robots.txt":
                     return CatalogDiscoveryTests.result(
                         url, "text/plain",
-                        b"Sitemap: https://example.test/post-sitemap.xml\\n",
+                        b"Sitemap: https://example.test/post-sitemap.xml\n",
                     )
                 if parsed.path == "/post-sitemap.xml":
                     xml = (
