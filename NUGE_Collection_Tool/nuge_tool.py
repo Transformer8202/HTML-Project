@@ -1064,9 +1064,11 @@ def discover_source(source: dict[str, Any], wishlist: list[dict[str, Any]], conf
                 bootstrap_errors.append(f"{safe_report_url(sitemap_url)}: response was not an XML sitemap/feed.")
                 return False
             page_key = sitemap_url.split("#", 1)[0]
-            prefetched_pages[page_key] = sitemap_result
             if queue_page(sitemap_url, 0):
+                prefetched_pages[page_key] = sitemap_result
                 stats["sitemap_pages_queued"] += 1
+            # If the sitemap URL is already the queued homepage/seen page,
+            # don't let the prefetched XML response replace that page's fetch.
             return True
         except SafeNetworkError as exc:
             bootstrap_errors.append(f"{safe_report_url(sitemap_url)}: {exc}")
