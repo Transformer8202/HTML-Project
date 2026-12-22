@@ -221,13 +221,15 @@ V1.4.2 — CATALOG CLASSIFICATION AND REPORT RECONCILIATION
 - Exclude words already contained in the selected wishlist title from variant
   markers, preventing names such as Pokemon Yellow and Pokemon Radical Red from
   being mislabeled as modified-variant evidence.
+- Do not classify game listings as supporting guides merely because descriptive
+  copy contains the generic word "strategy"; explicit guide/cheat terms remain.
 - Detect PlayStation 4 hints so pages explicitly filed under PS4 are not silently
   treated as platform-unspecified matches for other systems.
 - Recalculate per-source class counters, matched wishlist keys, and overall
   coverage from the final page-level record state after all adapters finish.
 - Add synthetic regressions for Romsfun-style GBA/GB/NES paths, a numeric slug
-  suffix, canonical titles containing variant-marker words, PS4 mismatch, and
-  duplicate URLs reclassified by a later adapter.
+  suffix, canonical titles containing variant-marker words, misleading strategy
+  prose, PS4 mismatch, and duplicate URLs reclassified by a later adapter.
 
 Validation status:
 - Pending CI on the v1.4.2 pull request.
