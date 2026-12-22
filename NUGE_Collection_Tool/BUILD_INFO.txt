@@ -1,6 +1,6 @@
 NUGE COLLECTION TOOL — LIGHTWEIGHT EDITION
 =========================================
-Version: 1.4.1
+Version: 1.4.2
 Build date: 2026-12-22
 Runtime: Python 3.11+ standard library only
 Interface: Interactive Windows terminal menu
@@ -212,3 +212,24 @@ Validation:
   page records, and v1-to-v2 catalog-index migration.
 - Tests use synthetic fixtures only. No live website catalog is fetched,
   no game file is downloaded, and no game-file identity is verified.
+
+
+V1.4.2 — CATALOG CLASSIFICATION AND REPORT RECONCILIATION
+----------------------------------------------------------
+- Ignore common platform-category tokens, page extensions, and trailing numeric
+  catalog IDs when evaluating a URL slug against an exact visible wishlist title.
+- Exclude words already contained in the selected wishlist title from variant
+  markers, preventing names such as Pokemon Yellow and Pokemon Radical Red from
+  being mislabeled as modified-variant evidence.
+- Detect PlayStation 4 hints so pages explicitly filed under PS4 are not silently
+  treated as platform-unspecified matches for other systems.
+- Recalculate per-source class counters, matched wishlist keys, and overall
+  coverage from the final page-level record state after all adapters finish.
+- Add synthetic regressions for Romsfun-style GBA/GB/NES paths, a numeric slug
+  suffix, canonical titles containing variant-marker words, PS4 mismatch, and
+  duplicate URLs reclassified by a later adapter.
+
+Validation status:
+- Pending CI on the v1.4.2 pull request.
+- Tests use synthetic fixtures only. No live catalog fetch, ROM download, game
+  file verification, or Windows desktop launch is performed by CI.
