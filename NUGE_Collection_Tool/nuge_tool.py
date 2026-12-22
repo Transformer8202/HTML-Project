@@ -8,6 +8,7 @@ bypass access controls, or treat a filename/extension as proof of validity.
 from __future__ import annotations
 
 import csv
+from collections import deque
 import hashlib
 import ipaddress
 import json
@@ -30,7 +31,7 @@ from pathlib import Path, PurePosixPath
 from typing import Any
 import http.client
 
-VERSION = "1.3.0"
+VERSION = "1.3.1"
 APP_DIR = Path(__file__).resolve().parent
 DATA_DIR = APP_DIR / "data"
 REPORT_DIR = APP_DIR / "reports"
@@ -40,7 +41,7 @@ SOURCES_PATH = DATA_DIR / "sources.json"
 WISHLIST_PATH = DATA_DIR / "wishlist.json"
 DISCOVERIES_PATH = DATA_DIR / "discoveries.json"
 MANIFEST_NAME = "nuge-lite-manifest.json"
-USER_AGENT = "NUGE-Collection-Tool/1.3.0 (+local library manager)"
+USER_AGENT = "NUGE-Collection-Tool/1.3.1 (+local library manager)"
 
 ROM_PLATFORM: dict[str, str] = {
     ".gba": "GameBoyAdvance",
@@ -938,7 +939,7 @@ def discover_source(source: dict[str, Any], wishlist: list[dict[str, Any]], conf
     root_host = urllib.parse.urlsplit(root).hostname or ""
     max_pages = max(1, min(int(config.get("max_pages_per_source", 25)), 5000))
     max_depth = max(0, min(int(config.get("max_crawl_depth", 2)), 12))
-    queue: list[tuple[str, int]] = [(root, 0)]
+    queue: deque[tuple[str, int]] = deque([(root, 0)])
     seen: set[str] = set()
     queued: set[str] = {root.split("#", 1)[0]}
 
@@ -1049,7 +1050,7 @@ def discover_source(source: dict[str, Any], wishlist: list[dict[str, Any]], conf
         prefetch_sitemap(fallback_sitemap_url)
 
     while queue and stats["pages_attempted"] < max_pages:
-        page_url, depth = queue.pop(0)
+        page_url, depth = queue.popleft()
         page_key = page_url.split("#", 1)[0]
         queued.discard(page_key)
         if page_key in seen:
@@ -2172,14 +2173,8 @@ def scan_sources_static(config: dict[str, Any]) -> tuple[int, list[dict[str, Any
 
 
 def scan_sources(config: dict[str, Any]) -> tuple[int, list[dict[str, Any]]]:
-    """Use the AI-directed crawler by default; preserve the static scanner as fallback."""
-    try:
-        from ai_discovery import scan_sources_with_ai
-    except ImportError as exc:
-        print(f"AI discovery module is unavailable: {exc}")
-        print("Falling back to the legacy static crawler.")
-        return scan_sources_static(config)
-    return scan_sources_with_ai(sys.modules[__name__], config)
+    """Use the deterministic free scanner by default; never invoke a paid API implicitly."""
+    return scan_sources_static(config)
 
 
 def _candidate_file_type(candidate: dict[str, Any]) -> str:
