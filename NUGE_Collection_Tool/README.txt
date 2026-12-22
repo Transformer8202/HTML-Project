@@ -139,9 +139,10 @@ FIRST RUN / UPDATE
 Recommended folder:
   E:\ROM_Downloader\NUGE_Collection_Tool
 
-1. Extract the update package into the existing tool folder and allow nuge_tool.py,
-   README.txt, BUILD_INFO.txt, test_nuge_tool.py, and NUGE_Game_Wishlist.json to
-   be replaced.
+1. Extract the update package into the existing tool folder and allow the new
+   launcher and program files to be added/replaced: Run_NUGE_Collection_Tool.bat,
+   nuge_tool.py, nuge_free_runner.py, nuge_free_mode.py, README.txt, BUILD_INFO.txt,
+   AI_DEVELOPMENT_GUIDELINES.md, test_nuge_tool.py, and test_free_mode.py.
 2. Do NOT delete or replace the existing config.json or data folder. They contain
    your library path, saved sources, wishlist, and discovery history.
 3. Keep E:\ROM_Downloader\NUGE_Game_Wishlist.json in place. V1.1 reconciles
@@ -166,8 +167,10 @@ nuge_free_runner.py              Launcher bootstrap (free mode)
 Run_NUGE_Collection_Tool.bat    Windows launcher
 README.txt                      This guide
 BUILD_INFO.txt                  Build and test record
+AI_DEVELOPMENT_GUIDELINES.md    Neon implementation/review process
 NUGE_Game_Wishlist.json         Canonical 246-entry wishlist fallback
-test_nuge_tool.py               Local automated regression tests
+test_nuge_tool.py               Core regression tests
+test_free_mode.py               Free-mode/archive regression tests
 
 data\wishlist.json              Persistent editable wishlist
  data\sources.json              Saved sources and user authorization declarations
@@ -184,7 +187,7 @@ REQUIREMENTS
 RUN TESTS
 ---------
 From this folder:
-  py -3 -m unittest -v test_nuge_tool
+  py -3 -m unittest discover -s . -p "test_*.py" -v
 
 V1.1.1 SOURCE DIAGNOSIS NOTES
 -----------------------------
@@ -216,7 +219,7 @@ V1.2.0 PATCH WORKFLOW NOTES
   or invoked automatically.
 
 
-V1.3.0 AI-DIRECTED DISCOVERY (DRAFT)
+OPTIONAL AI-DISCOVERY IMPLEMENTATION (NOT USED BY THE NORMAL LAUNCHER)
 ------------------------------------
 V1.3 adds an OpenAI Responses API agent. The model chooses which relevant
 public page to inspect next, including catalog pages, pagination, categories,
