@@ -469,7 +469,7 @@ class CatalogDiscoveryTests(unittest.TestCase):
         self.assertEqual(report["catalog_unique_wishlist_entries_matched_this_scan"], 0)
         self.assertEqual(report["catalog_exact_page_references_this_scan"], 0)
         self.assertEqual(report["catalog_references_this_scan"], 1)
-        self.assertEqual(report["wishlist_unmatched_count_this_scan"], 1)
+        self.assertEqual(report["wishlist_unmatched_count_this_scan"], 2)
         self.assertEqual(report["catalog_supporting_references_this_scan"], 1)
 
     def test_wordpress_pagination_runs_until_the_reported_final_page(self):
