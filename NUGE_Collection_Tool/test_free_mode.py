@@ -118,6 +118,9 @@ class FreeModeTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             stage = root / "staging"
+            stage.mkdir(parents=True, exist_ok=True)
+            other_instance_stage = stage / "extract_other_instance"
+            other_instance_stage.mkdir()
             reports = root / "reports"
             library = root / "library"
             discoveries = root / "discoveries.json"
@@ -190,6 +193,8 @@ class FreeModeTests(unittest.TestCase):
             saved = json.loads(discoveries.read_text(encoding="utf-8"))
             self.assertEqual(saved["candidates"][0]["status"], "imported")
             self.assertFalse(list(stage.glob("*.part.zip")))
+            self.assertTrue(other_instance_stage.is_dir())
+            self.assertEqual(list(stage.glob("extract_*")), [other_instance_stage])
 
 
 
