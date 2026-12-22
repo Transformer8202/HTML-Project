@@ -76,7 +76,7 @@ V1.3.0 — AI-DIRECTED DISCOVERY (DRAFT BRANCH)
   to 0 to disable the estimated per-source stop.
 - Preserved legacy static scanner as an explicit fallback when the API key is
   unavailable; its old page/depth limits still apply.
-- Added test_ai_discovery.py with 10 unit tests covering >100 parsed links,
+- Added test_ai_discovery.py with 12 unit tests covering >100 parsed links,
   duplicate visits, host restrictions, redirect restrictions, strict schemas,
   candidate eligibility/evidence, homebrew lead handling, and cost estimation.
 
@@ -92,3 +92,8 @@ Validation status:
   rejection message for an unspecified wishlist entry. The rejection itself
   was already safe; the message was corrected in commit cd433df. A rerun is
   pending and must pass before merge.
+
+- Final GitHub Actions validation for commit 457f764: Python 3.12 compile passed
+  and all 75 tests passed (including the mocked Responses API tool-call loop).
+- This validates fixture behavior only. No real API key, actual OpenAI request,
+  live website crawl, or Windows desktop launch has been tested yet.
