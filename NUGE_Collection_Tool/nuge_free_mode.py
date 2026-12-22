@@ -21,6 +21,7 @@ from typing import Any
 FREE_DEFAULTS = {
     "free_max_pages_per_source": 500,
     "free_max_crawl_depth": 8,
+    "enable_sitemap_discovery": True,
 }
 MAX_ZIP_ENTRIES = 5000
 MAX_ROM_MEMBERS = 1000
