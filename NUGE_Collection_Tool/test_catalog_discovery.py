@@ -246,4 +246,6 @@ class CatalogDiscoveryTests(unittest.TestCase):
         self.assertNotIn("https://external.example/pokemon-blue/", requested)
         self.assertNotIn("https://example.test/pokemon-red.zip", requested)
         self.assertGreaterEqual(summaries[0]["html_index_pages_examined"], 2)
+        cache = json.loads((self.data / "catalog_cache.json").read_text(encoding="utf-8"))
+        self.assertNotIn("pokemon-red.zip", json.dumps(cache).casefold())
 
