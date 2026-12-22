@@ -30,10 +30,36 @@ class FreeModeTests(unittest.TestCase):
             static_scan.assert_not_called()
             effective = catalog_scan.call_args.args[1]
             self.assertEqual(effective["free_discovery_engine"], "catalog_first")
-            self.assertEqual(effective["catalog_max_requests_per_source"], 30)
+            self.assertEqual(effective["catalog_max_requests_per_source"], 60)
             self.assertEqual(config["max_pages_per_source"], 25)
             self.assertEqual(config["max_crawl_depth"], 2)
             self.assertTrue(config_path.is_file())
+
+    def test_free_scan_migrates_legacy_default_budget_from_30_to_60_once(self):
+        with tempfile.TemporaryDirectory() as directory:
+            config = {"catalog_max_requests_per_source": 30}
+            with patch.object(core, "CONFIG_PATH", Path(directory) / "config.json"), \
+                 patch.object(free_mode, "scan_catalog_sources", return_value=(0, [])) as catalog_scan:
+                free_mode.run_free_scan(core, config)
+
+            self.assertEqual(catalog_scan.call_args.args[1]["catalog_max_requests_per_source"], 60)
+            self.assertEqual(config["catalog_max_requests_per_source"], 60)
+            self.assertEqual(config["catalog_request_budget_migration_version"], 1)
+
+    def test_free_scan_preserves_custom_budget_during_migration_and_afterward(self):
+        with tempfile.TemporaryDirectory() as directory:
+            config_path = Path(directory) / "config.json"
+            config = {"catalog_max_requests_per_source": 45}
+            with patch.object(core, "CONFIG_PATH", config_path), \
+                 patch.object(free_mode, "scan_catalog_sources", return_value=(0, [])) as catalog_scan:
+                free_mode.run_free_scan(core, config)
+                self.assertEqual(config["catalog_max_requests_per_source"], 45)
+                self.assertEqual(config["catalog_request_budget_migration_version"], 1)
+
+                # Once migrated, a user can intentionally set a lower budget.
+                config["catalog_max_requests_per_source"] = 30
+                free_mode.run_free_scan(core, config)
+                self.assertEqual(catalog_scan.call_args.args[1]["catalog_max_requests_per_source"], 30)
 
     def test_free_scan_ignores_api_key_and_does_not_call_legacy_crawler(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -74,8 +100,8 @@ class FreeModeTests(unittest.TestCase):
             dummy = DummyCore()
             with patch.object(free_mode, "scan_catalog_sources", return_value=(0, [])) as catalog_scan:
                 free_mode.install(dummy)
-                self.assertEqual(dummy.VERSION, "1.4.4")
-                self.assertIn("1.4.4", dummy.USER_AGENT)
+                self.assertEqual(dummy.VERSION, "1.4.6")
+                self.assertIn("1.4.6", dummy.USER_AGENT)
                 self.assertIs(dummy.extract_zip_safely, free_mode.extract_zip_safely)
                 self.assertTrue(dummy._nuge_free_mode_installed)
                 self.assertEqual(dummy.scan_sources({}), (0, []))
