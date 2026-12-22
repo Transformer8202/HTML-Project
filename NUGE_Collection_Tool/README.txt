@@ -1,6 +1,19 @@
 NUGE COLLECTION TOOL — LIGHTWEIGHT EDITION
 =========================================
 
+CURRENT DEFAULT: FREE MODE (V1.3.1)
+-----------------------------------
+The normal Windows launcher uses the local standard-library scanner. It does
+not call the OpenAI API, read OPENAI_API_KEY, or require paid credits. Existing
+AI-discovery code is retained only as optional research code; the normal
+launcher does not activate it.
+
+Free discovery defaults to up to 100 pages per source and crawl depth 4 (the
+existing static crawler's supported maximums). These are safety/coverage bounds,
+not a promise that every site can be completely crawled. JavaScript-rendered
+pages and external intermediate download pages may remain inaccessible.
+
+
 A minimalist Windows command-line utility. No desktop app, local web server,
 Edge window, browser automation, or third-party Python packages.
 
@@ -147,7 +160,9 @@ V1.1.1 REPORT IMPROVEMENTS
 
 FILES
 -----
-nuge_tool.py                    Main program
+nuge_tool.py                    Existing core program
+nuge_free_mode.py                Free-mode defaults and hardened ZIP extraction
+nuge_free_runner.py              Launcher bootstrap (free mode)
 Run_NUGE_Collection_Tool.bat    Windows launcher
 README.txt                      This guide
 BUILD_INFO.txt                  Build and test record
@@ -245,8 +260,9 @@ OPENAI API SETUP
 
 The AI agent reads OPENAI_API_KEY from the process environment only. The key
 is not copied into config.json, reports, logs, or the discovery database.
-If the key is unavailable, the tool offers the old static crawler as an
-explicit fallback; that crawler still has its legacy page/depth limits.
+The standard Windows launcher does not use this optional AI mode. It starts
+in free mode and uses the standard-library static crawler even if an
+OPENAI_API_KEY environment variable is present. No API credits are required.
 
 AI SETTINGS (config.json)
 -------------------------
@@ -309,3 +325,44 @@ From PowerShell or Command Prompt in the NUGE_Collection_Tool folder:
 
 GitHub Actions also runs compilation and the full unittest discovery on pushes
 to the AI-discovery branch and on pull requests touching this tool.
+
+
+V1.3.1 FREE MODE AND ARCHIVE HARDENING
+--------------------------------------
+The normal Windows launcher now starts through nuge_free_runner.py:
+- Uses the free static scanner directly. It does not inspect OPENAI_API_KEY or
+  call the paid Responses API, so an old environment variable cannot create
+  accidental API usage.
+- Defaults to up to 100 pages per source and crawl depth 4. You can adjust
+  free_max_pages_per_source (1–100) and free_max_crawl_depth (0–4) in config.json.
+  Existing max_pages_per_source and max_crawl_depth values are left intact.
+- Reports the current limits and reminds you to inspect partial-scan diagnostics.
+- Keeps the previous core menu, wishlist, source list, discovery queue, and
+  library paths. No existing user data is migrated or deleted by the launcher.
+
+ZIP extraction improvements:
+- Creates a unique temporary extraction directory for every archive, avoiding
+  same-second filename/directory collisions.
+- Rejects absolute paths, parent traversal, Windows drive paths, symlinks,
+  special files, and encrypted ZIP members.
+- Limits ZIP directory entries, supported ROM members, per-member size, total
+  uncompressed size, and compression ratio.
+- Streams output rather than loading entire members into memory.
+- Reads each member to EOF so ZIP CRC verification occurs; damaged members are
+  removed and reported.
+- Counts uncompressed bytes only after a member finishes successfully, so a
+  damaged earlier member does not consume the total extraction budget.
+- Extracted ROM members still go through NUGE's separate structural validator.
+  Successful extraction alone is never treated as proof of a valid game.
+
+AI / Neon workflow:
+See AI_DEVELOPMENT_GUIDELINES.md for the established inspect → research → bounded
+task → proof tests → implementation → full regression → independent review →
+one correction pass → evidence-based report workflow.
+
+Additional tests:
+  py -3 -m unittest discover -s . -p "test_*.py" -v
+
+The automated tests use local synthetic fixtures. They do not prove that every
+live website is accessible or that the Windows launcher's real-world download
+behavior has been tested.
