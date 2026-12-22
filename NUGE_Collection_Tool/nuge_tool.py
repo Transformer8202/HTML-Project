@@ -1091,6 +1091,7 @@ def discover_source(source: dict[str, Any], wishlist: list[dict[str, Any]], conf
                 result = fetcher.fetch_bytes(page_url, MAX_PAGE_BYTES, accept_html=True)
             ctype = result.headers.get("content-type", "").split(";", 1)[0].strip().casefold() or "(not supplied)"
             content_types[ctype] = content_types.get(ctype, 0) + 1
+            body = result.data or b""
             body_sample = body.lstrip(b"\\xef\\xbb\\xbf\\x00\\t\\r\\n ")[:128].lower()
             is_xml = (
                 "xml" in ctype
@@ -1098,7 +1099,6 @@ def discover_source(source: dict[str, Any], wishlist: list[dict[str, Any]], conf
                 or body_sample.startswith((b"<?xml", b"<urlset", b"<sitemapindex", b"<feed", b"<rss"))
             )
             is_html = "html" in ctype or ctype == "(not supplied)" or ctype.startswith("text/")
-            body = result.data or b""
             if not is_html and not is_xml:
                 stats["non_html_pages_skipped"] += 1
                 if len(samples["non_html_pages"]) < 10:
