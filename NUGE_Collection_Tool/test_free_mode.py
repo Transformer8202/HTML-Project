@@ -292,7 +292,7 @@ class SitemapCrawlerTests(unittest.TestCase):
                         if path in {"/robots.txt", "/sitemap.xml", "/"}:
                             raise TimeoutError("read operation timed out")
                     if path == "/robots.txt":
-                        return SitemapCrawlerTests.result(url, "text/plain", b"User-agent: *\\n")
+                        return SitemapCrawlerTests.result(url, "text/plain", b"User-agent: *\n")
                     if path == "/sitemap.xml":
                         return SitemapCrawlerTests.result(url, "application/xml", b"<urlset/>")
                     if path == "/":
@@ -325,7 +325,7 @@ class SitemapCrawlerTests(unittest.TestCase):
             self.assertEqual(summaries[0]["status"], "scan_failed")
             self.assertTrue(any("TimeoutError" in error for error in summaries[0]["bootstrap_errors"]))
             self.assertIn(("working.example", "/"), requests)
-            self.assertEqual(summaries[1]["pages_scanned"], 2)
+            self.assertEqual(summaries[1]["pages_scanned"], 3)
             self.assertFalse(summaries[1]["pages_failed"])
 
     def test_atom_feed_link_href_is_followed(self):
