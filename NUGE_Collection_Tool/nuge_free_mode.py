@@ -19,8 +19,8 @@ from pathlib import Path, PurePosixPath
 from typing import Any
 
 FREE_DEFAULTS = {
-    "free_max_pages_per_source": 100,
-    "free_max_crawl_depth": 4,
+    "free_max_pages_per_source": 500,
+    "free_max_crawl_depth": 8,
 }
 MAX_ZIP_ENTRIES = 5000
 MAX_ROM_MEMBERS = 1000
@@ -50,17 +50,17 @@ def run_free_scan(core: Any, config: dict[str, Any]) -> tuple[int, list[dict[str
 
     free_config = dict(config)
     free_config["max_pages_per_source"] = _bounded_int(
-        config.get("free_max_pages_per_source"), 100, 1, 100
+        config.get("free_max_pages_per_source"), 500, 1, 5000
     )
     free_config["max_crawl_depth"] = _bounded_int(
-        config.get("free_max_crawl_depth"), 4, 0, 4
+        config.get("free_max_crawl_depth"), 8, 0, 12
     )
 
     print(
         "\nFREE DISCOVERY MODE — no API key, subscription, or paid AI request is used."
     )
     print(
-        "Static HTML/XML discovery limits: "
+        "Static HTML/XML/robots-sitemap discovery limits: "
         f"{free_config['max_pages_per_source']} pages/source, "
         f"maximum depth {free_config['max_crawl_depth']}."
     )
