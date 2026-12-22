@@ -1,7 +1,7 @@
 NUGE COLLECTION TOOL — LIGHTWEIGHT EDITION
 =========================================
 
-CURRENT DEFAULT: FREE CATALOG MODE (V1.4.5)
+CURRENT DEFAULT: FREE CATALOG MODE (V1.4.4)
 ---------------------------------------------
 The normal Windows launcher uses a local, standard-library catalog indexer. It
 does not call the OpenAI API, read OPENAI_API_KEY, or require paid credits.
@@ -16,9 +16,6 @@ There are no fixed page-count or extracted-anchor-count caps in these adapters.
 Each fetched response remains byte-bounded, and the default shared network
 request budget is 40 per source (configurable). Extracted metadata is cached
 for 24 hours and results are checkpointed after each source.
-Live progress is printed for each source and adapter, including every network
-request's sequence number and URL path, so a slow endpoint is visible rather
-than appearing frozen.
 
 Catalog records contain title/platform metadata and the public catalog page
 URL only. They are not verified game files or download candidates. The default
@@ -498,13 +495,3 @@ V1.4.4 DEEPER FREE CATALOG DISCOVERY
   remains in place; no manual cache deletion is needed.
 - Existing index schema, user settings, local files, and download eligibility
   are preserved; no data reset is required.
-
-V1.4.5 LIVE SCAN PROGRESS
--------------------------
-- Show the current source number/name and the effective per-source request
-  budget before each source starts.
-- Announce WordPress, sitemap, feed, and recursive HTML adapter phases.
-- Print each network request's number and same-host URL path before fetching.
-- Correct the startup banner to describe full pagination and recursive
-  same-host catalog-index traversal instead of claiming only a small number
-  of HTML pages are scanned.
