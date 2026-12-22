@@ -109,6 +109,7 @@ SAFE_PREFIX_TOKENS = {
     "world", "region", "gba", "gbc", "gb", "nds", "dsi", "3ds", "n64",
     "snes", "nes", "wii", "wiiu", "switch", "gameboy", "advance", "color",
     "cube", "super", "entertainment", "system", "famicom", "sfc",
+    "boy", "gamecube", "playstation",
 }
 SAFE_SUFFIX_TOKENS = {
     "download", "game", "games", "rom", "roms", "version", "ver", "usa",
@@ -117,10 +118,11 @@ SAFE_SUFFIX_TOKENS = {
     "guides", "walkthrough", "walkthroughs", "tips", "gba", "gbc", "gb",
     "nds", "dsi", "3ds", "n64", "snes", "nes", "wii", "wiiu", "switch",
     "gameboy", "advance", "color", "cube", "nintendo",
+    "html", "htm", "php", "asp", "aspx", "shtml", "amp", "xml",
 }
 SUPPORTING_PAGE_TERMS = {
     "cheat", "cheats", "code", "codes", "guide", "guides",
-    "walkthrough", "walkthroughs", "tips", "strategy",
+    "walkthrough", "walkthroughs", "tips",
 }
 ADDON_PAGE_TERMS = {"addon", "addons", "dlc", "expansion", "expansions"}
 REMAKE_TERMS = {"remake", "remastered", "remaster", "hd"}
@@ -167,7 +169,10 @@ def _field_identity(
             ]
         else:
             before = [token for token in before if token not in SAFE_PREFIX_TOKENS]
-        after = [token for token in after if token not in SAFE_SUFFIX_TOKENS]
+        after = [
+            token for token in after
+            if token not in SAFE_SUFFIX_TOKENS and not (is_url and token.isdigit())
+        ]
         extras = set(before + after)
         markers = sorted(extras & VARIANT_MARKERS)
         relation = "exact" if not extras else ("variant" if markers or has_hack_path else "related")
@@ -354,7 +359,13 @@ def classify_catalog_page(
             }
 
     chosen = unique[0]
-    page_type = _classify_page_type(core, page_url, label, global_markers)
+    # Words that are part of the selected wishlist title (e.g. "Yellow" in
+    # Pokemon Yellow or "Radical" in Pokemon Radical Red) are not variant
+    # markers. Keeping them here caused exact pages to be mislabeled as hacks.
+    extra_variant_markers = sorted(
+        (set(global_markers) | set(chosen["markers"])) - alias_tokens
+    )
+    page_type = _classify_page_type(core, page_url, label, extra_variant_markers)
     relation = chosen["relation"]
     if chosen["platform_status"] == "mismatch":
         relation = "platform_mismatch"
@@ -383,7 +394,7 @@ def classify_catalog_page(
         "platform_status": chosen["platform_status"],
         "expected_platform": chosen["expected_platform"],
         "actual_platform": chosen["actual_platform"],
-        "variant_markers": sorted(set(global_markers) | set(chosen["markers"])),
+        "variant_markers": extra_variant_markers,
         "confidence": confidence,
         "evidence": evidence,
     }
@@ -1113,7 +1124,47 @@ class CatalogScanner:
             except Exception as exc:
                 summary["status"] = "partial_scan"
                 summary["reason"] = f"{type(exc).__name__}: {exc}"
-            keys = summary["matched_wishlist_keys"]
+            final_source_records = [
+                self.index_entries[record_id]
+                for record_id in summary["catalog_record_ids"]
+                if record_id in self.index_entries
+            ]
+            final_exact_keys = {
+                item.get("wishlist_key", "")
+                for item in final_source_records
+                if item.get("match_classification") == "exact" and item.get("wishlist_key")
+            }
+            summary["matches"] = len(final_exact_keys)
+            summary["variant_references"] = sum(
+                item.get("match_classification") == "variant" for item in final_source_records
+            )
+            summary["related_title_references"] = sum(
+                item.get("match_classification") == "related" for item in final_source_records
+            )
+            summary["supporting_references"] = sum(
+                item.get("match_classification") == "supporting" for item in final_source_records
+            )
+            summary["platform_mismatch_references"] = sum(
+                item.get("match_classification") == "platform_mismatch" for item in final_source_records
+            )
+            summary["matched_wishlist_keys"] = final_exact_keys
+            if summary["status"] != "partial_scan":
+                summary["status"] = (
+                    "catalog_matches_found" if summary["matches"]
+                    else "catalog_references_found" if final_source_records
+                    else "no_catalog_matches"
+                )
+            summary["diagnosis"] = (
+                "Exact wishlist-title page metadata was found. Modified variants, "
+                "related editions, and supporting pages are classified separately; "
+                "none of these references verifies a game file."
+                if summary["matches"] else
+                "No exact wishlist-title metadata was found through the supported public catalog indexes. "
+                "The site may require JavaScript, an unsupported custom API, or manual inspection."
+            )
+            if summary["request_budget_reached"]:
+                summary["diagnosis"] += " The per-source request budget was reached."
+            keys = final_exact_keys
             scan_keys.update(keys)
             for record_id in summary["catalog_record_ids"]:
                 item = self.index_entries.get(record_id)

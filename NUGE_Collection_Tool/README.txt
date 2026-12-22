@@ -1,7 +1,7 @@
 NUGE COLLECTION TOOL — LIGHTWEIGHT EDITION
 =========================================
 
-CURRENT DEFAULT: FREE CATALOG MODE (V1.4.1)
+CURRENT DEFAULT: FREE CATALOG MODE (V1.4.2)
 ---------------------------------------------
 The normal Windows launcher uses a local, standard-library catalog indexer. It
 does not call the OpenAI API, read OPENAI_API_KEY, or require paid credits.
@@ -58,7 +58,7 @@ Menu option 2 now uses the deterministic catalog indexer by default:
   data/discoveries.json, which remains the download-candidate workflow store.
 - A report and index checkpoint are written as each source completes. Stopping
   a run does not discard catalog entries already saved.
-- V1.4.1 stores one record per catalog page instead of merging every page for
+- V1.4.2 stores one record per catalog page instead of merging every page for
   a wishlist title into one record.
 - Page records are classified as exact title matches, modified variants/fan
   games, related titles/editions, platform mismatches, or supporting guide/DLC
@@ -432,3 +432,16 @@ Additional tests:
 The automated tests use local synthetic fixtures. They do not prove that every
 live website is accessible or that the Windows launcher's real-world download
 behavior has been tested.
+
+
+V1.4.2 CATALOG CORRECTIONS
+--------------------------
+- URL platform-folder names, common HTML/PHP suffixes and trailing numeric
+  catalog IDs no longer downgrade a matching page title to a related title.
+- Variant words already contained in the wishlist title (for example "Yellow"
+  in Pokemon Yellow) are not reported as extra variant markers.
+- Generic descriptive copy mentioning "strategy" does not reclassify a game
+  listing as a supporting guide; explicit cheats/guides/walkthroughs still do.
+- PlayStation 4 is recognized as a platform hint for mismatch detection.
+- Per-source counters and wishlist coverage are reconciled from the final
+  page records after all catalog adapters have processed duplicate URLs.
