@@ -293,11 +293,20 @@ class SourceAgent:
         if self.core.classify_non_game_software(filename, link.get("text", "")):
             return {"ok": False, "reason": "The linked file appears to be software/utility content, not a game."}
         title_key = self.core.normalize_text(game_title)
-        matches = [
-            game for game in self.eligible
+        title_matches = [
+            game for game in self.wishlist
             if title_key in {self.core.normalize_text(str(game.get("title", ""))),
                              *(self.core.normalize_text(str(alias)) for alias in game.get("aliases", []))}
         ]
+        if not title_matches:
+            return {"ok": False, "reason": "That title does not match a wishlist entry."}
+        matches = [
+            game for game in title_matches
+            if str(game.get("distribution_type", "unspecified")).casefold().strip()
+            in self.core.AUTO_DISTRIBUTABLE_TYPES
+        ]
+        if not matches:
+            return {"ok": False, "reason": "That wishlist entry is not explicitly classified as homebrew, public_domain, or authorized_fan_game."}
         wanted_platform = self.core.platform_group(platform)
         if wanted_platform:
             matches = [game for game in matches if self.core.platform_group(str(game.get("platform", ""))) == wanted_platform]
