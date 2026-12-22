@@ -35,8 +35,14 @@ class FreeModeTests(unittest.TestCase):
 
 
     def test_core_scan_sources_is_free_even_when_api_key_is_present(self):
-        with patch.object(core, "scan_sources_static", return_value=(0, [])) as static_scan, \\
-             patch.dict(os.environ, {"OPENAI_API_KEY": "must-not-trigger-an-api-call"}):
+        from contextlib import ExitStack
+        with ExitStack() as stack:
+            static_scan = stack.enter_context(
+                patch.object(core, "scan_sources_static", return_value=(0, []))
+            )
+            stack.enter_context(
+                patch.dict(os.environ, {"OPENAI_API_KEY": "must-not-trigger-an-api-call"})
+            )
             self.assertEqual(core.scan_sources({}), (0, []))
         static_scan.assert_called_once_with({})
 
