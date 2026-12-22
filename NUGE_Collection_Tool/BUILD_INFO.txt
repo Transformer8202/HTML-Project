@@ -271,7 +271,8 @@ V1.4.4 — DEEPER FREE CATALOG DISCOVERY
   (configurable up to 150). Cache hits do not consume another request.
 - Preserve metadata-only behavior: same-host catalog references only; direct
   commercial game-file and patch URLs are never collected or downloaded.
-- Preserve schema 2, cache compatibility, and existing user data.
+- Preserve schema 2 and existing user data; adapter parser-key revisions
+  automatically refresh older cached payloads without deleting the cache file.
 
 Validation target:
 - Python 3.12 compilation and the complete unittest suite must pass in CI.

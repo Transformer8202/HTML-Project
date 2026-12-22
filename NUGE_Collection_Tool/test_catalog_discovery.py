@@ -688,6 +688,53 @@ class CatalogDiscoveryTests(unittest.TestCase):
         self.assertEqual({item["game_title"] for item in index["entries"]}, {"Pokemon Red", "Pokemon Blue"})
         self.assertTrue(summaries[0]["wordpress_pages_truncated"])
 
+    def test_new_parser_versions_refresh_old_cached_index_payloads(self):
+        stale_url = "https://example.test/"
+        stale_cache = {
+            "schema": 1,
+            "entries": {
+                stale_url: {
+                    "parser": "html_index_v1",
+                    "fetched_at": 9999999999,
+                    "payload": {"page_title": "old cached root", "links": []},
+                }
+            },
+        }
+        (self.data / "catalog_cache.json").write_text(
+            json.dumps(stale_cache), encoding="utf-8",
+        )
+        requested = []
+
+        class FakeFetcher:
+            def __init__(self, *args, **kwargs):
+                pass
+
+            def fetch_bytes(self, url, limit, accept_html=False):
+                requested.append(url)
+                path = core.urllib.parse.urlsplit(url).path
+                if path == "/wp-json/wp/v2/posts":
+                    raise core.SafeNetworkError("WordPress unavailable")
+                if path == "/robots.txt":
+                    return CatalogDiscoveryTests.result(url, "text/plain", b"")
+                if path == "/sitemap.xml" or path in {"/feed/", "/rss.xml", "/feed.xml"}:
+                    raise core.SafeNetworkError("adapter unavailable")
+                if path == "/":
+                    body = b'<a href="/pokemon-red/">Pokemon Red</a>'
+                    return CatalogDiscoveryTests.result(url, "text/html", body)
+                raise core.SafeNetworkError("fixture miss")
+
+        self.run_scan(FakeFetcher, {
+            "catalog_cache_ttl_hours": 24,
+            "catalog_max_requests_per_source": 20,
+            "catalog_request_delay_ms": 0,
+            "catalog_request_timeout_seconds": 5,
+        })
+        index = json.loads((self.data / "catalog_index.json").read_text(encoding="utf-8"))
+        self.assertIn(stale_url, requested)
+        self.assertEqual([item["game_title"] for item in index["entries"]], ["Pokemon Red"])
+        cache = json.loads((self.data / "catalog_cache.json").read_text(encoding="utf-8"))
+        self.assertEqual(cache["entries"][stale_url]["parser"], "html_index_v2")
+
     def test_catalog_cache_skips_repeat_network_requests(self):
         calls = []
 
