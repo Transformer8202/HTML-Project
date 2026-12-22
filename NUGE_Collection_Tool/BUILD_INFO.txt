@@ -1,0 +1,53 @@
+NUGE COLLECTION TOOL — LIGHTWEIGHT EDITION
+=========================================
+Version: 1.2.0
+Build date: 2026-12-22
+Runtime: Python 3.11+ standard library only
+Interface: Interactive Windows terminal menu
+
+Changes in 1.2.0:
+- Added local IPS, BPS, and UPS patch application for base game files supplied
+  by the user. No remote base-ROM retrieval is performed by the patch workflow.
+- BPS supports SourceRead, TargetRead, SourceCopy, and overlapping TargetCopy.
+- UPS supports relative-offset XOR hunks, size changes, and forward application.
+- IPS supports ordinary records, RLE, EOF, and the 3-byte truncation extension.
+- BPS/UPS verify source size and CRC32 plus target and patch CRC32.
+- IPS requires a patch-author reference SHA-256 or explicit user confirmation
+  of the documented source revision because IPS carries no built-in checksums.
+- Base ROMs and patch files are never modified. Patched outputs are separately
+  staged, structurally validated, deduplicated, and imported to <platform>/Patched.
+- Patch provenance is stored in the library manifest and a JSON patch report.
+- New configurable limits: max_patch_size_mb=64 and max_patch_rom_mb=256.
+- The lightweight terminal interface remains unchanged; no GUI, server, or
+  third-party Python package was added.
+
+Automated validation performed in the build environment:
+- Full unittest suite: 63 tests passed.
+- IPS tests: normal records, RLE, EOF validation, truncation extension, size cap.
+- BPS tests: SourceRead, TargetRead, SourceCopy, TargetCopy overlap, signed
+  relative offsets, wrong-base rejection, patch CRC rejection.
+- UPS tests: multiple XOR hunks, target expansion, wrong-base rejection,
+  patch CRC rejection.
+- Local workflow test: validated a patched copy is imported separately,
+  manifest/report provenance is recorded, and original base/patch bytes are unchanged.
+- IPS workflow test: mismatched expected base SHA-256 stops before library creation.
+- Existing tests retained: 246-entry wishlist integrity, source discovery,
+  direct download fixture, archive security, fake-ROM rejection, local import,
+  URL/SSRF handling, duplicate detection, and non-destructive library behavior.
+- Python compilation passed for application and tests.
+
+Not tested:
+- Actual interactive launch on the user's Windows desktop.
+- Live patch files from third-party sites. Test patches are synthetic fixtures.
+- xdelta/VCDIFF, PPF, or disc-image patching.
+- Supported structural validators remain GBA, GB/GBC, NES, SNES, N64, and NDS.
+
+Safety and integrity notes:
+- Patched outputs must pass the same implemented structural validator as other local imports.
+- BPS/UPS CRC32 checks are compatibility/corruption checks, not cryptographic proof.
+- IPS cannot verify the base itself; the workflow requires a supplied SHA-256
+  reference or explicit confirmation against the patch author's base-version notes.
+- The original base ROM and patch files are never modified. Existing library
+  files are never silently overwritten.
+- Web auto-download remains limited to appropriately authorized distributable
+  content. Commercial entries remain local-file-only by default.

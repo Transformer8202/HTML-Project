@@ -1,0 +1,13 @@
+NUGE COLLECTION TOOL v1.2.0 UPDATE
+==================================
+1. Close the running NUGE Collection Tool.
+2. Extract this ZIP into E:\ROM_Downloader\NUGE_Collection_Tool.
+3. Allow nuge_tool.py, test_nuge_tool.py, README.txt, BUILD_INFO.txt, and
+   NUGE_Game_Wishlist.json to be replaced.
+4. Do NOT delete or replace config.json or the data folder. They contain your
+   saved library path, wishlist, sources, and discovery history.
+5. Keep your existing Run_NUGE_Collection_Tool.bat.
+6. Launch the BAT. The menu now includes option 10: Apply a local IPS/BPS/UPS patch.
+
+Option 10 requires a local base game and a local patch file. It creates a separate
+patched copy under <library>\<platform>\Patched and never modifies the originals.

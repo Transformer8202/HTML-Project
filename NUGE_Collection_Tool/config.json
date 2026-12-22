@@ -1,0 +1,13 @@
+{
+  "library_dir": "E:\\ROM_Downloader\\NUGE V2 Pilot",
+  "max_pages_per_source": 25,
+  "max_crawl_depth": 2,
+  "request_timeout_seconds": 20,
+  "request_delay_ms": 350,
+  "max_download_mb": 1024,
+  "max_unpacked_mb": 4096,
+  "max_archive_ratio": 120,
+  "auto_import_structurally_valid": true,
+  "max_patch_size_mb": 64,
+  "max_patch_rom_mb": 256
+}

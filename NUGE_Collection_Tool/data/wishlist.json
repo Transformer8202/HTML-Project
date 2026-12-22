@@ -1,0 +1,1633 @@
+{
+  "games": [
+    {
+      "title": "Pokémon Red",
+      "aliases": [
+        "Pokemon Red Version"
+      ],
+      "platform": "GameBoy",
+      "id": "gameboy-pokemon-red"
+    },
+    {
+      "title": "Pokémon Blue",
+      "aliases": [
+        "Pokemon Blue Version"
+      ],
+      "platform": "GameBoy",
+      "id": "gameboy-pokemon-blue"
+    },
+    {
+      "title": "Pokémon Yellow",
+      "aliases": [
+        "Pokemon Yellow Special Pikachu Edition"
+      ],
+      "platform": "GameBoy",
+      "id": "gameboy-pokemon-yellow"
+    },
+    {
+      "title": "Pokémon Gold",
+      "aliases": [
+        "Pokemon Gold Version"
+      ],
+      "platform": "GameBoyColor",
+      "id": "gameboycolor-pokemon-gold"
+    },
+    {
+      "title": "Pokémon Silver",
+      "aliases": [
+        "Pokemon Silver Version"
+      ],
+      "platform": "GameBoyColor",
+      "id": "gameboycolor-pokemon-silver"
+    },
+    {
+      "title": "Pokémon Crystal",
+      "aliases": [
+        "Pokemon Crystal Version"
+      ],
+      "platform": "GameBoyColor",
+      "id": "gameboycolor-pokemon-crystal"
+    },
+    {
+      "title": "Pokémon Trading Card Game",
+      "aliases": [
+        "Pokemon TCG"
+      ],
+      "platform": "GameBoyColor",
+      "id": "gameboycolor-pokemon-trading-card-game"
+    },
+    {
+      "title": "Pokémon Pinball",
+      "aliases": [],
+      "platform": "GameBoyColor",
+      "id": "gameboycolor-pokemon-pinball"
+    },
+    {
+      "title": "Pokémon Ruby",
+      "aliases": [
+        "Pokemon Ruby Version"
+      ],
+      "platform": "GameBoyAdvance",
+      "id": "gameboyadvance-pokemon-ruby"
+    },
+    {
+      "title": "Pokémon Sapphire",
+      "aliases": [
+        "Pokemon Sapphire Version"
+      ],
+      "platform": "GameBoyAdvance",
+      "id": "gameboyadvance-pokemon-sapphire"
+    },
+    {
+      "title": "Pokémon Emerald",
+      "aliases": [
+        "Pokemon Emerald Version"
+      ],
+      "platform": "GameBoyAdvance",
+      "id": "gameboyadvance-pokemon-emerald"
+    },
+    {
+      "title": "Pokémon FireRed",
+      "aliases": [
+        "Pokemon Fire Red"
+      ],
+      "platform": "GameBoyAdvance",
+      "id": "gameboyadvance-pokemon-firered"
+    },
+    {
+      "title": "Pokémon LeafGreen",
+      "aliases": [
+        "Pokemon Leaf Green"
+      ],
+      "platform": "GameBoyAdvance",
+      "id": "gameboyadvance-pokemon-leafgreen"
+    },
+    {
+      "title": "Pokémon Mystery Dungeon Red Rescue Team",
+      "aliases": [
+        "Pokemon Mystery Dungeon Red"
+      ],
+      "platform": "GameBoyAdvance",
+      "id": "gameboyadvance-pokemon-mystery-dungeon-red-rescue-team"
+    },
+    {
+      "title": "Pokémon Pinball Ruby & Sapphire",
+      "aliases": [
+        "Pokemon Pinball Ruby Sapphire"
+      ],
+      "platform": "GameBoyAdvance",
+      "id": "gameboyadvance-pokemon-pinball-ruby-and-sapphire"
+    },
+    {
+      "title": "Pokémon Diamond",
+      "aliases": [
+        "Pokemon Diamond Version"
+      ],
+      "platform": "NintendoDS",
+      "id": "nintendods-pokemon-diamond"
+    },
+    {
+      "title": "Pokémon Pearl",
+      "aliases": [
+        "Pokemon Pearl Version"
+      ],
+      "platform": "NintendoDS",
+      "id": "nintendods-pokemon-pearl"
+    },
+    {
+      "title": "Pokémon Platinum",
+      "aliases": [
+        "Pokemon Platinum Version"
+      ],
+      "platform": "NintendoDS",
+      "id": "nintendods-pokemon-platinum"
+    },
+    {
+      "title": "Pokémon HeartGold",
+      "aliases": [
+        "Pokemon Heart Gold"
+      ],
+      "platform": "NintendoDS",
+      "id": "nintendods-pokemon-heartgold"
+    },
+    {
+      "title": "Pokémon SoulSilver",
+      "aliases": [
+        "Pokemon Soul Silver"
+      ],
+      "platform": "NintendoDS",
+      "id": "nintendods-pokemon-soulsilver"
+    },
+    {
+      "title": "Pokémon Black",
+      "aliases": [
+        "Pokemon Black Version"
+      ],
+      "platform": "NintendoDS",
+      "id": "nintendods-pokemon-black"
+    },
+    {
+      "title": "Pokémon White",
+      "aliases": [
+        "Pokemon White Version"
+      ],
+      "platform": "NintendoDS",
+      "id": "nintendods-pokemon-white"
+    },
+    {
+      "title": "Pokémon Black 2",
+      "aliases": [
+        "Pokemon Black Version 2"
+      ],
+      "platform": "NintendoDS",
+      "id": "nintendods-pokemon-black-2"
+    },
+    {
+      "title": "Pokémon White 2",
+      "aliases": [
+        "Pokemon White Version 2"
+      ],
+      "platform": "NintendoDS",
+      "id": "nintendods-pokemon-white-2"
+    },
+    {
+      "title": "Pokémon Conquest",
+      "aliases": [],
+      "platform": "NintendoDS",
+      "id": "nintendods-pokemon-conquest"
+    },
+    {
+      "title": "Pokémon Mystery Dungeon Explorers of Sky",
+      "aliases": [
+        "Pokemon Mystery Dungeon Explorers Sky"
+      ],
+      "platform": "NintendoDS",
+      "id": "nintendods-pokemon-mystery-dungeon-explorers-of-sky"
+    },
+    {
+      "title": "Pokémon Ranger",
+      "aliases": [],
+      "platform": "NintendoDS",
+      "id": "nintendods-pokemon-ranger"
+    },
+    {
+      "title": "Pokémon Ranger Shadows of Almia",
+      "aliases": [],
+      "platform": "NintendoDS",
+      "id": "nintendods-pokemon-ranger-shadows-of-almia"
+    },
+    {
+      "title": "Pokémon Ranger Guardian Signs",
+      "aliases": [],
+      "platform": "NintendoDS",
+      "id": "nintendods-pokemon-ranger-guardian-signs"
+    },
+    {
+      "title": "Pokémon X",
+      "aliases": [
+        "Pokemon X Version"
+      ],
+      "platform": "Nintendo3DS",
+      "id": "nintendo3ds-pokemon-x"
+    },
+    {
+      "title": "Pokémon Y",
+      "aliases": [
+        "Pokemon Y Version"
+      ],
+      "platform": "Nintendo3DS",
+      "id": "nintendo3ds-pokemon-y"
+    },
+    {
+      "title": "Pokémon Omega Ruby",
+      "aliases": [
+        "Pokemon Omega Ruby Version"
+      ],
+      "platform": "Nintendo3DS",
+      "id": "nintendo3ds-pokemon-omega-ruby"
+    },
+    {
+      "title": "Pokémon Alpha Sapphire",
+      "aliases": [
+        "Pokemon Alpha Sapphire Version"
+      ],
+      "platform": "Nintendo3DS",
+      "id": "nintendo3ds-pokemon-alpha-sapphire"
+    },
+    {
+      "title": "Pokémon Sun",
+      "aliases": [
+        "Pokemon Sun Version"
+      ],
+      "platform": "Nintendo3DS",
+      "id": "nintendo3ds-pokemon-sun"
+    },
+    {
+      "title": "Pokémon Moon",
+      "aliases": [
+        "Pokemon Moon Version"
+      ],
+      "platform": "Nintendo3DS",
+      "id": "nintendo3ds-pokemon-moon"
+    },
+    {
+      "title": "Pokémon Ultra Sun",
+      "aliases": [
+        "Pokemon Ultra Sun Version"
+      ],
+      "platform": "Nintendo3DS",
+      "id": "nintendo3ds-pokemon-ultra-sun"
+    },
+    {
+      "title": "Pokémon Ultra Moon",
+      "aliases": [
+        "Pokemon Ultra Moon Version"
+      ],
+      "platform": "Nintendo3DS",
+      "id": "nintendo3ds-pokemon-ultra-moon"
+    },
+    {
+      "title": "Pokémon Super Mystery Dungeon",
+      "aliases": [],
+      "platform": "Nintendo3DS",
+      "id": "nintendo3ds-pokemon-super-mystery-dungeon"
+    },
+    {
+      "title": "Pokémon Mystery Dungeon Gates to Infinity",
+      "aliases": [],
+      "platform": "Nintendo3DS",
+      "id": "nintendo3ds-pokemon-mystery-dungeon-gates-to-infinity"
+    },
+    {
+      "title": "The Legend of Zelda",
+      "aliases": [
+        "Legend of Zelda"
+      ],
+      "platform": "NES",
+      "id": "nes-the-legend-of-zelda"
+    },
+    {
+      "title": "Zelda II The Adventure of Link",
+      "aliases": [
+        "Zelda 2"
+      ],
+      "platform": "NES",
+      "id": "nes-zelda-ii-the-adventure-of-link"
+    },
+    {
+      "title": "The Legend of Zelda Link's Awakening",
+      "aliases": [
+        "Link's Awakening"
+      ],
+      "platform": "GameBoy",
+      "id": "gameboy-the-legend-of-zelda-link-s-awakening"
+    },
+    {
+      "title": "The Legend of Zelda Link's Awakening DX",
+      "aliases": [
+        "Link's Awakening DX"
+      ],
+      "platform": "GameBoyColor",
+      "id": "gameboycolor-the-legend-of-zelda-link-s-awakening-dx"
+    },
+    {
+      "title": "The Legend of Zelda Oracle of Ages",
+      "aliases": [
+        "Oracle of Ages"
+      ],
+      "platform": "GameBoyColor",
+      "id": "gameboycolor-the-legend-of-zelda-oracle-of-ages"
+    },
+    {
+      "title": "The Legend of Zelda Oracle of Seasons",
+      "aliases": [
+        "Oracle of Seasons"
+      ],
+      "platform": "GameBoyColor",
+      "id": "gameboycolor-the-legend-of-zelda-oracle-of-seasons"
+    },
+    {
+      "title": "The Legend of Zelda A Link to the Past",
+      "aliases": [
+        "A Link to the Past"
+      ],
+      "platform": "SNES",
+      "id": "snes-the-legend-of-zelda-a-link-to-the-past"
+    },
+    {
+      "title": "The Legend of Zelda The Minish Cap",
+      "aliases": [
+        "The Minish Cap"
+      ],
+      "platform": "GameBoyAdvance",
+      "id": "gameboyadvance-the-legend-of-zelda-the-minish-cap"
+    },
+    {
+      "title": "The Legend of Zelda A Link to the Past Four Swords",
+      "aliases": [
+        "A Link to the Past Four Swords"
+      ],
+      "platform": "GameBoyAdvance",
+      "id": "gameboyadvance-the-legend-of-zelda-a-link-to-the-past-four-swords"
+    },
+    {
+      "title": "The Legend of Zelda Ocarina of Time",
+      "aliases": [
+        "Ocarina of Time"
+      ],
+      "platform": "Nintendo64",
+      "id": "nintendo64-the-legend-of-zelda-ocarina-of-time"
+    },
+    {
+      "title": "The Legend of Zelda Majora's Mask",
+      "aliases": [
+        "Majora's Mask"
+      ],
+      "platform": "Nintendo64",
+      "id": "nintendo64-the-legend-of-zelda-majora-s-mask"
+    },
+    {
+      "title": "The Legend of Zelda The Wind Waker",
+      "aliases": [
+        "The Wind Waker"
+      ],
+      "platform": "GameCube",
+      "id": "gamecube-the-legend-of-zelda-the-wind-waker"
+    },
+    {
+      "title": "The Legend of Zelda Twilight Princess",
+      "aliases": [
+        "Twilight Princess"
+      ],
+      "platform": "GameCube",
+      "id": "gamecube-the-legend-of-zelda-twilight-princess"
+    },
+    {
+      "title": "The Legend of Zelda Four Swords Adventures",
+      "aliases": [
+        "Four Swords Adventures"
+      ],
+      "platform": "GameCube",
+      "id": "gamecube-the-legend-of-zelda-four-swords-adventures"
+    },
+    {
+      "title": "The Legend of Zelda Skyward Sword",
+      "aliases": [
+        "Skyward Sword"
+      ],
+      "platform": "Wii",
+      "id": "wii-the-legend-of-zelda-skyward-sword"
+    },
+    {
+      "title": "The Legend of Zelda Phantom Hourglass",
+      "aliases": [
+        "Phantom Hourglass"
+      ],
+      "platform": "NintendoDS",
+      "id": "nintendods-the-legend-of-zelda-phantom-hourglass"
+    },
+    {
+      "title": "The Legend of Zelda Spirit Tracks",
+      "aliases": [
+        "Spirit Tracks"
+      ],
+      "platform": "NintendoDS",
+      "id": "nintendods-the-legend-of-zelda-spirit-tracks"
+    },
+    {
+      "title": "The Legend of Zelda Ocarina of Time 3D",
+      "aliases": [
+        "Ocarina of Time 3D"
+      ],
+      "platform": "Nintendo3DS",
+      "id": "nintendo3ds-the-legend-of-zelda-ocarina-of-time-3d"
+    },
+    {
+      "title": "The Legend of Zelda Majora's Mask 3D",
+      "aliases": [
+        "Majora's Mask 3D"
+      ],
+      "platform": "Nintendo3DS",
+      "id": "nintendo3ds-the-legend-of-zelda-majora-s-mask-3d"
+    },
+    {
+      "title": "The Legend of Zelda A Link Between Worlds",
+      "aliases": [
+        "A Link Between Worlds"
+      ],
+      "platform": "Nintendo3DS",
+      "id": "nintendo3ds-the-legend-of-zelda-a-link-between-worlds"
+    },
+    {
+      "title": "The Legend of Zelda Tri Force Heroes",
+      "aliases": [
+        "Tri Force Heroes"
+      ],
+      "platform": "Nintendo3DS",
+      "id": "nintendo3ds-the-legend-of-zelda-tri-force-heroes"
+    },
+    {
+      "title": "The Legend of Zelda The Wind Waker HD",
+      "aliases": [
+        "Wind Waker HD"
+      ],
+      "platform": "WiiU",
+      "id": "wiiu-the-legend-of-zelda-the-wind-waker-hd"
+    },
+    {
+      "title": "The Legend of Zelda Twilight Princess HD",
+      "aliases": [
+        "Twilight Princess HD"
+      ],
+      "platform": "WiiU",
+      "id": "wiiu-the-legend-of-zelda-twilight-princess-hd"
+    },
+    {
+      "title": "The Legend of Zelda Breath of the Wild",
+      "aliases": [
+        "Breath of the Wild"
+      ],
+      "platform": "WiiU",
+      "id": "wiiu-the-legend-of-zelda-breath-of-the-wild"
+    },
+    {
+      "title": "The Legend of Zelda Breath of the Wild",
+      "aliases": [
+        "Breath of the Wild"
+      ],
+      "platform": "NintendoSwitch",
+      "id": "nintendoswitch-the-legend-of-zelda-breath-of-the-wild"
+    },
+    {
+      "title": "The Legend of Zelda Tears of the Kingdom",
+      "aliases": [
+        "Tears of the Kingdom"
+      ],
+      "platform": "NintendoSwitch",
+      "id": "nintendoswitch-the-legend-of-zelda-tears-of-the-kingdom"
+    },
+    {
+      "title": "The Legend of Zelda Link's Awakening",
+      "aliases": [
+        "Link's Awakening Remake"
+      ],
+      "platform": "NintendoSwitch",
+      "id": "nintendoswitch-the-legend-of-zelda-link-s-awakening"
+    },
+    {
+      "title": "The Legend of Zelda Echoes of Wisdom",
+      "aliases": [
+        "Echoes of Wisdom"
+      ],
+      "platform": "NintendoSwitch",
+      "id": "nintendoswitch-the-legend-of-zelda-echoes-of-wisdom"
+    },
+    {
+      "title": "Super Mario Bros",
+      "aliases": [
+        "Super Mario Brothers"
+      ],
+      "platform": "NES",
+      "id": "nes-super-mario-bros"
+    },
+    {
+      "title": "Super Mario Bros 2",
+      "aliases": [
+        "Super Mario Bros 2 USA"
+      ],
+      "platform": "NES",
+      "id": "nes-super-mario-bros-2"
+    },
+    {
+      "title": "Super Mario Bros 3",
+      "aliases": [],
+      "platform": "NES",
+      "id": "nes-super-mario-bros-3"
+    },
+    {
+      "title": "Super Mario Land",
+      "aliases": [],
+      "platform": "GameBoy",
+      "id": "gameboy-super-mario-land"
+    },
+    {
+      "title": "Super Mario Land 2 Six Golden Coins",
+      "aliases": [
+        "Six Golden Coins"
+      ],
+      "platform": "GameBoy",
+      "id": "gameboy-super-mario-land-2-six-golden-coins"
+    },
+    {
+      "title": "Super Mario World",
+      "aliases": [],
+      "platform": "SNES",
+      "id": "snes-super-mario-world"
+    },
+    {
+      "title": "Super Mario All-Stars",
+      "aliases": [],
+      "platform": "SNES",
+      "id": "snes-super-mario-all-stars"
+    },
+    {
+      "title": "Super Mario World 2 Yoshi's Island",
+      "aliases": [
+        "Yoshi's Island"
+      ],
+      "platform": "SNES",
+      "id": "snes-super-mario-world-2-yoshi-s-island"
+    },
+    {
+      "title": "Super Mario Advance",
+      "aliases": [],
+      "platform": "GameBoyAdvance",
+      "id": "gameboyadvance-super-mario-advance"
+    },
+    {
+      "title": "Super Mario Advance 2",
+      "aliases": [],
+      "platform": "GameBoyAdvance",
+      "id": "gameboyadvance-super-mario-advance-2"
+    },
+    {
+      "title": "Super Mario Advance 3",
+      "aliases": [],
+      "platform": "GameBoyAdvance",
+      "id": "gameboyadvance-super-mario-advance-3"
+    },
+    {
+      "title": "Super Mario Advance 4",
+      "aliases": [],
+      "platform": "GameBoyAdvance",
+      "id": "gameboyadvance-super-mario-advance-4"
+    },
+    {
+      "title": "Super Mario 64",
+      "aliases": [],
+      "platform": "Nintendo64",
+      "id": "nintendo64-super-mario-64"
+    },
+    {
+      "title": "Super Mario Sunshine",
+      "aliases": [],
+      "platform": "GameCube",
+      "id": "gamecube-super-mario-sunshine"
+    },
+    {
+      "title": "New Super Mario Bros",
+      "aliases": [],
+      "platform": "NintendoDS",
+      "id": "nintendods-new-super-mario-bros"
+    },
+    {
+      "title": "Super Mario 64 DS",
+      "aliases": [],
+      "platform": "NintendoDS",
+      "id": "nintendods-super-mario-64-ds"
+    },
+    {
+      "title": "New Super Mario Bros Wii",
+      "aliases": [],
+      "platform": "Wii",
+      "id": "wii-new-super-mario-bros-wii"
+    },
+    {
+      "title": "Super Mario Galaxy",
+      "aliases": [],
+      "platform": "Wii",
+      "id": "wii-super-mario-galaxy"
+    },
+    {
+      "title": "Super Mario Galaxy 2",
+      "aliases": [],
+      "platform": "Wii",
+      "id": "wii-super-mario-galaxy-2"
+    },
+    {
+      "title": "Super Mario 3D Land",
+      "aliases": [],
+      "platform": "Nintendo3DS",
+      "id": "nintendo3ds-super-mario-3d-land"
+    },
+    {
+      "title": "New Super Mario Bros 2",
+      "aliases": [],
+      "platform": "Nintendo3DS",
+      "id": "nintendo3ds-new-super-mario-bros-2"
+    },
+    {
+      "title": "Super Mario 3D World",
+      "aliases": [],
+      "platform": "WiiU",
+      "id": "wiiu-super-mario-3d-world"
+    },
+    {
+      "title": "New Super Mario Bros U",
+      "aliases": [],
+      "platform": "WiiU",
+      "id": "wiiu-new-super-mario-bros-u"
+    },
+    {
+      "title": "Super Mario Odyssey",
+      "aliases": [],
+      "platform": "NintendoSwitch",
+      "id": "nintendoswitch-super-mario-odyssey"
+    },
+    {
+      "title": "Super Mario Bros Wonder",
+      "aliases": [
+        "Super Mario Wonder"
+      ],
+      "platform": "NintendoSwitch",
+      "id": "nintendoswitch-super-mario-bros-wonder"
+    },
+    {
+      "title": "New Super Mario Bros U Deluxe",
+      "aliases": [],
+      "platform": "NintendoSwitch",
+      "id": "nintendoswitch-new-super-mario-bros-u-deluxe"
+    },
+    {
+      "title": "Super Mario Maker 2",
+      "aliases": [],
+      "platform": "NintendoSwitch",
+      "id": "nintendoswitch-super-mario-maker-2"
+    },
+    {
+      "title": "Super Mario Kart",
+      "aliases": [],
+      "platform": "SNES",
+      "id": "snes-super-mario-kart"
+    },
+    {
+      "title": "Mario Kart 64",
+      "aliases": [],
+      "platform": "Nintendo64",
+      "id": "nintendo64-mario-kart-64"
+    },
+    {
+      "title": "Mario Kart Super Circuit",
+      "aliases": [
+        "Super Circuit"
+      ],
+      "platform": "GameBoyAdvance",
+      "id": "gameboyadvance-mario-kart-super-circuit"
+    },
+    {
+      "title": "Mario Kart Double Dash",
+      "aliases": [
+        "Double Dash"
+      ],
+      "platform": "GameCube",
+      "id": "gamecube-mario-kart-double-dash"
+    },
+    {
+      "title": "Mario Kart DS",
+      "aliases": [],
+      "platform": "NintendoDS",
+      "id": "nintendods-mario-kart-ds"
+    },
+    {
+      "title": "Mario Kart Wii",
+      "aliases": [],
+      "platform": "Wii",
+      "id": "wii-mario-kart-wii"
+    },
+    {
+      "title": "Mario Kart 7",
+      "aliases": [],
+      "platform": "Nintendo3DS",
+      "id": "nintendo3ds-mario-kart-7"
+    },
+    {
+      "title": "Mario Kart 8",
+      "aliases": [],
+      "platform": "WiiU",
+      "id": "wiiu-mario-kart-8"
+    },
+    {
+      "title": "Mario Kart 8 Deluxe",
+      "aliases": [],
+      "platform": "NintendoSwitch",
+      "id": "nintendoswitch-mario-kart-8-deluxe"
+    },
+    {
+      "title": "Mario and Luigi Superstar Saga",
+      "aliases": [],
+      "platform": "GameBoyAdvance",
+      "id": "gameboyadvance-mario-and-luigi-superstar-saga"
+    },
+    {
+      "title": "Mario and Luigi Partners in Time",
+      "aliases": [],
+      "platform": "NintendoDS",
+      "id": "nintendods-mario-and-luigi-partners-in-time"
+    },
+    {
+      "title": "Mario and Luigi Bowsers Inside Story",
+      "aliases": [],
+      "platform": "NintendoDS",
+      "id": "nintendods-mario-and-luigi-bowsers-inside-story"
+    },
+    {
+      "title": "Paper Mario",
+      "aliases": [],
+      "platform": "Nintendo64",
+      "id": "nintendo64-paper-mario"
+    },
+    {
+      "title": "Paper Mario The Thousand Year Door",
+      "aliases": [],
+      "platform": "GameCube",
+      "id": "gamecube-paper-mario-the-thousand-year-door"
+    },
+    {
+      "title": "Super Paper Mario",
+      "aliases": [],
+      "platform": "Wii",
+      "id": "wii-super-paper-mario"
+    },
+    {
+      "title": "Paper Mario The Origami King",
+      "aliases": [],
+      "platform": "NintendoSwitch",
+      "id": "nintendoswitch-paper-mario-the-origami-king"
+    },
+    {
+      "title": "Luigis Mansion",
+      "aliases": [],
+      "platform": "GameCube",
+      "id": "gamecube-luigis-mansion"
+    },
+    {
+      "title": "Luigis Mansion Dark Moon",
+      "aliases": [],
+      "platform": "Nintendo3DS",
+      "id": "nintendo3ds-luigis-mansion-dark-moon"
+    },
+    {
+      "title": "Luigis Mansion 3",
+      "aliases": [],
+      "platform": "NintendoSwitch",
+      "id": "nintendoswitch-luigis-mansion-3"
+    },
+    {
+      "title": "Mario Party 2",
+      "aliases": [],
+      "platform": "Nintendo64",
+      "id": "nintendo64-mario-party-2"
+    },
+    {
+      "title": "Mario Party 3",
+      "aliases": [],
+      "platform": "Nintendo64",
+      "id": "nintendo64-mario-party-3"
+    },
+    {
+      "title": "Mario Party 4",
+      "aliases": [],
+      "platform": "GameCube",
+      "id": "gamecube-mario-party-4"
+    },
+    {
+      "title": "Mario Party 5",
+      "aliases": [],
+      "platform": "GameCube",
+      "id": "gamecube-mario-party-5"
+    },
+    {
+      "title": "Mario Party 6",
+      "aliases": [],
+      "platform": "GameCube",
+      "id": "gamecube-mario-party-6"
+    },
+    {
+      "title": "Mario Party 7",
+      "aliases": [],
+      "platform": "GameCube",
+      "id": "gamecube-mario-party-7"
+    },
+    {
+      "title": "Mario Party 8",
+      "aliases": [],
+      "platform": "Wii",
+      "id": "wii-mario-party-8"
+    },
+    {
+      "title": "Mario Party 9",
+      "aliases": [],
+      "platform": "Wii",
+      "id": "wii-mario-party-9"
+    },
+    {
+      "title": "Super Mario Party",
+      "aliases": [],
+      "platform": "NintendoSwitch",
+      "id": "nintendoswitch-super-mario-party"
+    },
+    {
+      "title": "Mario Party Superstars",
+      "aliases": [],
+      "platform": "NintendoSwitch",
+      "id": "nintendoswitch-mario-party-superstars"
+    },
+    {
+      "title": "Metroid",
+      "aliases": [],
+      "platform": "NES",
+      "id": "nes-metroid"
+    },
+    {
+      "title": "Metroid II Return of Samus",
+      "aliases": [],
+      "platform": "GameBoy",
+      "id": "gameboy-metroid-ii-return-of-samus"
+    },
+    {
+      "title": "Super Metroid",
+      "aliases": [],
+      "platform": "SNES",
+      "id": "snes-super-metroid"
+    },
+    {
+      "title": "Metroid Fusion",
+      "aliases": [],
+      "platform": "GameBoyAdvance",
+      "id": "gameboyadvance-metroid-fusion"
+    },
+    {
+      "title": "Metroid Zero Mission",
+      "aliases": [],
+      "platform": "GameBoyAdvance",
+      "id": "gameboyadvance-metroid-zero-mission"
+    },
+    {
+      "title": "Metroid Prime",
+      "aliases": [],
+      "platform": "GameCube",
+      "id": "gamecube-metroid-prime"
+    },
+    {
+      "title": "Metroid Prime 2 Echoes",
+      "aliases": [],
+      "platform": "GameCube",
+      "id": "gamecube-metroid-prime-2-echoes"
+    },
+    {
+      "title": "Metroid Prime Trilogy",
+      "aliases": [],
+      "platform": "Wii",
+      "id": "wii-metroid-prime-trilogy"
+    },
+    {
+      "title": "Metroid Samus Returns",
+      "aliases": [],
+      "platform": "Nintendo3DS",
+      "id": "nintendo3ds-metroid-samus-returns"
+    },
+    {
+      "title": "Metroid Dread",
+      "aliases": [],
+      "platform": "NintendoSwitch",
+      "id": "nintendoswitch-metroid-dread"
+    },
+    {
+      "title": "Metroid Prime Remastered",
+      "aliases": [],
+      "platform": "NintendoSwitch",
+      "id": "nintendoswitch-metroid-prime-remastered"
+    },
+    {
+      "title": "Kirbys Adventure",
+      "aliases": [],
+      "platform": "NES",
+      "id": "nes-kirbys-adventure"
+    },
+    {
+      "title": "Kirbys Dream Land",
+      "aliases": [],
+      "platform": "GameBoy",
+      "id": "gameboy-kirbys-dream-land"
+    },
+    {
+      "title": "Kirbys Dream Land 2",
+      "aliases": [],
+      "platform": "GameBoy",
+      "id": "gameboy-kirbys-dream-land-2"
+    },
+    {
+      "title": "Kirby Super Star",
+      "aliases": [],
+      "platform": "SNES",
+      "id": "snes-kirby-super-star"
+    },
+    {
+      "title": "Kirbys Dream Land 3",
+      "aliases": [],
+      "platform": "SNES",
+      "id": "snes-kirbys-dream-land-3"
+    },
+    {
+      "title": "Kirby Nightmare in Dream Land",
+      "aliases": [],
+      "platform": "GameBoyAdvance",
+      "id": "gameboyadvance-kirby-nightmare-in-dream-land"
+    },
+    {
+      "title": "Kirby and the Amazing Mirror",
+      "aliases": [],
+      "platform": "GameBoyAdvance",
+      "id": "gameboyadvance-kirby-and-the-amazing-mirror"
+    },
+    {
+      "title": "Kirby Squeak Squad",
+      "aliases": [],
+      "platform": "NintendoDS",
+      "id": "nintendods-kirby-squeak-squad"
+    },
+    {
+      "title": "Kirby Super Star Ultra",
+      "aliases": [],
+      "platform": "NintendoDS",
+      "id": "nintendods-kirby-super-star-ultra"
+    },
+    {
+      "title": "Kirbys Epic Yarn",
+      "aliases": [],
+      "platform": "Wii",
+      "id": "wii-kirbys-epic-yarn"
+    },
+    {
+      "title": "Kirbys Return to Dream Land",
+      "aliases": [],
+      "platform": "Wii",
+      "id": "wii-kirbys-return-to-dream-land"
+    },
+    {
+      "title": "Kirby Triple Deluxe",
+      "aliases": [],
+      "platform": "Nintendo3DS",
+      "id": "nintendo3ds-kirby-triple-deluxe"
+    },
+    {
+      "title": "Kirby Planet Robobot",
+      "aliases": [],
+      "platform": "Nintendo3DS",
+      "id": "nintendo3ds-kirby-planet-robobot"
+    },
+    {
+      "title": "Kirby Star Allies",
+      "aliases": [],
+      "platform": "NintendoSwitch",
+      "id": "nintendoswitch-kirby-star-allies"
+    },
+    {
+      "title": "Kirby and the Forgotten Land",
+      "aliases": [],
+      "platform": "NintendoSwitch",
+      "id": "nintendoswitch-kirby-and-the-forgotten-land"
+    },
+    {
+      "title": "Donkey Kong",
+      "aliases": [],
+      "platform": "NES",
+      "id": "nes-donkey-kong"
+    },
+    {
+      "title": "Donkey Kong 94",
+      "aliases": [],
+      "platform": "GameBoy",
+      "id": "gameboy-donkey-kong-94"
+    },
+    {
+      "title": "Donkey Kong Country",
+      "aliases": [],
+      "platform": "SNES",
+      "id": "snes-donkey-kong-country"
+    },
+    {
+      "title": "Donkey Kong Country 2",
+      "aliases": [],
+      "platform": "SNES",
+      "id": "snes-donkey-kong-country-2"
+    },
+    {
+      "title": "Donkey Kong Country 3",
+      "aliases": [],
+      "platform": "SNES",
+      "id": "snes-donkey-kong-country-3"
+    },
+    {
+      "title": "Donkey Kong 64",
+      "aliases": [],
+      "platform": "Nintendo64",
+      "id": "nintendo64-donkey-kong-64"
+    },
+    {
+      "title": "Donkey Kong Country Returns",
+      "aliases": [],
+      "platform": "Wii",
+      "id": "wii-donkey-kong-country-returns"
+    },
+    {
+      "title": "Donkey Kong Country Tropical Freeze",
+      "aliases": [],
+      "platform": "WiiU",
+      "id": "wiiu-donkey-kong-country-tropical-freeze"
+    },
+    {
+      "title": "Donkey Kong Country Tropical Freeze",
+      "aliases": [],
+      "platform": "NintendoSwitch",
+      "id": "nintendoswitch-donkey-kong-country-tropical-freeze"
+    },
+    {
+      "title": "Super Smash Bros",
+      "aliases": [],
+      "platform": "Nintendo64",
+      "id": "nintendo64-super-smash-bros"
+    },
+    {
+      "title": "Super Smash Bros Melee",
+      "aliases": [],
+      "platform": "GameCube",
+      "id": "gamecube-super-smash-bros-melee"
+    },
+    {
+      "title": "Super Smash Bros Brawl",
+      "aliases": [],
+      "platform": "Wii",
+      "id": "wii-super-smash-bros-brawl"
+    },
+    {
+      "title": "Super Smash Bros for Nintendo 3DS",
+      "aliases": [],
+      "platform": "Nintendo3DS",
+      "id": "nintendo3ds-super-smash-bros-for-nintendo-3ds"
+    },
+    {
+      "title": "Super Smash Bros for Wii U",
+      "aliases": [],
+      "platform": "WiiU",
+      "id": "wiiu-super-smash-bros-for-wii-u"
+    },
+    {
+      "title": "Super Smash Bros Ultimate",
+      "aliases": [],
+      "platform": "NintendoSwitch",
+      "id": "nintendoswitch-super-smash-bros-ultimate"
+    },
+    {
+      "title": "Animal Crossing",
+      "aliases": [],
+      "platform": "GameCube",
+      "id": "gamecube-animal-crossing"
+    },
+    {
+      "title": "Animal Crossing Wild World",
+      "aliases": [],
+      "platform": "NintendoDS",
+      "id": "nintendods-animal-crossing-wild-world"
+    },
+    {
+      "title": "Animal Crossing New Leaf",
+      "aliases": [],
+      "platform": "Nintendo3DS",
+      "id": "nintendo3ds-animal-crossing-new-leaf"
+    },
+    {
+      "title": "Animal Crossing New Horizons",
+      "aliases": [],
+      "platform": "NintendoSwitch",
+      "id": "nintendoswitch-animal-crossing-new-horizons"
+    },
+    {
+      "title": "Pikmin",
+      "aliases": [],
+      "platform": "GameCube",
+      "id": "gamecube-pikmin"
+    },
+    {
+      "title": "Pikmin 2",
+      "aliases": [],
+      "platform": "GameCube",
+      "id": "gamecube-pikmin-2"
+    },
+    {
+      "title": "Pikmin 3",
+      "aliases": [],
+      "platform": "WiiU",
+      "id": "wiiu-pikmin-3"
+    },
+    {
+      "title": "Pikmin 4",
+      "aliases": [],
+      "platform": "NintendoSwitch",
+      "id": "nintendoswitch-pikmin-4"
+    },
+    {
+      "title": "Fire Emblem",
+      "aliases": [],
+      "platform": "GameBoyAdvance",
+      "id": "gameboyadvance-fire-emblem"
+    },
+    {
+      "title": "Fire Emblem The Sacred Stones",
+      "aliases": [],
+      "platform": "GameBoyAdvance",
+      "id": "gameboyadvance-fire-emblem-the-sacred-stones"
+    },
+    {
+      "title": "Fire Emblem Path of Radiance",
+      "aliases": [],
+      "platform": "GameCube",
+      "id": "gamecube-fire-emblem-path-of-radiance"
+    },
+    {
+      "title": "Fire Emblem Radiant Dawn",
+      "aliases": [],
+      "platform": "Wii",
+      "id": "wii-fire-emblem-radiant-dawn"
+    },
+    {
+      "title": "Fire Emblem Awakening",
+      "aliases": [],
+      "platform": "Nintendo3DS",
+      "id": "nintendo3ds-fire-emblem-awakening"
+    },
+    {
+      "title": "Fire Emblem Three Houses",
+      "aliases": [],
+      "platform": "NintendoSwitch",
+      "id": "nintendoswitch-fire-emblem-three-houses"
+    },
+    {
+      "title": "Advance Wars",
+      "aliases": [],
+      "platform": "GameBoyAdvance",
+      "id": "gameboyadvance-advance-wars"
+    },
+    {
+      "title": "Advance Wars 2 Black Hole Rising",
+      "aliases": [],
+      "platform": "GameBoyAdvance",
+      "id": "gameboyadvance-advance-wars-2-black-hole-rising"
+    },
+    {
+      "title": "Advance Wars Dual Strike",
+      "aliases": [],
+      "platform": "NintendoDS",
+      "id": "nintendods-advance-wars-dual-strike"
+    },
+    {
+      "title": "Golden Sun",
+      "aliases": [],
+      "platform": "GameBoyAdvance",
+      "id": "gameboyadvance-golden-sun"
+    },
+    {
+      "title": "Golden Sun The Lost Age",
+      "aliases": [],
+      "platform": "GameBoyAdvance",
+      "id": "gameboyadvance-golden-sun-the-lost-age"
+    },
+    {
+      "title": "Wario Land 4",
+      "aliases": [],
+      "platform": "GameBoyAdvance",
+      "id": "gameboyadvance-wario-land-4"
+    },
+    {
+      "title": "WarioWare Inc Mega Microgame$",
+      "aliases": [],
+      "platform": "GameBoyAdvance",
+      "id": "gameboyadvance-warioware-inc-mega-microgame"
+    },
+    {
+      "title": "WarioWare Smooth Moves",
+      "aliases": [],
+      "platform": "Wii",
+      "id": "wii-warioware-smooth-moves"
+    },
+    {
+      "title": "Sonic Advance",
+      "aliases": [],
+      "platform": "GameBoyAdvance",
+      "id": "gameboyadvance-sonic-advance"
+    },
+    {
+      "title": "Sonic Advance 2",
+      "aliases": [],
+      "platform": "GameBoyAdvance",
+      "id": "gameboyadvance-sonic-advance-2"
+    },
+    {
+      "title": "Sonic Advance 3",
+      "aliases": [],
+      "platform": "GameBoyAdvance",
+      "id": "gameboyadvance-sonic-advance-3"
+    },
+    {
+      "title": "Castlevania Aria of Sorrow",
+      "aliases": [],
+      "platform": "GameBoyAdvance",
+      "id": "gameboyadvance-castlevania-aria-of-sorrow"
+    },
+    {
+      "title": "Castlevania Circle of the Moon",
+      "aliases": [],
+      "platform": "GameBoyAdvance",
+      "id": "gameboyadvance-castlevania-circle-of-the-moon"
+    },
+    {
+      "title": "Final Fantasy Tactics Advance",
+      "aliases": [],
+      "platform": "GameBoyAdvance",
+      "id": "gameboyadvance-final-fantasy-tactics-advance"
+    },
+    {
+      "title": "Kingdom Hearts Chain of Memories",
+      "aliases": [],
+      "platform": "GameBoyAdvance",
+      "id": "gameboyadvance-kingdom-hearts-chain-of-memories"
+    },
+    {
+      "title": "Chrono Trigger",
+      "aliases": [],
+      "platform": "SNES",
+      "id": "snes-chrono-trigger"
+    },
+    {
+      "title": "Final Fantasy VI",
+      "aliases": [],
+      "platform": "SNES",
+      "id": "snes-final-fantasy-vi"
+    },
+    {
+      "title": "Mega Man X",
+      "aliases": [],
+      "platform": "SNES",
+      "id": "snes-mega-man-x"
+    },
+    {
+      "title": "Banjo Kazooie",
+      "aliases": [],
+      "platform": "Nintendo64",
+      "id": "nintendo64-banjo-kazooie"
+    },
+    {
+      "title": "Banjo Tooie",
+      "aliases": [],
+      "platform": "Nintendo64",
+      "id": "nintendo64-banjo-tooie"
+    },
+    {
+      "title": "Diddy Kong Racing",
+      "aliases": [],
+      "platform": "Nintendo64",
+      "id": "nintendo64-diddy-kong-racing"
+    },
+    {
+      "title": "Sonic Adventure 2 Battle",
+      "aliases": [],
+      "platform": "GameCube",
+      "id": "gamecube-sonic-adventure-2-battle"
+    },
+    {
+      "title": "Soulcalibur II",
+      "aliases": [],
+      "platform": "GameCube",
+      "id": "gamecube-soulcalibur-ii"
+    },
+    {
+      "title": "Tales of Symphonia",
+      "aliases": [],
+      "platform": "GameCube",
+      "id": "gamecube-tales-of-symphonia"
+    },
+    {
+      "title": "Phoenix Wright Ace Attorney",
+      "aliases": [],
+      "platform": "NintendoDS",
+      "id": "nintendods-phoenix-wright-ace-attorney"
+    },
+    {
+      "title": "Professor Layton and the Curious Village",
+      "aliases": [],
+      "platform": "NintendoDS",
+      "id": "nintendods-professor-layton-and-the-curious-village"
+    },
+    {
+      "title": "Chrono Trigger",
+      "aliases": [],
+      "platform": "NintendoDS",
+      "id": "nintendods-chrono-trigger"
+    },
+    {
+      "title": "Bravely Default",
+      "aliases": [],
+      "platform": "Nintendo3DS",
+      "id": "nintendo3ds-bravely-default"
+    },
+    {
+      "title": "Monster Hunter 4 Ultimate",
+      "aliases": [],
+      "platform": "Nintendo3DS",
+      "id": "nintendo3ds-monster-hunter-4-ultimate"
+    },
+    {
+      "title": "Xenoblade Chronicles",
+      "aliases": [],
+      "platform": "Wii",
+      "id": "wii-xenoblade-chronicles"
+    },
+    {
+      "title": "Okami",
+      "aliases": [],
+      "platform": "Wii",
+      "id": "wii-okami"
+    },
+    {
+      "title": "Hollow Knight",
+      "aliases": [],
+      "platform": "NintendoSwitch",
+      "id": "nintendoswitch-hollow-knight"
+    },
+    {
+      "title": "Celeste",
+      "aliases": [],
+      "platform": "NintendoSwitch",
+      "id": "nintendoswitch-celeste"
+    },
+    {
+      "title": "Stardew Valley",
+      "aliases": [],
+      "platform": "NintendoSwitch",
+      "id": "nintendoswitch-stardew-valley"
+    },
+    {
+      "title": "Shovel Knight",
+      "aliases": [],
+      "platform": "NintendoSwitch",
+      "id": "nintendoswitch-shovel-knight"
+    },
+    {
+      "title": "Cuphead",
+      "aliases": [],
+      "platform": "NintendoSwitch",
+      "id": "nintendoswitch-cuphead"
+    },
+    {
+      "title": "Pokémon Radical Red",
+      "aliases": [
+        "Pokemon RadicalRed"
+      ],
+      "platform": "GameBoyAdvance",
+      "id": "gameboyadvance-pokemon-radical-red"
+    },
+    {
+      "title": "Pokémon Unbound",
+      "aliases": [
+        "Pokemon Unbound GBA"
+      ],
+      "platform": "GameBoyAdvance",
+      "id": "gameboyadvance-pokemon-unbound"
+    },
+    {
+      "title": "Pokémon Gaia",
+      "aliases": [
+        "Pokemon Gaia Version"
+      ],
+      "platform": "GameBoyAdvance",
+      "id": "gameboyadvance-pokemon-gaia"
+    },
+    {
+      "title": "Pokémon Glazed",
+      "aliases": [
+        "Pokemon Glazed Version"
+      ],
+      "platform": "GameBoyAdvance",
+      "id": "gameboyadvance-pokemon-glazed"
+    },
+    {
+      "title": "Pokémon Fire of Sky",
+      "aliases": [
+        "Pokemon Fire Of Sky"
+      ],
+      "platform": "GameBoyAdvance",
+      "id": "gameboyadvance-pokemon-fire-of-sky"
+    },
+    {
+      "title": "Pokémon Emerald Seaglass",
+      "aliases": [
+        "Pokemon Emerald Sea Glass"
+      ],
+      "platform": "GameBoyAdvance",
+      "id": "gameboyadvance-pokemon-emerald-seaglass"
+    },
+    {
+      "title": "Pokémon Emerald Rogue",
+      "aliases": [
+        "Pokemon Emerald Rogue EX"
+      ],
+      "platform": "GameBoyAdvance",
+      "id": "gameboyadvance-pokemon-emerald-rogue"
+    },
+    {
+      "title": "Pokémon Inclement Emerald",
+      "aliases": [
+        "Pokemon InclementEmerald"
+      ],
+      "platform": "GameBoyAdvance",
+      "id": "gameboyadvance-pokemon-inclement-emerald"
+    },
+    {
+      "title": "Pokémon Colosseum",
+      "aliases": [],
+      "platform": "GameCube",
+      "id": "gamecube-pokemon-colosseum"
+    },
+    {
+      "title": "Pokémon XD Gale of Darkness",
+      "aliases": [],
+      "platform": "GameCube",
+      "id": "gamecube-pokemon-xd-gale-of-darkness"
+    },
+    {
+      "title": "PokéPark Wii Pikachus Adventure",
+      "aliases": [],
+      "platform": "Wii",
+      "id": "wii-pokepark-wii-pikachus-adventure"
+    },
+    {
+      "title": "PokéPark 2 Wonders Beyond",
+      "aliases": [],
+      "platform": "Wii",
+      "id": "wii-pokepark-2-wonders-beyond"
+    },
+    {
+      "title": "Mario Sports Mix",
+      "aliases": [],
+      "platform": "Wii",
+      "id": "wii-mario-sports-mix"
+    },
+    {
+      "title": "Mario Strikers Charged",
+      "aliases": [],
+      "platform": "Wii",
+      "id": "wii-mario-strikers-charged"
+    },
+    {
+      "title": "Pokémon Mystery Dungeon Explorers of Time",
+      "aliases": [],
+      "platform": "NintendoDS",
+      "id": "nintendods-pokemon-mystery-dungeon-explorers-of-time"
+    },
+    {
+      "title": "Pokémon Mystery Dungeon Explorers of Darkness",
+      "aliases": [],
+      "platform": "NintendoDS",
+      "id": "nintendods-pokemon-mystery-dungeon-explorers-of-darkness"
+    },
+    {
+      "title": "Pokémon Trozei",
+      "aliases": [],
+      "platform": "NintendoDS",
+      "id": "nintendods-pokemon-trozei"
+    },
+    {
+      "title": "Pokémon Dash",
+      "aliases": [],
+      "platform": "NintendoDS",
+      "id": "nintendods-pokemon-dash"
+    },
+    {
+      "title": "The Legend of Zelda Four Swords",
+      "aliases": [],
+      "platform": "GameBoyAdvance",
+      "id": "gameboyadvance-the-legend-of-zelda-four-swords"
+    },
+    {
+      "title": "Star Fox Adventures",
+      "aliases": [],
+      "platform": "GameCube",
+      "id": "gamecube-star-fox-adventures"
+    },
+    {
+      "title": "Star Fox Assault",
+      "aliases": [],
+      "platform": "GameCube",
+      "id": "gamecube-star-fox-assault"
+    },
+    {
+      "title": "F-Zero GX",
+      "aliases": [],
+      "platform": "GameCube",
+      "id": "gamecube-f-zero-gx"
+    },
+    {
+      "title": "Eternal Darkness Sanitys Requiem",
+      "aliases": [],
+      "platform": "GameCube",
+      "id": "gamecube-eternal-darkness-sanitys-requiem"
+    },
+    {
+      "title": "Punch-Out",
+      "aliases": [],
+      "platform": "Wii",
+      "id": "wii-punch-out"
+    },
+    {
+      "title": "Wii Sports",
+      "aliases": [],
+      "platform": "Wii",
+      "id": "wii-wii-sports"
+    },
+    {
+      "title": "Wii Sports Resort",
+      "aliases": [],
+      "platform": "Wii",
+      "id": "wii-wii-sports-resort"
+    },
+    {
+      "title": "The World Ends With You",
+      "aliases": [],
+      "platform": "NintendoDS",
+      "id": "nintendods-the-world-ends-with-you"
+    },
+    {
+      "title": "Kid Icarus Uprising",
+      "aliases": [],
+      "platform": "Nintendo3DS",
+      "id": "nintendo3ds-kid-icarus-uprising"
+    },
+    {
+      "title": "Fire Emblem Fates",
+      "aliases": [],
+      "platform": "Nintendo3DS",
+      "id": "nintendo3ds-fire-emblem-fates"
+    },
+    {
+      "title": "Xenoblade Chronicles Definitive Edition",
+      "aliases": [],
+      "platform": "NintendoSwitch",
+      "id": "nintendoswitch-xenoblade-chronicles-definitive-edition"
+    },
+    {
+      "title": "Xenoblade Chronicles 2",
+      "aliases": [],
+      "platform": "NintendoSwitch",
+      "id": "nintendoswitch-xenoblade-chronicles-2"
+    },
+    {
+      "title": "Xenoblade Chronicles 3",
+      "aliases": [],
+      "platform": "NintendoSwitch",
+      "id": "nintendoswitch-xenoblade-chronicles-3"
+    }
+  ],
+  "imported_from": "E:\\ROM_Downloader\\NUGE_Game_Wishlist.json",
+  "imported_at": "2026-12-22T01:57:32-06:00",
+  "source_count": 246
+}
