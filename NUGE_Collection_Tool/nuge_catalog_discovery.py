@@ -223,9 +223,11 @@ def _field_identity(
     for start in positions:
         before = tokens[:start]
         after = tokens[start + len(alias_tokens):]
-        # The same title can be repeated by a link's visible text + title
-        # attribute. Remove repeated copies before reading following words as
-        # edition markers or descriptive copy.
+        # Some templates repeat the full title on either side of the match
+        # (visible text + title attribute). Remove exact adjacent copies before
+        # treating surrounding text as a variant suffix or prefix.
+        while alias_tokens and before[-len(alias_tokens):] == alias_tokens:
+            before = before[:-len(alias_tokens)]
         while alias_tokens and after[:len(alias_tokens)] == alias_tokens:
             after = after[len(alias_tokens):]
         if is_url:
@@ -257,7 +259,9 @@ def _field_identity(
             # A variant marker immediately following the matched title is
             # strong edition evidence. A marker far later in descriptive text
             # (e.g. "Pokemon Fire Red" in a ROM-hack description) is not.
-            "attached_variant": bool(set(after[:3]) & VARIANT_MARKERS),
+            "attached_variant": bool(
+                (set(before[-2:]) | set(after[:3])) & VARIANT_MARKERS
+            ),
         })
     assessments.sort(
         key=lambda item: (
@@ -341,7 +345,8 @@ def classify_catalog_page(
         chosen_fields.sort(
             key=lambda item: (
                 item[1]["alias_length"],
-                {"variant": 3, "exact": 2, "related": 1}[item[1]["relation"]],
+                item[1]["attached_variant"],
+                2 if item[1]["relation"] == "exact" else 1,
                 item[0] == "url_slug",
             ),
             reverse=True,
@@ -351,9 +356,9 @@ def classify_catalog_page(
         markers = set(assessment["markers"])
         alias_tokens = set(_normalized_tokens(core, alias))
         extras_global_markers = set(global_markers) - alias_tokens - HACK_PATH_MARKERS
-        if relation == "exact" and extras_global_markers:
-            # A page title that adds a variant name overrides an exact-looking
-            # slug; the slug must not hide contradictory title evidence.
+        if relation == "exact" and assessment.get("attached_variant") and extras_global_markers:
+            # Only a variant marker next to the matched title is strong edition
+            # evidence. Distant description text must not override an exact URL.
             relation = "variant"
             markers.update(extras_global_markers)
         elif relation == "exact" and has_hack_path:
