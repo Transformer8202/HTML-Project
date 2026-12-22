@@ -206,5 +206,119 @@ class AIDiscoveryTests(unittest.TestCase):
         self.assertAlmostEqual(cost, 0.004)
 
 
+
+    def test_responses_function_call_loop_drives_page_inspection_and_candidate_recording(self) -> None:
+        html = (
+            b"<html><head><title>Fixture Homebrew</title></head><body>"
+            b"<h1>Fixture Homebrew</h1>"
+            b'<a href="/fixture.gba">Download Fixture Homebrew</a>'
+            b"</body></html>"
+        )
+
+        class FixtureFetcher:
+            def __init__(self, timeout: int = 20) -> None:
+                self.calls: list[str] = []
+
+            def fetch_bytes(self, url: str, limit: int, accept_html: bool = False) -> core.FetchResult:
+                self.calls.append(url)
+                return core.FetchResult(
+                    status=200,
+                    final_url=url,
+                    headers={"content-type": "text/html; charset=utf-8"},
+                    data=html,
+                    size=len(html),
+                )
+
+        wishlist = [{
+            "id": "fixture-homebrew",
+            "title": "Fixture Homebrew",
+            "aliases": [],
+            "platform": "GameBoyAdvance",
+            "distribution_type": "homebrew",
+        }]
+        source = dict(self.source)
+        source["authorized_by_user"] = True
+        self._report_dir_original = core.REPORT_DIR
+        core.REPORT_DIR = self.root / "reports"
+        self.addCleanup(setattr, core, "REPORT_DIR", self._report_dir_original)
+
+        responses = [
+            {
+                "id": "response-1",
+                "status": "completed",
+                "output": [{
+                    "type": "function_call",
+                    "name": "inspect_page",
+                    "call_id": "call-1",
+                    "arguments": json.dumps({"url": "https://example.test/", "reason": "Inspect the catalog root."}),
+                }],
+                "usage": {"input_tokens": 1000, "output_tokens": 100},
+            },
+            {
+                "id": "response-2",
+                "status": "completed",
+                "output": [{
+                    "type": "function_call",
+                    "name": "record_wishlist_candidate",
+                    "call_id": "call-2",
+                    "arguments": json.dumps({
+                        "page_url": "https://example.test/",
+                        "file_url": "https://example.test/fixture.gba",
+                        "game_title": "Fixture Homebrew",
+                        "platform": "GameBoyAdvance",
+                        "confidence": 95,
+                        "evidence": "The inspected page title and download label identify this homebrew release.",
+                    }),
+                }],
+                "usage": {"input_tokens": 1000, "output_tokens": 100},
+            },
+            {
+                "id": "response-3",
+                "status": "completed",
+                "output": [{
+                    "type": "function_call",
+                    "name": "finish_scan",
+                    "call_id": "call-3",
+                    "arguments": json.dumps({
+                        "status": "complete",
+                        "summary": "Inspected the fixture catalog and recorded its permitted homebrew release.",
+                        "unresolved": "",
+                    }),
+                }],
+                "usage": {"input_tokens": 1000, "output_tokens": 100},
+            },
+        ]
+
+        with unittest.mock.patch.object(core, "SafeFetcher", FixtureFetcher), \\
+             unittest.mock.patch.object(ai_discovery, "_openai_request", side_effect=responses) as api_call:
+            candidates, summary = ai_discovery._run_source_agent(
+                core=core,
+                source=source,
+                wishlist=wishlist,
+                allowed_roots={"example.test"},
+                config={
+                    "ai_model": "gpt-6.2-sol",
+                    "ai_reasoning_effort": "high",
+                    "ai_budget_usd_per_source": 0.50,
+                    "ai_input_usd_per_million": 2.0,
+                    "ai_output_usd_per_million": 10.0,
+                    "ai_max_output_tokens": 2000,
+                    "ai_request_timeout_seconds": 30,
+                    "ai_page_request_delay_ms": 0,
+                    "ai_page_text_chars": 16000,
+                },
+                api_key="unit-test-key-not-real",
+            )
+
+        self.assertEqual(api_call.call_count, 3)
+        self.assertEqual(api_call.call_args_list[1].args[1]["previous_response_id"], "response-1")
+        self.assertEqual(api_call.call_args_list[2].args[1]["previous_response_id"], "response-2")
+        self.assertEqual(len(candidates), 1)
+        self.assertEqual(candidates[0]["game_title"], "Fixture Homebrew")
+        self.assertEqual(summary["status"], "ai_complete")
+        self.assertEqual(summary["pages_scanned"], 1)
+        self.assertEqual(summary["candidates_found"], 1)
+
+
 if __name__ == "__main__":
     unittest.main()
