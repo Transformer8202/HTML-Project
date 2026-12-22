@@ -570,7 +570,7 @@ def _parse_feed(result: Any, core: Any) -> dict[str, Any]:
 
 
 class CatalogHTMLParser(HTMLParser):
-    """Lean bounded anchor parser for catalog pages; avoids per-link ancestor scans."""
+    """Lean anchor parser; each fetched HTML response is byte-bounded by the fetcher."""
 
     def __init__(self, core: Any) -> None:
         super().__init__(convert_charrefs=True)
