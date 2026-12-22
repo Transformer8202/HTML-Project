@@ -822,6 +822,55 @@ class CatalogDiscoveryTests(unittest.TestCase):
         self.assertEqual(index["entries"][0]["status"], "catalog_only")
         self.assertEqual(index["entries"][0]["identity_status"], "catalog_title_match_not_file_verification")
 
+    def test_scan_prunes_persisted_single_word_related_false_positive(self):
+        celeste = {
+            "id": "celeste-switch",
+            "title": "Celeste",
+            "aliases": [],
+            "platform": "NintendoSwitch",
+            "distribution_type": "unspecified",
+        }
+        self.wishlist = [celeste]
+        stale_id = "stale-marie-celeste-reference"
+        old_record = {
+            "id": stale_id,
+            "source_id": self.source["id"],
+            "source_label": self.source["label"],
+            "wishlist_key": core.wishlist_entry_key(celeste),
+            "game_title": "Celeste",
+            "platform_hint": "NintendoSwitch",
+            "page_url": "https://www.romspedia.com/roms/zx-spectrum/marie-celeste-1984-atlantis-software-a",
+            "page_title": "Marie Celeste 1984 Atlantis Software",
+            "page_type": "game_listing",
+            "match_classification": "related",
+            "underlying_classification": "related",
+            "status": "related_reference_only",
+        }
+        (self.data / "catalog_index.json").write_text(
+            json.dumps({"schema": 2, "entries": [old_record], "legacy_entries": []}),
+            encoding="utf-8",
+        )
+
+        class UnavailableFetcher:
+            def __init__(self, *args, **kwargs):
+                pass
+
+            def fetch_bytes(self, url, limit, accept_html=False):
+                raise core.SafeNetworkError("offline regression fixture")
+
+        self.run_scan(UnavailableFetcher, {
+            "catalog_cache_ttl_hours": 0,
+            "catalog_max_requests_per_source": 1,
+            "catalog_request_delay_ms": 0,
+            "catalog_request_timeout_seconds": 5,
+        })
+        index = json.loads((self.data / "catalog_index.json").read_text(encoding="utf-8"))
+        report_path = next(self.reports.glob("catalog_discovery_*.json"))
+        report = json.loads(report_path.read_text(encoding="utf-8"))
+
+        self.assertEqual(index["entries"], [])
+        self.assertEqual(report["catalog_stale_single_word_related_records_pruned_this_scan"], 1)
+
     def test_report_separates_unique_wishlist_entries_from_exact_page_references(self):
         self.wishlist = self.wishlist[:1]
 
