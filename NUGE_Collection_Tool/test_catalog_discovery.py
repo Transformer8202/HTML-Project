@@ -389,6 +389,9 @@ class CatalogDiscoveryTests(unittest.TestCase):
             def fetch_bytes(self, url, limit, accept_html=False):
                 parsed = core.urllib.parse.urlsplit(url)
                 if parsed.path == "/wp-json/wp/v2/posts":
+                    page = int(core.urllib.parse.parse_qs(parsed.query)["page"][0])
+                    if page == 2:
+                        raise core.SafeNetworkError("simulated page-two timeout")
                     items = [{
                         "title": {"rendered": "Pokemon Red"},
                         "link": "https://example.test/pokemon-red/",
