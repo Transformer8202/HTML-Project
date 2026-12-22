@@ -2182,8 +2182,14 @@ def scan_sources_static(config: dict[str, Any]) -> tuple[int, list[dict[str, Any
             print(f"  Diagnosis: {summary.get('interpretation', '')}")
             if summary.get("external_intermediate_links_not_followed"):
                 print(f"  External download/intermediate links not followed: {summary['external_intermediate_links_not_followed']}")
-            if summary.get("page_limit_reached") or summary.get("depth_limit_reached"):
-                print("  Note: a crawl limit was reached; inspect the report for queued pages/depth skips.")
+            if (
+                summary.get("page_limit_reached")
+                or summary.get("depth_limit_reached")
+                or summary.get("queue_limit_reached")
+            ):
+                print("  Note: a crawl safety limit was reached; this scan is partial. Inspect the report for queued URLs, sitemap seeds, and depth skips.")
+            for warning in summary.get("bootstrap_errors", [])[:2]:
+                print(f"  Sitemap/bootstrap warning: {warning}")
         for candidate in found:
             previous = prior.get(candidate["url"])
             if previous and previous.get("status") in {"imported", "duplicate", "rejected", "quarantined"}:
