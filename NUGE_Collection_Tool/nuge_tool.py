@@ -1072,12 +1072,13 @@ def discover_source(source: dict[str, Any], wishlist: list[dict[str, Any]], conf
             bootstrap_errors.append(f"{safe_report_url(sitemap_url)}: {exc}")
             return False
 
-    sitemap_loaded = False
-    for sitemap_url in sitemap_urls:
-        sitemap_loaded = prefetch_sitemap(sitemap_url) or sitemap_loaded
-    if not sitemap_loaded and fallback_sitemap_url not in sitemap_urls:
-        stats["sitemap_fallback_used"] = True
-        prefetch_sitemap(fallback_sitemap_url)
+    if config.get("enable_sitemap_discovery", True):
+        sitemap_loaded = False
+        for sitemap_url in sitemap_urls:
+            sitemap_loaded = prefetch_sitemap(sitemap_url) or sitemap_loaded
+        if not sitemap_loaded and fallback_sitemap_url not in sitemap_urls:
+            stats["sitemap_fallback_used"] = True
+            prefetch_sitemap(fallback_sitemap_url)
 
     while queue and stats["pages_attempted"] < max_pages:
         page_url, depth = queue.popleft()
