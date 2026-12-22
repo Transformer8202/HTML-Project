@@ -942,10 +942,14 @@ def discover_source(source: dict[str, Any], wishlist: list[dict[str, Any]], conf
     queue: deque[tuple[str, int]] = deque([(root, 0)])
     seen: set[str] = set()
     queued: set[str] = {root.split("#", 1)[0]}
+    queue_url_limit = min(50000, max(1000, max_pages * 10))
 
     def queue_page(url: str, page_depth: int) -> bool:
         page_key = url.split("#", 1)[0]
         if page_key in seen or page_key in queued:
+            return False
+        if len(queue) >= queue_url_limit:
+            stats["queued_url_limit_skipped"] += 1
             return False
         queue.append((url, page_depth))
         queued.add(page_key)
@@ -974,6 +978,8 @@ def discover_source(source: dict[str, Any], wishlist: list[dict[str, Any]], conf
         "robots_txt_checked": False, "sitemap_urls_discovered": 0,
         "sitemap_pages_queued": 0, "external_sitemaps_skipped": 0,
         "sitemap_fallback_used": False, "bootstrap_requests": 0,
+        "sitemap_seed_limit_skipped": 0, "queued_url_limit": queue_url_limit,
+        "queued_url_limit_skipped": 0,
     }
     errors: list[str] = []
     samples: dict[str, list[dict[str, str]]] = {
@@ -1012,9 +1018,13 @@ def discover_source(source: dict[str, Any], wishlist: list[dict[str, Any]], conf
                     and not has_sensitive_query(sitemap_url)
                     and is_same_site_or_subdomain(sitemap_url, root_host)
                 ):
-                    if sitemap_url not in sitemap_urls:
-                        sitemap_urls.append(sitemap_url)
-                        stats["sitemap_urls_discovered"] += 1
+                    sitemap_key = sitemap_url.split("#", 1)[0]
+                    if sitemap_key not in {item.split("#", 1)[0] for item in sitemap_urls}:
+                        if len(sitemap_urls) < 100:
+                            sitemap_urls.append(sitemap_url)
+                            stats["sitemap_urls_discovered"] += 1
+                        else:
+                            stats["sitemap_seed_limit_skipped"] += 1
                 else:
                     stats["external_sitemaps_skipped"] += 1
     except SafeNetworkError as exc:
@@ -1319,12 +1329,18 @@ def discover_source(source: dict[str, Any], wishlist: list[dict[str, Any]], conf
         interpretation = "Potential links were found but filtered by platform or identity checks."
 
     limit_reached = bool(queue and stats["pages_attempted"] >= max_pages)
+    queue_limited = stats["queued_url_limit_skipped"] > 0 or stats["sitemap_seed_limit_skipped"] > 0
     depth_limited = stats["same_site_links_skipped_depth"] > 0
     if limit_reached:
         scan_completeness = "partial_page_limit"
         scope_note = (f"Partial scan: {stats['pages_scanned']} pages were examined; "
                       f"{len(queue)} queued pages remained when the {max_pages}-page limit was reached. "
                       "No conclusion should be drawn about unscanned pages.")
+    elif queue_limited:
+        scan_completeness = "partial_queue_limit"
+        scope_note = (f"Partial scan: the crawl queue or sitemap-seed safety limit was reached. "
+                      f"{stats['queued_url_limit_skipped']} page URLs and "
+                      f"{stats['sitemap_seed_limit_skipped']} sitemap seeds were skipped.")
     elif depth_limited:
         scan_completeness = "partial_depth_limit"
         scope_note = (f"Partial scan: {stats['pages_scanned']} pages were examined; "
@@ -1336,7 +1352,7 @@ def discover_source(source: dict[str, Any], wishlist: list[dict[str, Any]], conf
         "source": safe_report_url(root), "status": status, "interpretation": interpretation,
         **stats, "candidates_found": len(candidates),
         "pages_remaining_in_queue": len(queue), "page_limit_reached": limit_reached,
-        "depth_limit_reached": depth_limited,
+        "depth_limit_reached": depth_limited, "queue_limit_reached": queue_limited,
         "scan_completeness": scan_completeness, "scope_note": scope_note,
         "external_hosts_seen": dict(sorted(external_hosts.items(), key=lambda item: (-item[1], item[0]))[:20]),
         "content_types": content_types, "samples": samples,
