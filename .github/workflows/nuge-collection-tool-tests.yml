@@ -1,0 +1,33 @@
+name: NUGE Collection Tool Tests
+
+on:
+  push:
+    branches:
+      - main
+      - ai-discovery-agent-v1
+    paths:
+      - "NUGE_Collection_Tool/**"
+      - ".github/workflows/nuge-collection-tool-tests.yml"
+  pull_request:
+    paths:
+      - "NUGE_Collection_Tool/**"
+      - ".github/workflows/nuge-collection-tool-tests.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Compile application and tests
+        run: python -m compileall -q NUGE_Collection_Tool
+      - name: Run complete unittest suite
+        working-directory: NUGE_Collection_Tool
+        run: python -m unittest discover -s . -p "test_*.py" -v
