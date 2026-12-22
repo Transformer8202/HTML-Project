@@ -384,7 +384,7 @@ class CatalogScanner:
                     str(item.get("excerpt", "")), "wordpress_rest", summary,
                 )
             total_pages = max(1, int(payload.get("total_pages", 1)))
-            if page >= min(total_pages, self.max_wp_pages) or len(payload.get("items", [])) < 100:
+            if page >= min(total_pages, self.max_wp_pages):
                 if total_pages > self.max_wp_pages:
                     summary["wordpress_pages_truncated"] = True
                 break
