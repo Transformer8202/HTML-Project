@@ -90,6 +90,8 @@ def _plain_text(value: Any) -> str:
 
 # Catalog identity classification is deliberately separate from download matching.
 # Textual similarity is not proof that a page represents the exact requested edition.
+HACK_PATH_MARKERS = {"hack", "hacks", "romhack", "romhacks"}
+
 VARIANT_MARKERS = {
     "hack", "hacks", "romhack", "romhacks", "kaizo", "redux",
     "randomizer", "randomized", "randomised", "randomiser",
@@ -147,6 +149,9 @@ def _field_identity(
     has_hack_path: bool,
 ) -> dict[str, Any] | None:
     tokens = _normalized_tokens(core, value)
+    if is_url:
+        # Category path segments describe the page section, not the game title.
+        tokens = [token for token in tokens if token not in HACK_PATH_MARKERS]
     alias_tokens = _normalized_tokens(core, alias)
     positions = _phrase_positions(tokens, alias_tokens)
     if not positions:
@@ -220,7 +225,7 @@ def classify_catalog_page(
         for segment in urllib.parse.urlsplit(page_url).path.split("/")
         for token in _normalized_tokens(core, segment)
     }
-    has_hack_path = bool(hack_segments & {"hack", "hacks", "romhack", "romhacks"})
+    has_hack_path = bool(hack_segments & HACK_PATH_MARKERS)
     global_markers = sorted((path_tokens | label_tokens) & VARIANT_MARKERS)
     candidate_platform = (
         core.detect_platform_hint(path)
@@ -261,8 +266,7 @@ def classify_catalog_page(
         relation = assessment["relation"]
         markers = set(assessment["markers"])
         alias_tokens = set(_normalized_tokens(core, alias))
-        hack_path_markers = {"hack", "hacks", "romhack", "romhacks"}
-        extras_global_markers = set(global_markers) - alias_tokens - hack_path_markers
+        extras_global_markers = set(global_markers) - alias_tokens - HACK_PATH_MARKERS
         if relation == "exact" and extras_global_markers:
             # A page title that adds a variant name overrides an exact-looking
             # slug; the slug must not hide contradictory title evidence.
@@ -272,14 +276,14 @@ def classify_catalog_page(
             # A bare base-game title under a hacks category is not the original
             # release. Distinct named fan-game titles remain exact when their
             # identifying name is part of the wishlist entry.
-            named_fan_game = bool(alias_tokens & (VARIANT_MARKERS - hack_path_markers))
+            named_fan_game = bool(alias_tokens & (VARIANT_MARKERS - HACK_PATH_MARKERS))
             declared_fan_game = (
                 str(game.get("distribution_type", "")).casefold().strip()
                 == "authorized_fan_game"
             )
             if not (named_fan_game or declared_fan_game):
                 relation = "variant"
-                markers.update(hack_path_markers)
+                markers.update(HACK_PATH_MARKERS)
 
         expected_platform = core.platform_group(str(game.get("platform", "")))
         actual_platform = core.platform_group(candidate_platform)
