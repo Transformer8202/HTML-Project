@@ -575,8 +575,17 @@ class SafeFetcher:
         except ValueError:
             host_header = host
         request_headers["Host"] = host_header
-        conn.request("GET", path, headers=request_headers)
-        return conn.getresponse(), conn
+        try:
+            conn.request("GET", path, headers=request_headers)
+            return conn.getresponse(), conn
+        except Exception:
+            # A timeout or failed handshake can happen before the caller gets
+            # the connection object. Close it here before preserving the error.
+            try:
+                conn.close()
+            except OSError:
+                pass
+            raise
 
     def fetch_bytes(self, url: str, limit: int = MAX_PAGE_BYTES, accept_html: bool = False) -> FetchResult:
         current = url
@@ -1033,8 +1042,11 @@ def discover_source(source: dict[str, Any], wishlist: list[dict[str, Any]], conf
                                 stats["sitemap_seed_limit_skipped"] += 1
                     else:
                         stats["external_sitemaps_skipped"] += 1
-        except SafeNetworkError as exc:
-            bootstrap_errors.append(f"{safe_report_url(robots_url)}: {exc}")
+        except (SafeNetworkError, TimeoutError, OSError, http.client.HTTPException) as exc:
+            # Bootstrap failures are source-local. A slow robots.txt must not
+            # abort discovery for this source or prevent later sources running.
+            detail = str(exc) if isinstance(exc, SafeNetworkError) else f"{type(exc).__name__}: {exc}"
+            bootstrap_errors.append(f"{safe_report_url(robots_url)}: {detail}")
 
         if not sitemap_urls:
             sitemap_urls.append(fallback_sitemap_url)
@@ -1070,8 +1082,10 @@ def discover_source(source: dict[str, Any], wishlist: list[dict[str, Any]], conf
             # If the sitemap URL is already the queued homepage/seen page,
             # don't let the prefetched XML response replace that page's fetch.
             return True
-        except SafeNetworkError as exc:
-            bootstrap_errors.append(f"{safe_report_url(sitemap_url)}: {exc}")
+        except (SafeNetworkError, TimeoutError, OSError, http.client.HTTPException) as exc:
+            # A sitemap timeout is diagnostic information, not a fatal scan error.
+            detail = str(exc) if isinstance(exc, SafeNetworkError) else f"{type(exc).__name__}: {exc}"
+            bootstrap_errors.append(f"{safe_report_url(sitemap_url)}: {detail}")
             return False
 
     if config.get("enable_sitemap_discovery", True):
