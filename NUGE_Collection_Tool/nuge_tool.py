@@ -2260,6 +2260,7 @@ def process_downloads(config: dict[str, Any]) -> None:
         print(f"[{number}/{len(pending)}] {label}")
         ext = _candidate_file_type(candidate)
         temp_path = STAGING_DIR / (candidate["id"] + ".part" + ext)
+        extraction_dirs: set[Path] = set()
         candidate["status"] = "downloading"
         try:
             if ext not in DOWNLOAD_EXTENSIONS:
@@ -2268,6 +2269,7 @@ def process_downloads(config: dict[str, Any]) -> None:
             candidate["final_url"] = result.final_url
             if ext in ARCHIVE_EXTENSIONS:
                 members, warnings = extract_zip_safely(temp_path, STAGING_DIR, config)
+                extraction_dirs.update(member.path.parent for member in members)
                 if warnings:
                     for warning in warnings[:5]:
                         print("  Archive: " + warning)
@@ -2297,10 +2299,9 @@ def process_downloads(config: dict[str, Any]) -> None:
                 candidate["status"] = "imported" if imported_count else "quarantined"
                 candidate["result"] = (f"{imported_count} member(s) imported; {len(members)-imported_count} member(s) quarantined or skipped."
                                        if members else "Archive preserved in quarantine because no supported game files were extracted.")
-                for member in members:
-                    member.path.unlink(missing_ok=True)
-                for maybe_dir in STAGING_DIR.glob("extract_*"):
-                    shutil.rmtree(maybe_dir, ignore_errors=True)
+                # Extraction folders are cleaned in the per-candidate finally
+                # block, so failures cannot leave staging debris and parallel
+                # NUGE instances cannot delete each other's work directories.
             else:
                 validation = validate_rom(temp_path)
                 if validation.valid and validation.level == "structurally_valid" and config.get("auto_import_structurally_valid", True):
@@ -2334,6 +2335,8 @@ def process_downloads(config: dict[str, Any]) -> None:
             print(f"  FAILED: {exc}")
         finally:
             temp_path.unlink(missing_ok=True)
+            for extraction_dir in extraction_dirs:
+                shutil.rmtree(extraction_dir, ignore_errors=True)
         batch_rows.append({k: candidate.get(k, "") for k in ("game_title", "filename", "extension", "platform_hint", "source_label", "url", "confidence", "evidence", "status", "result")})
         atomic_json(DISCOVERIES_PATH, {"candidates": candidates, "updated_at": now_iso()})
     write_batch_report(batch_rows)
