@@ -152,6 +152,44 @@ class CatalogDiscoveryTests(unittest.TestCase):
         self.assertNotIn("cdn.example.test", "\n".join(requests))
         self.assertEqual(summaries[0]["sitemap_page_urls_seen"], 2)
 
+    def test_incomplete_wordpress_pagination_falls_back_to_sitemap(self):
+        class FakeFetcher:
+            def __init__(self, *args, **kwargs):
+                pass
+
+            def fetch_bytes(self, url, limit, accept_html=False):
+                parsed = core.urllib.parse.urlsplit(url)
+                if parsed.path == "/wp-json/wp/v2/posts":
+                    page = int(core.urllib.parse.parse_qs(parsed.query)["page"][0])
+                    if page == 1:
+                        items = [{
+                            "title": {"rendered": "Pokemon Red"},
+                            "link": "https://example.test/pokemon-red/",
+                            "slug": "pokemon-red",
+                            "excerpt": {"rendered": "Catalog record"},
+                        }]
+                        return CatalogDiscoveryTests.result(
+                            url, "application/json", json.dumps(items).encode(),
+                            {"x-wp-totalpages": "2"},
+                        )
+                    raise core.SafeNetworkError("simulated page-two timeout")
+                if parsed.path == "/robots.txt":
+                    return CatalogDiscoveryTests.result(
+                        url, "text/plain",
+                        b"Sitemap: https://example.test/post-sitemap.xml\\n",
+                    )
+                if parsed.path == "/post-sitemap.xml":
+                    xml = (
+                        "<urlset><url><loc>https://example.test/pokemon-blue/</loc></url></urlset>"
+                    ).encode()
+                    return CatalogDiscoveryTests.result(url, "application/xml", xml)
+                raise core.SafeNetworkError("fixture miss")
+
+        _, summaries = self.run_scan(FakeFetcher)
+        index = json.loads((self.data / "catalog_index.json").read_text(encoding="utf-8"))
+        self.assertEqual({item["game_title"] for item in index["entries"]}, {"Pokemon Red", "Pokemon Blue"})
+        self.assertTrue(summaries[0]["wordpress_pages_truncated"])
+
     def test_catalog_cache_skips_repeat_network_requests(self):
         calls = []
 
