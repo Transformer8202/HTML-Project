@@ -22,7 +22,6 @@ from typing import Any, Callable
 
 CACHE_SCHEMA = 1
 INDEX_SCHEMA = 1
-USER_AGENT_NOTE = "catalog-first"
 CATALOG_PATH_TERMS = {
     "game", "games", "rom", "roms", "catalog", "library", "nintendo",
     "pokemon", "playstation", "xbox", "gba", "gbc", "nds", "3ds",
@@ -204,7 +203,6 @@ class CatalogScanner:
         self.delay_seconds = self._setting("catalog_request_delay_ms", 250, 0, 5000) / 1000
         self.timeout = self._setting("catalog_request_timeout_seconds", 10, 5, 45)
         self.fetcher = None
-        self._request_times: dict[str, float] = {}
 
     def _make_fetcher(self, root_host: str) -> Any:
         parent = self.core.SafeFetcher
@@ -643,13 +641,21 @@ class CatalogScanner:
                 wp_ok = self._wordpress(source, wishlist, origin, summary)
                 if wp_ok:
                     summary["adapters_used"].append("wordpress_rest")
-                sitemap_ok = self._sitemaps(source, wishlist, origin, summary)
-                if sitemap_ok or summary["sitemap_files_examined"]:
-                    summary["adapters_used"].append("robots_sitemap")
-                feed_ok = self._feed(source, wishlist, origin, summary)
-                if feed_ok or summary["feed_status"] == "available":
-                    summary["adapters_used"].append("rss_atom")
-                if not summary["matches"] or not wp_ok:
+                # A complete WordPress post index with exact matches is already a
+                # high-value catalog. Avoid spending requests rediscovering the
+                # same entries through feeds, sitemaps, and HTML navigation.
+                need_fallback_indexes = (
+                    not wp_ok
+                    or not summary["matches"]
+                    or summary["wordpress_pages_truncated"]
+                )
+                if need_fallback_indexes:
+                    sitemap_ok = self._sitemaps(source, wishlist, origin, summary)
+                    if sitemap_ok or summary["sitemap_files_examined"]:
+                        summary["adapters_used"].append("robots_sitemap")
+                    feed_ok = self._feed(source, wishlist, origin, summary)
+                    if feed_ok or summary["feed_status"] == "available":
+                        summary["adapters_used"].append("rss_atom")
                     html_ok = self._html_indexes(source, wishlist, source_url, summary)
                     if html_ok or summary["html_index_pages_examined"]:
                         summary["adapters_used"].append("html_indexes")
@@ -700,10 +706,6 @@ class CatalogScanner:
 
         self._save_cache()
         self._save_index()
-        all_keys = set()
-        for item in self.index_entries.values():
-            if item.get("wishlist_key"):
-                all_keys.add(item["wishlist_key"])
         unmatched = [
             item.get("title", "Untitled")
             for item in wishlist
