@@ -1,7 +1,7 @@
 NUGE COLLECTION TOOL — LIGHTWEIGHT EDITION
 =========================================
 
-CURRENT DEFAULT: FREE CATALOG MODE (V1.4.2)
+CURRENT DEFAULT: FREE CATALOG MODE (V1.4.3)
 ---------------------------------------------
 The normal Windows launcher uses a local, standard-library catalog indexer. It
 does not call the OpenAI API, read OPENAI_API_KEY, or require paid credits.
@@ -445,3 +445,20 @@ V1.4.2 CATALOG CORRECTIONS
 - PlayStation 4 is recognized as a platform hint for mismatch detection.
 - Per-source counters and wishlist coverage are reconciled from the final
   page records after all catalog adapters have processed duplicate URLs.
+
+
+V1.4.3 CATALOG IDENTITY AND PAGE-TYPE REPAIR
+--------------------------------------------
+- Cheats, guides, and add-on pages are supporting references rather than
+  primary game listings or platform mismatches. Their underlying relationship
+  is retained separately.
+- Numeric-only HTML anchor labels are rejected as identity evidence. When a
+  label is only a number, the URL must independently match the full wishlist
+  title; broad franchise substrings are not enough.
+- URL and page-title evidence are compared together, allowing a more specific
+  page title to beat a shorter franchise-name substring in the URL.
+- Normalize the common "Legend of Zelda, The" catalog ordering, Nintendo DS
+  category prefixes, and common region/version suffixes.
+- Recognize official subtitles for Super Mario Advance 2 and 4 while leaving
+  different named editions non-exact.
+- Schema 2 remains compatible. No user data reset or cache deletion is needed.

@@ -217,6 +217,122 @@ class CatalogDiscoveryTests(unittest.TestCase):
         self.assertEqual(guide["classification"], "supporting")
         self.assertEqual(guide["page_type"], "cheats_or_guide")
 
+    def test_supporting_page_type_overrides_variant_and_platform_classification(self):
+        wishlist = [
+            {"id": "crystal", "title": "Pokemon Crystal", "aliases": [],
+             "platform": "GameBoyColor", "distribution_type": "unspecified"},
+            {"id": "emerald", "title": "Pokemon Emerald", "aliases": [],
+             "platform": "GameBoyAdvance", "distribution_type": "unspecified"},
+        ]
+
+        guide_mismatch = catalog.classify_catalog_page(
+            core, wishlist, "Pokemon Crystal Cheats",
+            "https://example.test/roms/game-boy-advance/pokemon-crystal/cheats",
+        )
+        self.assertEqual(guide_mismatch["page_type"], "cheats_or_guide")
+        self.assertEqual(guide_mismatch["classification"], "supporting")
+        self.assertEqual(guide_mismatch["underlying_classification"], "platform_mismatch")
+
+        guide_variant = catalog.classify_catalog_page(
+            core, wishlist, "Pokemon Crystal Clear Cheats",
+            "https://example.test/hacks/pokemon-crystal-clear/cheats",
+        )
+        self.assertEqual(guide_variant["classification"], "supporting")
+        self.assertEqual(guide_variant["underlying_classification"], "variant")
+
+        addon = catalog.classify_catalog_page(
+            core, wishlist, "Pokemon Emerald",
+            "https://example.test/add-on/game-boy-advance/pokemon-emerald-1234",
+        )
+        self.assertEqual(addon["page_type"], "add_on_or_dlc")
+        self.assertEqual(addon["classification"], "supporting")
+        self.assertEqual(addon["underlying_classification"], "exact")
+
+    def test_catalog_title_normalization_handles_platform_prefixes_articles_and_release_suffixes(self):
+        wishlist = [
+            {"id": "platinum", "title": "Pokemon Platinum", "aliases": [],
+             "platform": "NintendoDS", "distribution_type": "unspecified"},
+            {"id": "ocarina", "title": "The Legend of Zelda Ocarina of Time", "aliases": [],
+             "platform": "Nintendo64", "distribution_type": "unspecified"},
+            {"id": "twilight", "title": "The Legend of Zelda Twilight Princess", "aliases": [],
+             "platform": "GameCube", "distribution_type": "unspecified"},
+            {"id": "advance2", "title": "Super Mario Advance 2", "aliases": [],
+             "platform": "GameBoyAdvance", "distribution_type": "unspecified"},
+            {"id": "advance4", "title": "Super Mario Advance 4", "aliases": [],
+             "platform": "GameBoyAdvance", "distribution_type": "unspecified"},
+            {"id": "kid-icarus", "title": "Kid Icarus Uprising", "aliases": [],
+             "platform": "Nintendo3DS", "distribution_type": "unspecified"},
+        ]
+        cases = [
+            ("Pokemon Platinum ROM",
+             "https://example.test/nintendo-ds-rom-pokemon-platinum-version/", "platinum"),
+            ("Legend Of Zelda, The - Ocarina Of Time (V1.2)",
+             "https://example.test/nintendo-64-rom-legend-of-zelda-the-ocarina-of-time-v12/", "ocarina"),
+            ("Legend of Zelda, The: Twilight Princess",
+             "https://example.test/gamecube-rom-legend-of-zelda-the-twilight-princess/", "twilight"),
+            ("Super Mario Advance 2: Super Mario World",
+             "https://example.test/game-boy-advance/super-mario-advance-2-super-mario-world.html", "advance2"),
+            ("Super Mario Advance 4: Super Mario Bros. 3",
+             "https://example.test/game-boy-advance/super-mario-advance-4-super-mario-bros-3.html", "advance4"),
+            ("Kid Icarus - Uprising (E) Kid Icarus - Uprising (E) ROM",
+             "https://example.test/roms/nintendo-3ds/kid-icarus-uprising-e", "kid-icarus"),
+        ]
+        for title, url, expected_id in cases:
+            with self.subTest(title=title):
+                result = catalog.classify_catalog_page(core, wishlist, title, url)
+                self.assertEqual(result["classification"], "exact")
+                self.assertEqual(result["game"]["id"], expected_id)
+                self.assertEqual(result["platform_status"], "match")
+
+        hack = catalog.classify_catalog_page(
+            core, wishlist, "Super Mario Advance 4: Super Mario Bros. 3 Menace",
+            "https://example.test/game-boy-advance/super-mario-advance-4-super-mario-bros-3-menace/",
+        )
+        self.assertNotEqual(hack["classification"], "exact")
+
+    def test_numeric_html_link_badges_cannot_create_franchise_false_matches(self):
+        # The Zelda entry is intentionally the broader base title: an add-on
+        # URL with numeric-only anchor text must not be attributed to it merely
+        # because its slug contains the franchise title.
+        self.wishlist = [
+            {"id": "zelda-franchise", "title": "The Legend of Zelda", "aliases": [],
+             "platform": "NES", "distribution_type": "unspecified"},
+            {"id": "pokemon-red-gba", "title": "Pokemon Red", "aliases": [],
+             "platform": "GameBoyAdvance", "distribution_type": "unspecified"},
+        ]
+
+        class FakeFetcher:
+            def __init__(self, *args, **kwargs):
+                pass
+
+            def fetch_bytes(self, url, limit, accept_html=False):
+                path = core.urllib.parse.urlsplit(url).path
+                if path.startswith("/wp-json/") or path in {"/robots.txt", "/sitemap.xml", "/feed/", "/rss.xml", "/feed.xml"}:
+                    raise core.SafeNetworkError("unsupported")
+                if path == "/":
+                    body = (
+                        '<a href="/add-on/legend-of-zelda-the-links-awakening-dx-20412/">1</a>'
+                        '<a href="/pokemon-red/">12</a>'
+                    ).encode()
+                    return CatalogDiscoveryTests.result(url, "text/html", body)
+                if path == "/pokemon-red/":
+                    return CatalogDiscoveryTests.result(url, "text/html", b"<html></html>")
+                raise core.SafeNetworkError("fixture miss")
+
+        _, summaries = self.run_scan(FakeFetcher, {
+            "catalog_cache_ttl_hours": 0,
+            "catalog_max_wp_pages": 1,
+            "catalog_max_sitemap_files": 1,
+            "catalog_max_index_pages": 1,
+            "catalog_max_requests_per_source": 20,
+            "catalog_request_delay_ms": 0,
+            "catalog_request_timeout_seconds": 5,
+        })
+        index = json.loads((self.data / "catalog_index.json").read_text(encoding="utf-8"))
+        self.assertEqual([item["game_title"] for item in index["entries"]], ["Pokemon Red"])
+        self.assertEqual(index["entries"][0]["match_classification"], "exact")
+        self.assertEqual(summaries[0]["ambiguous_records"], 1)
+
     def test_catalog_index_keeps_each_page_separate_and_migrates_legacy_aggregates(self):
         legacy = {
             "schema": 1,

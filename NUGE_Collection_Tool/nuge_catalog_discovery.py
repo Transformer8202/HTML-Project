@@ -106,10 +106,10 @@ VARIANT_MARKERS = {
 SAFE_PREFIX_TOKENS = {
     "download", "get", "play", "nintendo", "game", "games", "rom", "roms",
     "version", "the", "usa", "us", "europe", "eur", "eu", "japan", "jpn",
-    "world", "region", "gba", "gbc", "gb", "nds", "dsi", "3ds", "n64",
+    "world", "region", "gba", "gbc", "gb", "nds", "ds", "dsi", "3ds", "n64",
     "snes", "nes", "wii", "wiiu", "switch", "gameboy", "advance", "color",
     "cube", "super", "entertainment", "system", "famicom", "sfc",
-    "boy", "gamecube", "playstation",
+    "boy", "gamecube", "playstation", "add", "on",
 }
 SAFE_SUFFIX_TOKENS = {
     "download", "game", "games", "rom", "roms", "version", "ver", "usa",
@@ -126,11 +126,72 @@ SUPPORTING_PAGE_TERMS = {
 }
 ADDON_PAGE_TERMS = {"addon", "addons", "dlc", "expansion", "expansions"}
 REMAKE_TERMS = {"remake", "remastered", "remaster", "hd"}
+OFFICIAL_SUBTITLE_SUFFIXES = {
+    "super mario advance 2": {("super", "mario", "world")},
+    "super mario advance 4": {("super", "mario", "bros", "3")},
+}
 
 
 def _normalized_tokens(core: Any, value: str) -> list[str]:
     decoded = urllib.parse.unquote(str(value or ""))
-    return core.normalize_text(decoded).split()
+    tokens = core.normalize_text(decoded).split()
+
+    # Catalog templates sometimes concatenate a title with its title attribute.
+    # Collapse only a repeated title, allowing a short region/format suffix.
+    if len(tokens) >= 4:
+        suffix_tokens = SAFE_SUFFIX_TOKENS | {"e", "u"}
+        for suffix_length in range(min(5, len(tokens) - 4) + 1):
+            suffix = tokens[-suffix_length:] if suffix_length else []
+            if any(
+                token not in suffix_tokens
+                and not (token.startswith("v") and token[1:].isdigit())
+                and not token.isdigit()
+                for token in suffix
+            ):
+                continue
+            body = tokens[:-suffix_length] if suffix_length else tokens
+            if len(body) >= 4 and len(body) % 2 == 0:
+                midpoint = len(body) // 2
+                if body[:midpoint] == body[midpoint:]:
+                    tokens = body[:midpoint] + suffix
+                    break
+
+    # Normalize catalog library-sort title forms such as "Legend of Zelda, The".
+    for index in range(max(0, len(tokens) - 3)):
+        if tokens[index:index + 4] == ["legend", "of", "zelda", "the"]:
+            tokens = (
+                tokens[:index]
+                + ["the", "legend", "of", "zelda"]
+                + tokens[index + 4:]
+            )
+            break
+    return tokens
+
+
+def _identity_suffix_tokens(tokens: list[str], *, is_url: bool) -> list[str]:
+    """Remove known non-identity release/region suffixes after a matched title."""
+    result = []
+    skip_version_number = False
+    for token in tokens:
+        if token in SAFE_SUFFIX_TOKENS or token in {"e", "u"}:
+            continue
+        if token.startswith("v") and token[1:].isdigit():
+            skip_version_number = True
+            continue
+        if skip_version_number and token.isdigit():
+            skip_version_number = False
+            continue
+        skip_version_number = False
+        if is_url and token.isdigit():
+            continue
+        result.append(token)
+    return result
+
+
+def _reliable_catalog_label(value: str) -> str:
+    """Reject numeric pagination/rating badges as game titles."""
+    label = " ".join(str(value or "").split())[:600]
+    return label if any(character.isalpha() for character in label) else ""
 
 
 def _phrase_positions(tokens: list[str], phrase: list[str]) -> list[int]:
@@ -162,6 +223,13 @@ def _field_identity(
     for start in positions:
         before = tokens[:start]
         after = tokens[start + len(alias_tokens):]
+        # Some templates repeat the full title on either side of the match
+        # (visible text + title attribute). Remove exact adjacent copies before
+        # treating surrounding text as a variant suffix or prefix.
+        while alias_tokens and before[-len(alias_tokens):] == alias_tokens:
+            before = before[:-len(alias_tokens)]
+        while alias_tokens and after[:len(alias_tokens)] == alias_tokens:
+            after = after[len(alias_tokens):]
         if is_url:
             before = [
                 token for token in before
@@ -169,10 +237,17 @@ def _field_identity(
             ]
         else:
             before = [token for token in before if token not in SAFE_PREFIX_TOKENS]
-        after = [
-            token for token in after
-            if token not in SAFE_SUFFIX_TOKENS and not (is_url and token.isdigit())
-        ]
+        official_suffixes = OFFICIAL_SUBTITLE_SUFFIXES.get(" ".join(alias_tokens), set())
+        official_suffix_matched = any(
+            tuple(after[:len(suffix)]) == suffix
+            and all(
+                token in SAFE_SUFFIX_TOKENS
+                or (is_url and token.isdigit())
+                for token in after[len(suffix):]
+            )
+            for suffix in official_suffixes
+        )
+        after = [] if official_suffix_matched else _identity_suffix_tokens(after, is_url=is_url)
         extras = set(before + after)
         markers = sorted(extras & VARIANT_MARKERS)
         relation = "exact" if not extras else ("variant" if markers or has_hack_path else "related")
@@ -181,10 +256,17 @@ def _field_identity(
             "markers": markers,
             "extras": sorted(extras),
             "alias_length": len(alias_tokens),
+            # A variant marker immediately following the matched title is
+            # strong edition evidence. A marker far later in descriptive text
+            # (e.g. "Pokemon Fire Red" in a ROM-hack description) is not.
+            "attached_variant": bool(
+                (set(before[-2:]) | set(after[:3])) & VARIANT_MARKERS
+            ),
         })
     assessments.sort(
         key=lambda item: (
             item["alias_length"],
+            item["attached_variant"],
             {"exact": 3, "variant": 2, "related": 1}[item["relation"]],
         ),
         reverse=True,
@@ -256,14 +338,16 @@ def classify_catalog_page(
         if not field_results:
             continue
 
-        # If a permalink contains the requested title plus extra edition words,
-        # it overrides an overly broad anchor/page-title substring.
-        url_results = [item for item in field_results if item[0] == "url_slug"]
-        chosen_fields = url_results or field_results
+        # Compare URL and visible-title evidence together. A full page-title
+        # identity can beat a shorter franchise substring in the URL, while
+        # contradictory variant evidence for the same alias still takes priority.
+        chosen_fields = list(field_results)
         chosen_fields.sort(
             key=lambda item: (
                 item[1]["alias_length"],
-                {"exact": 3, "variant": 2, "related": 1}[item[1]["relation"]],
+                item[1]["attached_variant"],
+                2 if item[1]["relation"] == "exact" else 1,
+                item[0] == "url_slug",
             ),
             reverse=True,
         )
@@ -272,9 +356,9 @@ def classify_catalog_page(
         markers = set(assessment["markers"])
         alias_tokens = set(_normalized_tokens(core, alias))
         extras_global_markers = set(global_markers) - alias_tokens - HACK_PATH_MARKERS
-        if relation == "exact" and extras_global_markers:
-            # A page title that adds a variant name overrides an exact-looking
-            # slug; the slug must not hide contradictory title evidence.
+        if relation == "exact" and assessment.get("attached_variant") and extras_global_markers:
+            # Only a variant marker next to the matched title is strong edition
+            # evidence. Distant description text must not override an exact URL.
             relation = "variant"
             markers.update(extras_global_markers)
         elif relation == "exact" and has_hack_path:
@@ -366,11 +450,18 @@ def classify_catalog_page(
         (set(global_markers) | set(chosen["markers"])) - alias_tokens
     )
     page_type = _classify_page_type(core, page_url, label, extra_variant_markers)
-    relation = chosen["relation"]
-    if chosen["platform_status"] == "mismatch":
-        relation = "platform_mismatch"
-    elif relation == "exact" and page_type in {"cheats_or_guide", "add_on_or_dlc"}:
-        relation = "supporting"
+    identity_relation = (
+        "platform_mismatch"
+        if chosen["platform_status"] == "mismatch"
+        else chosen["relation"]
+    )
+    # Guides, cheats and add-ons are supporting references, not game listings,
+    # regardless of whether the underlying title is exact, modified or mismatched.
+    relation = (
+        "supporting"
+        if page_type in {"cheats_or_guide", "add_on_or_dlc"}
+        else identity_relation
+    )
 
     confidence = {
         "exact": 96 if chosen["field"] == "page_title_or_link_text" else 92,
@@ -388,6 +479,7 @@ def classify_catalog_page(
     }[relation]
     return {
         "classification": relation,
+        "underlying_classification": identity_relation,
         "game": chosen["game"],
         "page_type": page_type,
         "candidate_platform": candidate_platform,
@@ -698,6 +790,8 @@ class CatalogScanner:
         context: str,
         adapter: str,
         summary: dict[str, Any],
+        *,
+        require_exact_identity: bool = False,
     ) -> bool:
         if len(summary["catalog_record_ids"]) >= self.max_leads * 3:
             summary["lead_limit_reached"] = True
@@ -712,6 +806,14 @@ class CatalogScanner:
         if category == "no_match":
             return False
         if category == "ambiguous":
+            summary["ambiguous_records"] += 1
+            return False
+        if (
+            require_exact_identity
+            and classification.get("underlying_classification", category) != "exact"
+        ):
+            # When a link label is only a number/badge, do not attach a page to
+            # a broad franchise substring. Exact URL identity is still accepted.
             summary["ambiguous_records"] += 1
             return False
         game = classification.get("game")
@@ -755,6 +857,7 @@ class CatalogScanner:
             "page_title": str(title or "")[:240],
             "page_type": classification.get("page_type", "unknown"),
             "match_classification": category,
+            "underlying_classification": classification.get("underlying_classification", category),
             "match_relationship": {
                 "exact": "exact_wishlist_title",
                 "supporting": "supporting_reference",
@@ -960,9 +1063,14 @@ class CatalogScanner:
             if suffix in self.core.DOWNLOAD_EXTENSIONS or suffix in self.core.PATCH_EXTENSIONS:
                 # The catalog index intentionally never stores direct game-file URLs.
                 continue
-            label = " ".join((str(link.get("text", "")), str(link.get("title", ""))))
+            label = _reliable_catalog_label(
+                " ".join((str(link.get("text", "")), str(link.get("title", ""))))
+            )
             context = str(link.get("context", ""))
-            if self._match_record(source, wishlist, label or path, absolute, context, "html_listing", summary):
+            if self._match_record(
+                source, wishlist, label or path, absolute, context, "html_listing", summary,
+                require_exact_identity=not bool(label),
+            ):
                 continue
             path_tokens = set(self.core.normalize_text(urllib.parse.unquote(path)).split())
             label_tokens = set(self.core.normalize_text(label).split())
@@ -995,11 +1103,14 @@ class CatalogScanner:
                 suffix = Path(urllib.parse.unquote(path)).suffix.casefold()
                 if suffix in self.core.DOWNLOAD_EXTENSIONS or suffix in self.core.PATCH_EXTENSIONS:
                     continue
-                label = " ".join((str(link.get("text", "")), str(link.get("title", ""))))
+                label = _reliable_catalog_label(
+                    " ".join((str(link.get("text", "")), str(link.get("title", ""))))
+                )
                 context = str(link.get("context", ""))
                 matched = self._match_record(
                     source, wishlist, label or path, absolute, context,
                     "html_listing", summary,
+                    require_exact_identity=not bool(label),
                 ) or matched
             if summary["matches"] >= self.max_leads:
                 summary["lead_limit_reached"] = True
