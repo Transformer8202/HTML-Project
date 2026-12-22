@@ -2703,6 +2703,10 @@ def menu(config: dict[str, Any]) -> None:
 
 def main() -> int:
     try:
+        # Apply the free-mode scanner and hardened ZIP extraction regardless
+        # of whether the user launched the .bat wrapper or this script directly.
+        from nuge_free_mode import install as install_free_mode
+        install_free_mode(sys.modules[__name__])
         config = ensure_layout()
         print(f"NUGE Collection Tool v{VERSION} — lightweight edition")
         print(f"Working folder: {APP_DIR}")
