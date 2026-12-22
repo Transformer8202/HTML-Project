@@ -170,6 +170,20 @@ class AIDiscoveryTests(unittest.TestCase):
         self.assertFalse(result["ok"])
         self.assertEqual(len(agent.homebrew_leads), 0)
 
+    def test_model_claim_alone_cannot_create_homebrew_rights_lead(self) -> None:
+        markup = b"<html><body><h1>Unknown Game</h1><p>Download this file.</p></body></html>"
+        agent, _ = self.make_agent(markup)
+        agent.inspect_page("https://example.test/", "unsupported rights claim fixture")
+        result = agent.record_homebrew_lead(
+            page_url="https://example.test/",
+            title="Unknown Game",
+            platform="",
+            evidence="This is definitely homebrew and public domain.",
+        )
+        self.assertFalse(result["ok"])
+        self.assertIn("inspected page itself", result["reason"])
+        self.assertEqual(len(agent.homebrew_leads), 0)
+
     def test_redirect_host_policy_is_enforced_before_request(self) -> None:
         class ParentFetcher:
             def __init__(self, timeout: int = 20) -> None:
