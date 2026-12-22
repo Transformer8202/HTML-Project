@@ -998,6 +998,8 @@ def discover_source(source: dict[str, Any], wishlist: list[dict[str, Any]], conf
     try:
         stats["bootstrap_requests"] += 1
         robots_result = fetcher.fetch_bytes(robots_url, min(MAX_PAGE_BYTES, 512 * 1024), accept_html=True)
+        if not is_same_site_or_subdomain(robots_result.final_url, root_host):
+            raise SafeNetworkError("robots.txt redirected outside the configured source host.")
         stats["robots_txt_checked"] = True
         for line in (robots_result.data or b"").decode("utf-8", errors="replace").splitlines():
             if line.strip().casefold().startswith("sitemap:"):
@@ -1005,7 +1007,11 @@ def discover_source(source: dict[str, Any], wishlist: list[dict[str, Any]], conf
                 if not sitemap_value:
                     continue
                 sitemap_url = urllib.parse.urljoin(robots_result.final_url, sitemap_value)
-                if is_same_site_or_subdomain(sitemap_url, root_host):
+                if (
+                    urllib.parse.urlsplit(sitemap_url).scheme in {"http", "https"}
+                    and not has_sensitive_query(sitemap_url)
+                    and is_same_site_or_subdomain(sitemap_url, root_host)
+                ):
                     if sitemap_url not in sitemap_urls:
                         sitemap_urls.append(sitemap_url)
                         stats["sitemap_urls_discovered"] += 1
@@ -1020,8 +1026,16 @@ def discover_source(source: dict[str, Any], wishlist: list[dict[str, Any]], conf
 
     def prefetch_sitemap(sitemap_url: str) -> bool:
         try:
+            if stats["bootstrap_requests"]:
+                time.sleep(max(0.0, min(float(config.get("request_delay_ms", 350)) / 1000.0, 5.0)))
             stats["bootstrap_requests"] += 1
             sitemap_result = fetcher.fetch_bytes(sitemap_url, MAX_PAGE_BYTES, accept_html=True)
+            if not is_same_site_or_subdomain(sitemap_result.final_url, root_host):
+                stats["external_sitemaps_skipped"] += 1
+                bootstrap_errors.append(
+                    f"{safe_report_url(sitemap_url)}: sitemap redirected outside the configured source host."
+                )
+                return False
             content_type = sitemap_result.headers.get("content-type", "").split(";", 1)[0].strip().casefold()
             sitemap_path = urllib.parse.urlsplit(sitemap_result.final_url).path.casefold()
             sample = (sitemap_result.data or b"").lstrip(b"\\xef\\xbb\\xbf\\x00\\t\\r\\n ")[:128].lower()
@@ -1057,7 +1071,9 @@ def discover_source(source: dict[str, Any], wishlist: list[dict[str, Any]], conf
             continue
         seen.add(page_key)
         stats["pages_attempted"] += 1
-        if stats["pages_scanned"]:
+        if stats["pages_attempted"] == 1 and stats["bootstrap_requests"]:
+            time.sleep(max(0.0, min(float(config.get("request_delay_ms", 350)) / 1000.0, 5.0)))
+        elif stats["pages_scanned"]:
             time.sleep(max(0.0, min(float(config.get("request_delay_ms", 350)) / 1000.0, 5.0)))
         try:
             result = prefetched_pages.pop(page_key, None)
