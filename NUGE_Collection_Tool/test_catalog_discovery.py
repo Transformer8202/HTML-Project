@@ -65,9 +65,6 @@ class CatalogDiscoveryTests(unittest.TestCase):
             with redirect_stdout(StringIO()):
                 return catalog.scan_catalog_sources(core, config or {
                     "catalog_cache_ttl_hours": 24,
-                    "catalog_max_wp_pages": 3,
-                    "catalog_max_sitemap_files": 4,
-                    "catalog_max_index_pages": 3,
                     "catalog_max_requests_per_source": 20,
                     "catalog_request_delay_ms": 0,
                     "catalog_request_timeout_seconds": 5,
@@ -321,9 +318,6 @@ class CatalogDiscoveryTests(unittest.TestCase):
 
         _, summaries = self.run_scan(FakeFetcher, {
             "catalog_cache_ttl_hours": 0,
-            "catalog_max_wp_pages": 1,
-            "catalog_max_sitemap_files": 1,
-            "catalog_max_index_pages": 1,
             "catalog_max_requests_per_source": 20,
             "catalog_request_delay_ms": 0,
             "catalog_request_timeout_seconds": 5,
@@ -749,10 +743,7 @@ class CatalogDiscoveryTests(unittest.TestCase):
 
         _, summaries = self.run_scan(FakeFetcher, {
             "catalog_cache_ttl_hours": 0,
-            "catalog_max_wp_pages": 1,
-            "catalog_max_sitemap_files": 1,
-            "catalog_max_index_pages": 2,
-            "catalog_max_requests_per_source": 20,
+            "catalog_max_requests_per_source": 30,
             "catalog_request_delay_ms": 0,
             "catalog_request_timeout_seconds": 5,
         })
