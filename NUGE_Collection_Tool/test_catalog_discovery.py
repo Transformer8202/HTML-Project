@@ -530,6 +530,58 @@ class CatalogDiscoveryTests(unittest.TestCase):
         self.assertTrue(all(url.endswith("/") for item in index["entries"] for url in item["page_urls"]))
         self.assertTrue(all(item["status"] == "catalog_only" for item in index["entries"]))
 
+    def test_sitemap_indexes_are_followed_until_the_shared_request_budget(self):
+        requested = []
+
+        class FakeFetcher:
+            def __init__(self, *args, **kwargs):
+                pass
+
+            def fetch_bytes(self, url, limit, accept_html=False):
+                requested.append(url)
+                path = core.urllib.parse.urlsplit(url).path
+                if path == "/wp-json/wp/v2/posts":
+                    raise core.SafeNetworkError("WordPress unavailable")
+                if path == "/robots.txt":
+                    return CatalogDiscoveryTests.result(
+                        url, "text/plain",
+                        b"Sitemap: https://example.test/sitemap-index.xml\\n",
+                    )
+                if path == "/sitemap-index.xml":
+                    children = "".join(
+                        f"<sitemap><loc>https://example.test/sitemap-{i}.xml</loc></sitemap>"
+                        for i in range(1, 11)
+                    )
+                    return CatalogDiscoveryTests.result(
+                        url, "application/xml",
+                        f"<sitemapindex>{children}</sitemapindex>".encode(),
+                    )
+                if path.startswith("/sitemap-") and path.endswith(".xml"):
+                    number = int(path.removeprefix("/sitemap-").removesuffix(".xml"))
+                    body = (
+                        "<urlset><url><loc>"
+                        f"https://example.test/unlisted-page-{number}/"
+                        "</loc></url></urlset>"
+                    ).encode()
+                    return CatalogDiscoveryTests.result(url, "application/xml", body)
+                if path in {"/feed/", "/rss.xml", "/feed.xml"}:
+                    raise core.SafeNetworkError("no feed")
+                if path == "/":
+                    return CatalogDiscoveryTests.result(url, "text/html", b"<html></html>")
+                raise core.SafeNetworkError("fixture miss")
+
+        _, summaries = self.run_scan(FakeFetcher, {
+            "catalog_cache_ttl_hours": 0,
+            "catalog_max_requests_per_source": 30,
+            "catalog_request_delay_ms": 0,
+            "catalog_request_timeout_seconds": 5,
+        })
+        summary = summaries[0]
+        self.assertEqual(summary["sitemap_files_examined"], 11)
+        self.assertEqual(summary["sitemap_page_urls_seen"], 10)
+        self.assertTrue(all(f"https://example.test/sitemap-{i}.xml" in requested for i in range(1, 11)))
+        self.assertLessEqual(summary["requests"], 30)
+
     def test_sitemap_slug_matches_only_exact_wishlist_titles_and_skips_external_hosts(self):
         requests = []
 
