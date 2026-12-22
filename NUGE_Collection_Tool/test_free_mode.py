@@ -79,7 +79,12 @@ class FreeModeTests(unittest.TestCase):
                 self.assertIs(dummy.extract_zip_safely, free_mode.extract_zip_safely)
                 self.assertTrue(dummy._nuge_free_mode_installed)
                 self.assertEqual(dummy.scan_sources({}), (0, []))
-                catalog_scan.assert_called_once_with(dummy, {})
+                catalog_scan.assert_called_once()
+                self.assertIs(catalog_scan.call_args.args[0], dummy)
+                self.assertEqual(
+                    catalog_scan.call_args.args[1]["free_discovery_engine"],
+                    "catalog_first",
+                )
                 installed_scan = dummy.scan_sources
                 free_mode.install(dummy)
                 self.assertIs(dummy.scan_sources, installed_scan)
