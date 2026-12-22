@@ -275,6 +275,35 @@ class SitemapCrawlerTests(unittest.TestCase):
         self.assertIn("https://example.test/feed/page-1", requested)
         self.assertGreaterEqual(summary["pages_scanned"], 3)
 
+
+    def test_redirected_plain_text_xml_sitemap_is_parsed_by_content(self):
+        requested = []
+
+        class FakeFetcher:
+            def fetch_bytes(self, url, limit, accept_html=False):
+                requested.append(url)
+                path = core.urllib.parse.urlsplit(url).path
+                if path == "/robots.txt":
+                    return SitemapCrawlerTests.result(url, "text/plain", b"User-agent: *\\n")
+                if path == "/sitemap.xml":
+                    return SitemapCrawlerTests.result(
+                        "https://example.test/sitemaps/current", "text/plain",
+                        b'<urlset><url><loc>https://example.test/catalog/redirected</loc></url></urlset>',
+                    )
+                return SitemapCrawlerTests.result(url, "text/html", b"<html></html>")
+
+        source = {
+            "id": "fixture",
+            "url": "https://example.test/",
+            "authorized_by_user": True,
+        }
+        _, summary = core.discover_source(
+            source, [], {"max_pages_per_source": 100, "max_crawl_depth": 4, "request_delay_ms": 0},
+            FakeFetcher(),
+        )
+        self.assertIn("https://example.test/catalog/redirected", requested)
+        self.assertGreaterEqual(summary["pages_scanned"], 3)
+
     def test_free_crawler_can_scan_more_than_one_hundred_pages(self):
         requested = []
         page_count = 120
