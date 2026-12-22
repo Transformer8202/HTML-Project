@@ -544,7 +544,7 @@ def _parse_wordpress(result: Any, core: Any) -> dict[str, Any]:
         if title and link and not _is_direct_file_url(link, core):
             items.append({"title": title[:240], "excerpt": excerpt[:500], "link": link, "slug": slug[:240]})
     try:
-        total_pages = max(1, min(int(result.headers.get("x-wp-totalpages", "1")), 10000))
+        total_pages = max(1, int(result.headers.get("x-wp-totalpages", "1")))
     except (TypeError, ValueError):
         total_pages = 1
     return {"items": items, "total_pages": total_pages}
@@ -1003,9 +1003,6 @@ class CatalogScanner:
                         page_urls.append(_canonical_page_url(absolute))
                     else:
                         summary["external_urls_skipped"] += 1
-            if summary["requests"] >= self.max_requests:
-                summary["request_budget_reached"] = True
-                break
         summary["sitemap_page_urls_seen"] += len(page_urls)
         matched = False
         for page_url in page_urls:
@@ -1047,9 +1044,6 @@ class CatalogScanner:
                     str(item.get("description", "")), "rss_atom", summary,
                 ) or matched
             if payload.get("items"):
-                break
-            if summary["requests"] >= self.max_requests:
-                summary["request_budget_reached"] = True
                 break
         return matched
 
