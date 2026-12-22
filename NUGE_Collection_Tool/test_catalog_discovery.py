@@ -111,6 +111,70 @@ class CatalogDiscoveryTests(unittest.TestCase):
         self.assertEqual(exact_fan_game["classification"], "exact")
         self.assertEqual(exact_fan_game["page_type"], "rom_hack_or_fan_game")
 
+        # The site's platform taxonomy, .html extension and trailing numeric
+        # content IDs must not downgrade an exact title match to "related".
+        radical_red = catalog.classify_catalog_page(
+            core,
+            [{
+                "id": "radical-red",
+                "title": "Pokemon Radical Red",
+                "aliases": [],
+                "platform": "GameBoyAdvance",
+                "distribution_type": "unspecified",
+            }],
+            "Pokemon Radical Red",
+            "https://romsfun.com/roms/game-boy-advance/pokemon-radical-red.html",
+        )
+        self.assertEqual(radical_red["classification"], "exact")
+        self.assertEqual(radical_red["platform_status"], "match")
+        self.assertEqual(radical_red["page_type"], "rom_hack_or_fan_game")
+        self.assertNotIn("radical", radical_red["variant_markers"])
+
+        pokemon_yellow = catalog.classify_catalog_page(
+            core,
+            [{
+                "id": "pokemon-yellow",
+                "title": "Pokemon Yellow",
+                "aliases": [],
+                "platform": "GameBoy",
+                "distribution_type": "unspecified",
+            }],
+            "Pokemon Yellow",
+            "https://romsfun.com/roms/game-boy/pokemon-yellow.html",
+        )
+        self.assertEqual(pokemon_yellow["classification"], "exact")
+        self.assertEqual(pokemon_yellow["page_type"], "game_listing")
+        self.assertNotIn("yellow", pokemon_yellow["variant_markers"])
+
+        super_mario_bros_3 = catalog.classify_catalog_page(
+            core,
+            [{
+                "id": "super-mario-bros-3",
+                "title": "Super Mario Bros 3",
+                "aliases": [],
+                "platform": "NES",
+                "distribution_type": "unspecified",
+            }],
+            "Super Mario Bros. 3",
+            "https://romsfun.com/roms/nes/super-mario-bros-3-2.html",
+        )
+        self.assertEqual(super_mario_bros_3["classification"], "exact")
+
+        cuphead = catalog.classify_catalog_page(
+            core,
+            [{
+                "id": "cuphead-switch",
+                "title": "Cuphead",
+                "aliases": [],
+                "platform": "NintendoSwitch",
+                "distribution_type": "unspecified",
+            }],
+            "Cuphead",
+            "https://romsfun.com/roms/playstation-4/cuphead.html",
+        )
+        self.assertEqual(cuphead["classification"], "platform_mismatch")
+        self.assertEqual(cuphead["candidate_platform"], "PlayStation4")
+
         related_title = catalog.classify_catalog_page(
             core, wishlist, "Fire Emblem Warriors Three Hopes",
             "https://example.test/roms/nintendo-switch/fire-emblem-warriors-three-hopes/",
@@ -185,6 +249,64 @@ class CatalogDiscoveryTests(unittest.TestCase):
         self.assertEqual(len(index["legacy_entries"]), 1)
         self.assertEqual(index["legacy_entries"][0]["status"], "legacy_unverified")
         self.assertIn("pokemon-red-usa", json.dumps(index["legacy_entries"]).casefold())
+
+    def test_source_summary_reconciles_duplicate_page_after_later_adapter_reclassifies_it(self):
+        class FakeFetcher:
+            def __init__(self, *args, **kwargs):
+                pass
+
+            def fetch_bytes(self, url, limit, accept_html=False):
+                parsed = core.urllib.parse.urlsplit(url)
+                if parsed.path == "/wp-json/wp/v2/posts":
+                    items = [{
+                        "title": {"rendered": "Pokemon Red"},
+                        "link": "https://example.test/pokemon-red/",
+                        "slug": "pokemon-red",
+                        "excerpt": {"rendered": "Original catalog listing"},
+                    }]
+                    return CatalogDiscoveryTests.result(
+                        url, "application/json", json.dumps(items).encode(),
+                        {"x-wp-totalpages": "2"},
+                    )
+                if parsed.path == "/robots.txt":
+                    return CatalogDiscoveryTests.result(url, "text/plain", b"")
+                if parsed.path == "/sitemap.xml":
+                    raise core.SafeNetworkError("no sitemap")
+                if parsed.path == "/feed/":
+                    feed = (
+                        "<rss><channel><item>"
+                        "<title>Pokemon Red Cheats</title>"
+                        "<link>https://example.test/pokemon-red/</link>"
+                        "<description>Guide page for the same canonical URL</description>"
+                        "</item></channel></rss>"
+                    ).encode()
+                    return CatalogDiscoveryTests.result(url, "application/rss+xml", feed)
+                if parsed.path == "/":
+                    return CatalogDiscoveryTests.result(url, "text/html", b"<html><title>Home</title></html>")
+                raise core.SafeNetworkError("fixture miss")
+
+        _, summaries = self.run_scan(FakeFetcher, {
+            "catalog_cache_ttl_hours": 0,
+            "catalog_max_wp_pages": 1,
+            "catalog_max_sitemap_files": 1,
+            "catalog_max_index_pages": 1,
+            "catalog_max_requests_per_source": 20,
+            "catalog_request_delay_ms": 0,
+            "catalog_request_timeout_seconds": 5,
+        })
+        summary = summaries[0]
+        index = json.loads((self.data / "catalog_index.json").read_text(encoding="utf-8"))
+        report_path = next(self.reports.glob("catalog_discovery_*.json"))
+        report = json.loads(report_path.read_text(encoding="utf-8"))
+
+        self.assertEqual(len(index["entries"]), 1)
+        self.assertEqual(index["entries"][0]["match_classification"], "supporting")
+        self.assertEqual(summary["matches"], 0)
+        self.assertEqual(summary["matched_wishlist_keys"], [])
+        self.assertEqual(summary["supporting_references"], 1)
+        self.assertEqual(report["wishlist_matched"], 0)
+        self.assertEqual(report["catalog_matches_this_scan"], 0)
+        self.assertEqual(report["catalog_supporting_references_this_scan"], 1)
 
     def test_wordpress_rest_indexes_posts_without_following_game_files(self):
         requests = []
