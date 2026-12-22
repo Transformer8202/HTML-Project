@@ -2,13 +2,14 @@
 """Catalog-first, metadata-only discovery for NUGE's free mode.
 
 The default scanner looks for catalog metadata through public WordPress REST
-indexes, robots/sitemaps, RSS/Atom feeds, and a small number of relevant HTML
-index pages. It does not crawl every internal link and never collects or
-downloads commercial game-file URLs.
+indexes, robots/sitemaps, RSS/Atom feeds, and priority-ranked same-host HTML
+catalog indexes. It expands through relevant category pages under a per-source
+request budget and never collects or downloads commercial game-file URLs.
 """
 from __future__ import annotations
 
 import hashlib
+import heapq
 import html
 import json
 import re
@@ -32,9 +33,6 @@ LOW_VALUE_PATH_TERMS = {
     "account", "cart", "checkout", "admin", "feed", "comments", "search",
     "tag", "tags", "author", "archive", "archives", "page", "pages",
 }
-MAX_FEED_ITEMS = 1000
-MAX_SITEMAP_URLS = 30000
-MAX_HTML_LINKS = 1500
 
 
 def _origin(url: str) -> str:
@@ -513,7 +511,7 @@ def _parse_robots(result: Any) -> dict[str, Any]:
             value = line.split(":", 1)[1].strip()
             if value:
                 values.append(value)
-    return {"sitemaps": values[:100]}
+    return {"sitemaps": values}
 
 
 def _parse_sitemap(result: Any, core: Any) -> dict[str, Any]:
@@ -526,7 +524,7 @@ def _parse_sitemap(result: Any, core: Any) -> dict[str, Any]:
         loc = _xml_text(element, {"loc"})
         if loc and not _is_direct_file_url(loc, core):
             urls.append(loc)
-    return {"kind": kind, "urls": urls[:MAX_SITEMAP_URLS]}
+    return {"kind": kind, "urls": urls}
 
 
 def _parse_wordpress(result: Any, core: Any) -> dict[str, Any]:
@@ -546,7 +544,7 @@ def _parse_wordpress(result: Any, core: Any) -> dict[str, Any]:
         if title and link and not _is_direct_file_url(link, core):
             items.append({"title": title[:240], "excerpt": excerpt[:500], "link": link, "slug": slug[:240]})
     try:
-        total_pages = max(1, min(int(result.headers.get("x-wp-totalpages", "1")), 10000))
+        total_pages = max(1, int(result.headers.get("x-wp-totalpages", "1")))
     except (TypeError, ValueError):
         total_pages = 1
     return {"items": items, "total_pages": total_pages}
@@ -568,13 +566,11 @@ def _parse_feed(result: Any, core: Any) -> dict[str, Any]:
                     break
         if title and link and not _is_direct_file_url(link, core):
             items.append({"title": title[:240], "description": description[:500], "link": link})
-        if len(items) >= MAX_FEED_ITEMS:
-            break
     return {"items": items}
 
 
 class CatalogHTMLParser(HTMLParser):
-    """Lean bounded anchor parser for catalog pages; avoids per-link ancestor scans."""
+    """Lean anchor parser; each fetched HTML response is byte-bounded by the fetcher."""
 
     def __init__(self, core: Any) -> None:
         super().__init__(convert_charrefs=True)
@@ -594,7 +590,7 @@ class CatalogHTMLParser(HTMLParser):
         values = {key: (value or "") for key, value in attrs}
         if tag == "title":
             self.in_title = True
-        if tag == "a" and self.current_anchor is None and len(self.links) < MAX_HTML_LINKS:
+        if tag == "a" and self.current_anchor is None:
             href = (values.get("href") or values.get("data-href") or values.get("data-url") or "").strip()
             if href and not _is_direct_file_url(href, self.core):
                 self.current_anchor = {
@@ -680,10 +676,9 @@ class CatalogScanner:
             if isinstance(item, dict) and item.get("id") and raw_schema >= INDEX_SCHEMA
         }
         self.cache_ttl_seconds = self._setting("catalog_cache_ttl_hours", 24, 0, 720) * 3600
-        self.max_wp_pages = self._setting("catalog_max_wp_pages", 5, 1, 20)
-        self.max_sitemaps = self._setting("catalog_max_sitemap_files", 8, 1, 30)
-        self.max_index_pages = self._setting("catalog_max_index_pages", 8, 0, 30)
-        self.max_requests = self._setting("catalog_max_requests_per_source", 30, 1, 100)
+        # Adapters run to index exhaustion; only the shared request budget is a
+        # traversal bound. Cached pages can still be inspected after it is hit.
+        self.max_requests = self._setting("catalog_max_requests_per_source", 40, 1, 150)
         self.max_leads = self._setting("catalog_max_leads_per_source", 500, 1, 2000)
         self.delay_seconds = self._setting("catalog_request_delay_ms", 250, 0, 5000) / 1000
         self.timeout = self._setting("catalog_request_timeout_seconds", 10, 5, 45)
@@ -909,15 +904,22 @@ class CatalogScanner:
     ) -> bool:
         endpoint = urllib.parse.urljoin(origin, "wp-json/wp/v2/posts")
         any_success = False
-        for page in range(1, self.max_wp_pages + 1):
+        page = 1
+        while True:
             query = urllib.parse.urlencode({
                 "per_page": "100",
                 "page": str(page),
                 "_fields": "link,slug,title,excerpt",
             })
             url = endpoint + "?" + query
-            payload, outcome = self._fetch_parsed(url, "wordpress_posts_v1", lambda result: _parse_wordpress(result, self.core), summary, summary["root_host"])
+            payload, outcome = self._fetch_parsed(
+                url, "wordpress_posts_v1",
+                lambda result: _parse_wordpress(result, self.core),
+                summary, summary["root_host"],
+            )
             if payload is None:
+                if outcome == "budget":
+                    summary["request_budget_reached"] = True
                 if page == 1:
                     summary["wordpress_status"] = "unavailable"
                 else:
@@ -935,10 +937,9 @@ class CatalogScanner:
                     str(item.get("excerpt", "")), "wordpress_rest", summary,
                 )
             total_pages = max(1, int(payload.get("total_pages", 1)))
-            if page >= min(total_pages, self.max_wp_pages):
-                if total_pages > self.max_wp_pages:
-                    summary["wordpress_pages_truncated"] = True
+            if page >= total_pages:
                 break
+            page += 1
         return any_success
 
     def _sitemaps(
@@ -961,15 +962,22 @@ class CatalogScanner:
 
         page_urls: list[str] = []
         visited_maps: set[str] = set()
-        map_queue = list(sitemap_urls[:self.max_sitemaps])
-        while map_queue and len(visited_maps) < self.max_sitemaps:
+        map_queue = list(sitemap_urls)
+        while map_queue:
             sitemap_url = map_queue.pop(0)
             sitemap_url = _canonical_page_url(sitemap_url)
             if sitemap_url in visited_maps:
                 continue
             visited_maps.add(sitemap_url)
-            payload, _ = self._fetch_parsed(sitemap_url, "sitemap_xml_v1", lambda result: _parse_sitemap(result, self.core), summary, summary["root_host"])
+            payload, outcome = self._fetch_parsed(
+                sitemap_url, "sitemap_xml_v1",
+                lambda result: _parse_sitemap(result, self.core),
+                summary, summary["root_host"],
+            )
             if not payload:
+                if outcome == "budget":
+                    summary["request_budget_reached"] = True
+                    break
                 continue
             summary["sitemap_files_examined"] += 1
             urls = payload.get("urls", [])
@@ -995,12 +1003,12 @@ class CatalogScanner:
                         page_urls.append(_canonical_page_url(absolute))
                     else:
                         summary["external_urls_skipped"] += 1
-            if summary["requests"] >= self.max_requests:
-                summary["request_budget_reached"] = True
-                break
         summary["sitemap_page_urls_seen"] += len(page_urls)
         matched = False
         for page_url in page_urls:
+            if len(summary["catalog_record_ids"]) >= self.max_leads * 3:
+                summary["lead_limit_reached"] = True
+                break
             path = urllib.parse.unquote(urllib.parse.urlsplit(page_url).path)
             suffix = Path(path).suffix.casefold()
             if suffix in self.core.DOWNLOAD_EXTENSIONS or suffix in self.core.PATCH_EXTENSIONS:
@@ -1009,7 +1017,8 @@ class CatalogScanner:
                 source, wishlist, path, page_url,
                 "URL slug extracted from a same-host sitemap.", "sitemap_slug", summary,
             ) or matched
-            if summary["matches"] >= self.max_leads or summary["requests"] >= self.max_requests:
+            if summary["matches"] >= self.max_leads:
+                summary["lead_limit_reached"] = True
                 break
         return matched
 
@@ -1036,9 +1045,6 @@ class CatalogScanner:
                 ) or matched
             if payload.get("items"):
                 break
-            if summary["requests"] >= self.max_requests:
-                summary["request_budget_reached"] = True
-                break
         return matched
 
     def _html_indexes(
@@ -1051,70 +1057,81 @@ class CatalogScanner:
         root_payload, _ = self._fetch_parsed(root, "html_index_v1", lambda result: _parse_html_index(result, self.core), summary, summary["root_host"])
         if not root_payload:
             return False
+
         summary["html_index_pages_examined"] += 1
-        candidates = []
-        for link in root_payload.get("links", []):
-            absolute = urllib.parse.urljoin(root, str(link.get("href", "")))
-            if not _same_host_url(absolute, summary["root_host"], self.core):
-                summary["external_urls_skipped"] += 1
-                continue
-            path = urllib.parse.urlsplit(absolute).path
-            suffix = Path(urllib.parse.unquote(path)).suffix.casefold()
-            if suffix in self.core.DOWNLOAD_EXTENSIONS or suffix in self.core.PATCH_EXTENSIONS:
-                # The catalog index intentionally never stores direct game-file URLs.
-                continue
-            label = _reliable_catalog_label(
-                " ".join((str(link.get("text", "")), str(link.get("title", ""))))
-            )
-            context = str(link.get("context", ""))
-            if self._match_record(
-                source, wishlist, label or path, absolute, context, "html_listing", summary,
-                require_exact_identity=not bool(label),
-            ):
-                continue
-            path_tokens = set(self.core.normalize_text(urllib.parse.unquote(path)).split())
-            label_tokens = set(self.core.normalize_text(label).split())
-            if path_tokens & LOW_VALUE_PATH_TERMS:
-                continue
-            if path_tokens & CATALOG_PATH_TERMS or label_tokens & CATALOG_PATH_TERMS:
-                priority = self._index_priority(absolute, label)
-                candidates.append((priority, absolute))
-        # Only fetch a small number of likely catalog/category indexes.
-        unique = {}
-        for priority, url in candidates:
-            unique[url] = min(priority, unique.get(url, priority))
-        pages = sorted(((priority, url) for url, priority in unique.items()), key=lambda item: (item[0], item[1]))
         matched = summary["matches"] > 0
-        fetched = 0
-        for _, page_url in pages:
-            if fetched >= self.max_index_pages or summary["requests"] >= self.max_requests:
-                break
-            payload, _ = self._fetch_parsed(page_url, "html_index_v1", lambda result: _parse_html_index(result, self.core), summary, summary["root_host"])
-            if not payload:
-                continue
-            fetched += 1
-            summary["html_index_pages_examined"] += 1
+        candidates: list[tuple[int, str]] = []
+        queued_pages: set[str] = set()
+        visited_pages: set[str] = {_canonical_page_url(root)}
+
+        def inspect_links(base_url: str, payload: dict[str, Any]) -> None:
+            nonlocal matched
             for link in payload.get("links", []):
-                absolute = urllib.parse.urljoin(page_url, str(link.get("href", "")))
+                absolute = urllib.parse.urljoin(base_url, str(link.get("href", "")))
                 if not _same_host_url(absolute, summary["root_host"], self.core):
                     summary["external_urls_skipped"] += 1
                     continue
+
                 path = urllib.parse.urlsplit(absolute).path
                 suffix = Path(urllib.parse.unquote(path)).suffix.casefold()
                 if suffix in self.core.DOWNLOAD_EXTENSIONS or suffix in self.core.PATCH_EXTENSIONS:
+                    # The catalog index intentionally never stores direct game-file URLs.
                     continue
+
                 label = _reliable_catalog_label(
                     " ".join((str(link.get("text", "")), str(link.get("title", ""))))
                 )
                 context = str(link.get("context", ""))
-                matched = self._match_record(
-                    source, wishlist, label or path, absolute, context,
-                    "html_listing", summary,
+                if self._match_record(
+                    source, wishlist, label or path, absolute, context, "html_listing", summary,
                     require_exact_identity=not bool(label),
-                ) or matched
+                ):
+                    matched = True
+                    continue
+
+                path_tokens = set(self.core.normalize_text(urllib.parse.unquote(path)).split())
+                label_tokens = set(self.core.normalize_text(label).split())
+                if path_tokens & LOW_VALUE_PATH_TERMS:
+                    continue
+                if not (path_tokens & CATALOG_PATH_TERMS or label_tokens & CATALOG_PATH_TERMS):
+                    continue
+
+                candidate_url = _canonical_page_url(absolute)
+                if candidate_url in visited_pages or candidate_url in queued_pages:
+                    continue
+                queued_pages.add(candidate_url)
+                heapq.heappush(
+                    candidates,
+                    (self._index_priority(candidate_url, label), candidate_url),
+                )
+
+        # Start with category/catalog links from the home page, then expand
+        # recursively through newly discovered same-host category indexes.
+        inspect_links(root, root_payload)
+        fetched = 0
+        while candidates:
+            _, page_url = heapq.heappop(candidates)
+            if page_url in visited_pages:
+                continue
+            visited_pages.add(page_url)
+            payload, outcome = self._fetch_parsed(
+                page_url, "html_index_v1",
+                lambda result: _parse_html_index(result, self.core),
+                summary, summary["root_host"],
+            )
+            if not payload:
+                if outcome == "budget":
+                    summary["request_budget_reached"] = True
+                    break
+                continue
+
+            fetched += 1
+            summary["html_index_pages_examined"] += 1
+            inspect_links(page_url, payload)
             if summary["matches"] >= self.max_leads:
                 summary["lead_limit_reached"] = True
                 break
+
         return matched
 
     def _index_priority(self, url: str, label: str) -> int:

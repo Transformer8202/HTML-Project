@@ -279,6 +279,6 @@ def install(core: Any) -> None:
         return
     core.scan_sources = lambda config: run_free_scan(core, config)
     core.extract_zip_safely = extract_zip_safely
-    core.VERSION = "1.4.3"
-    core.USER_AGENT = "NUGE-Collection-Tool/1.4.3 (+local library manager)"
+    core.VERSION = "1.4.4"
+    core.USER_AGENT = "NUGE-Collection-Tool/1.4.4 (+local library manager)"
     core._nuge_free_mode_installed = True
