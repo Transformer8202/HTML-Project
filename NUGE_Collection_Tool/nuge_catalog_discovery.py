@@ -223,6 +223,11 @@ def _field_identity(
     for start in positions:
         before = tokens[:start]
         after = tokens[start + len(alias_tokens):]
+        # The same title can be repeated by a link's visible text + title
+        # attribute. Remove repeated copies before reading following words as
+        # edition markers or descriptive copy.
+        while alias_tokens and after[:len(alias_tokens)] == alias_tokens:
+            after = after[len(alias_tokens):]
         if is_url:
             before = [
                 token for token in before
@@ -230,9 +235,17 @@ def _field_identity(
             ]
         else:
             before = [token for token in before if token not in SAFE_PREFIX_TOKENS]
-        after = _identity_suffix_tokens(after, is_url=is_url)
-        if tuple(after) in OFFICIAL_SUBTITLE_SUFFIXES.get(" ".join(_normalized_tokens(core, alias)), set()):
-            after = []
+        official_suffixes = OFFICIAL_SUBTITLE_SUFFIXES.get(" ".join(alias_tokens), set())
+        official_suffix_matched = any(
+            tuple(after[:len(suffix)]) == suffix
+            and all(
+                token in SAFE_SUFFIX_TOKENS
+                or (is_url and token.isdigit())
+                for token in after[len(suffix):]
+            )
+            for suffix in official_suffixes
+        )
+        after = [] if official_suffix_matched else _identity_suffix_tokens(after, is_url=is_url)
         extras = set(before + after)
         markers = sorted(extras & VARIANT_MARKERS)
         relation = "exact" if not extras else ("variant" if markers or has_hack_path else "related")
