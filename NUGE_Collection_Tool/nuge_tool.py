@@ -31,7 +31,7 @@ from pathlib import Path, PurePosixPath
 from typing import Any
 import http.client
 
-VERSION = "1.4.1"
+VERSION = "1.4.2"
 APP_DIR = Path(__file__).resolve().parent
 DATA_DIR = APP_DIR / "data"
 REPORT_DIR = APP_DIR / "reports"
@@ -41,7 +41,7 @@ SOURCES_PATH = DATA_DIR / "sources.json"
 WISHLIST_PATH = DATA_DIR / "wishlist.json"
 DISCOVERIES_PATH = DATA_DIR / "discoveries.json"
 MANIFEST_NAME = "nuge-lite-manifest.json"
-USER_AGENT = "NUGE-Collection-Tool/1.4.1 (+local library manager)"
+USER_AGENT = "NUGE-Collection-Tool/1.4.2 (+local library manager)"
 
 ROM_PLATFORM: dict[str, str] = {
     ".gba": "GameBoyAdvance",
@@ -189,6 +189,7 @@ def platform_group(hint: str) -> str:
         "gamecube": "GameCube", "game cube": "GameCube", "gc": "GameCube",
         "wii": "Wii", "wii u": "WiiU", "wiiu": "WiiU", "nintendoswitch": "NintendoSwitch", "switch": "NintendoSwitch", "nintendo switch": "NintendoSwitch",
         "virtual boy": "VirtualBoy", "virtualboy": "VirtualBoy", "fds": "FamicomDiskSystem", "famicom disk system": "FamicomDiskSystem", "pokemon mini": "PokemonMini", "pokemonmini": "PokemonMini",
+        "playstation 4": "PlayStation4", "playstation4": "PlayStation4", "ps4": "PlayStation4",
     }
     return aliases.get(value, "")
 
@@ -975,6 +976,7 @@ def crawl_url_priority(url: str, link_label: str = "") -> int:
 
 
 PLATFORM_TEXT_HINTS: list[tuple[str, tuple[str, ...]]] = [
+    ("PlayStation4", ("playstation 4", "playstation4", "ps4")),
     ("GameBoyAdvance", ("game boy advance", "gameboy advance", "gba")),
     ("GameBoyColor", ("game boy color", "gameboy color", "gbc")),
     ("GameBoy", ("game boy", "gameboy", "gb")),
