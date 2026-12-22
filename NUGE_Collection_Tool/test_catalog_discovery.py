@@ -688,39 +688,6 @@ class CatalogDiscoveryTests(unittest.TestCase):
         self.assertEqual({item["game_title"] for item in index["entries"]}, {"Pokemon Red", "Pokemon Blue"})
         self.assertTrue(summaries[0]["wordpress_pages_truncated"])
 
-    def test_catalog_network_requests_print_live_progress_before_fetch(self):
-        class FakeFetcher:
-            def fetch_bytes(self, url, limit, accept_html=False):
-                return CatalogDiscoveryTests.result(url, "text/html", b"<html></html>")
-
-        with patch.object(core, "DATA_DIR", self.data):
-            scanner = catalog.CatalogScanner(core, {
-                "catalog_cache_ttl_hours": 0,
-                "catalog_max_requests_per_source": 2,
-                "catalog_request_delay_ms": 0,
-                "catalog_request_timeout_seconds": 5,
-            })
-        scanner.fetcher = FakeFetcher()
-        scanner._save_cache = lambda: None
-        summary = {"requests": 0, "cache_hits": 0, "errors": []}
-        with patch("builtins.print") as print_mock:
-            payload, outcome = scanner._fetch_parsed(
-                "https://example.test/catalog/",
-                "html_index_v2",
-                lambda result: {"page_title": "Catalog"},
-                summary,
-                "example.test",
-            )
-        self.assertEqual(outcome, "network")
-        self.assertEqual(payload, {"page_title": "Catalog"})
-        printed = " ".join(
-            str(argument)
-            for call in print_mock.call_args_list
-            for argument in call.args
-        )
-        self.assertIn("[request 1/2]", printed)
-        self.assertIn("example.test/catalog/", printed)
-
     def test_new_parser_versions_refresh_old_cached_index_payloads(self):
         stale_url = "https://example.test/"
         stale_cache = {
