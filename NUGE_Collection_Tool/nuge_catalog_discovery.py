@@ -241,10 +241,15 @@ def _field_identity(
             "markers": markers,
             "extras": sorted(extras),
             "alias_length": len(alias_tokens),
+            # A variant marker immediately following the matched title is
+            # strong edition evidence. A marker far later in descriptive text
+            # (e.g. "Pokemon Fire Red" in a ROM-hack description) is not.
+            "attached_variant": bool(set(after[:3]) & VARIANT_MARKERS),
         })
     assessments.sort(
         key=lambda item: (
             item["alias_length"],
+            item["attached_variant"],
             {"exact": 3, "variant": 2, "related": 1}[item["relation"]],
         ),
         reverse=True,
