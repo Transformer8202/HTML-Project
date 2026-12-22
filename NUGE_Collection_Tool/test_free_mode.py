@@ -25,11 +25,20 @@ class FreeModeTests(unittest.TestCase):
             self.assertEqual(result, (0, []))
             static_scan.assert_called_once()
             effective = static_scan.call_args.args[0]
-            self.assertEqual(effective["max_pages_per_source"], 100)
-            self.assertEqual(effective["max_crawl_depth"], 4)
-            self.assertEqual(config["free_max_pages_per_source"], 100)
-            self.assertEqual(config["free_max_crawl_depth"], 4)
+            self.assertEqual(effective["max_pages_per_source"], 500)
+            self.assertEqual(effective["max_crawl_depth"], 8)
+            self.assertEqual(config["max_pages_per_source"], 25)
+            self.assertEqual(config["max_crawl_depth"], 2)
+            self.assertEqual(config["free_max_pages_per_source"], 500)
+            self.assertEqual(config["free_max_crawl_depth"], 8)
             self.assertTrue(config_path.is_file())
+
+
+    def test_core_scan_sources_is_free_even_when_api_key_is_present(self):
+        with patch.object(core, "scan_sources_static", return_value=(0, [])) as static_scan, \\
+             patch.dict(os.environ, {"OPENAI_API_KEY": "must-not-trigger-an-api-call"}):
+            self.assertEqual(core.scan_sources({}), (0, []))
+        static_scan.assert_called_once_with({})
 
     def test_free_scan_respects_user_configured_limits_within_supported_bounds(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -49,15 +58,15 @@ class FreeModeTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             config_path = Path(directory) / "config.json"
             config = {
-                "free_max_pages_per_source": 9999,
+                "free_max_pages_per_source": 99999,
                 "free_max_crawl_depth": 99,
             }
             with patch.object(core, "CONFIG_PATH", config_path), \
                  patch.object(core, "scan_sources_static", return_value=(0, [])) as static_scan:
                 free_mode.run_free_scan(core, config)
             effective = static_scan.call_args.args[0]
-            self.assertEqual(effective["max_pages_per_source"], 100)
-            self.assertEqual(effective["max_crawl_depth"], 4)
+            self.assertEqual(effective["max_pages_per_source"], 5000)
+            self.assertEqual(effective["max_crawl_depth"], 12)
 
     def test_install_routes_core_to_free_mode_and_hardened_extractor(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -175,6 +184,154 @@ class FreeModeTests(unittest.TestCase):
             saved = json.loads(discoveries.read_text(encoding="utf-8"))
             self.assertEqual(saved["candidates"][0]["status"], "imported")
             self.assertFalse(list(stage.glob("*.part.zip")))
+
+
+
+class SitemapCrawlerTests(unittest.TestCase):
+    @staticmethod
+    def result(url: str, content_type: str, body: bytes) -> core.FetchResult:
+        return core.FetchResult(
+            status=200,
+            final_url=url,
+            headers={"content-type": content_type},
+            data=body,
+        )
+
+    def test_robots_sitemap_is_seeded_and_external_sitemap_host_is_skipped(self):
+        requested = []
+
+        class FakeFetcher:
+            def fetch_bytes(self, url, limit, accept_html=False):
+                requested.append(url)
+                path = core.urllib.parse.urlsplit(url).path
+                if path == "/robots.txt":
+                    return SitemapCrawlerTests.result(
+                        url, "text/plain",
+                        b"User-agent: *\\nSitemap: https://example.test/catalog-sitemap.xml\\n"
+                        b"Sitemap: https://cdn.example.test/external.xml\\n",
+                    )
+                if path == "/catalog-sitemap.xml":
+                    return SitemapCrawlerTests.result(
+                        url, "application/xml",
+                        b'<?xml version="1.0"?><urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">'
+                        b"<url><loc>https://example.test/catalog/page-1</loc></url></urlset>",
+                    )
+                if path == "/catalog/page-1":
+                    return SitemapCrawlerTests.result(
+                        url, "text/html", b"<html><title>Catalog</title><body>Catalog page</body></html>"
+                    )
+                return SitemapCrawlerTests.result(url, "text/html", b"<html></html>")
+
+        source = {
+            "id": "fixture",
+            "url": "https://example.test/",
+            "label": "fixture",
+            "authorized_by_user": True,
+        }
+        found, summary = core.discover_source(
+            source, [], {"max_pages_per_source": 500, "max_crawl_depth": 8, "request_delay_ms": 0},
+            FakeFetcher(),
+        )
+        self.assertEqual(found, [])
+        self.assertIn("https://example.test/catalog-sitemap.xml", requested)
+        self.assertIn("https://example.test/catalog/page-1", requested)
+        self.assertFalse(any("cdn.example.test" in url for url in requested))
+        self.assertEqual(summary["sitemap_urls_discovered"], 1)
+        self.assertEqual(summary["sitemap_pages_queued"], 1)
+        self.assertEqual(summary["external_sitemaps_skipped"], 1)
+        self.assertEqual(summary["pages_scanned"], 3)
+
+    def test_atom_feed_link_href_is_followed(self):
+        requested = []
+
+        class FakeFetcher:
+            def fetch_bytes(self, url, limit, accept_html=False):
+                requested.append(url)
+                path = core.urllib.parse.urlsplit(url).path
+                if path == "/robots.txt":
+                    return SitemapCrawlerTests.result(url, "text/plain", b"User-agent: *\\n")
+                if path == "/sitemap.xml":
+                    return SitemapCrawlerTests.result(
+                        url, "application/xml",
+                        b'<feed xmlns="http://www.w3.org/2005/Atom"><entry><link href="/feed/page-1"/></entry></feed>',
+                    )
+                return SitemapCrawlerTests.result(url, "text/html", b"<html></html>")
+
+        source = {
+            "id": "fixture",
+            "url": "https://example.test/",
+            "authorized_by_user": True,
+        }
+        _, summary = core.discover_source(
+            source, [], {"max_pages_per_source": 100, "max_crawl_depth": 4, "request_delay_ms": 0},
+            FakeFetcher(),
+        )
+        self.assertIn("https://example.test/feed/page-1", requested)
+        self.assertGreaterEqual(summary["pages_scanned"], 3)
+
+    def test_free_crawler_can_scan_more_than_one_hundred_pages(self):
+        requested = []
+        page_count = 120
+
+        class FakeFetcher:
+            def fetch_bytes(self, url, limit, accept_html=False):
+                requested.append(url)
+                path = core.urllib.parse.urlsplit(url).path
+                if path == "/robots.txt":
+                    return SitemapCrawlerTests.result(url, "text/plain", b"User-agent: *\\n")
+                if path == "/sitemap.xml":
+                    return SitemapCrawlerTests.result(url, "application/xml", b"<urlset/>")
+                if path == "/":
+                    links = "".join(f'<a href="/page-{i}">Page {i}</a>' for i in range(page_count))
+                    return SitemapCrawlerTests.result(url, "text/html", f"<html>{links}</html>".encode())
+                return SitemapCrawlerTests.result(url, "text/html", b"<html></html>")
+
+        source = {
+            "id": "fixture",
+            "url": "https://example.test/",
+            "authorized_by_user": True,
+        }
+        _, summary = core.discover_source(
+            source, [], {"max_pages_per_source": 500, "max_crawl_depth": 1, "request_delay_ms": 0},
+            FakeFetcher(),
+        )
+        self.assertEqual(summary["pages_scanned"], page_count + 2)
+        self.assertEqual(summary["pages_attempted"], page_count + 2)
+        self.assertEqual(summary["same_site_links_queued"], page_count)
+        self.assertEqual(summary["scan_completeness"], "complete_within_configured_limits")
+
+    def test_free_crawler_supports_depth_beyond_legacy_four(self):
+        requested = []
+
+        class FakeFetcher:
+            def fetch_bytes(self, url, limit, accept_html=False):
+                requested.append(url)
+                path = core.urllib.parse.urlsplit(url).path
+                if path == "/robots.txt":
+                    return SitemapCrawlerTests.result(url, "text/plain", b"User-agent: *\\n")
+                if path == "/sitemap.xml":
+                    return SitemapCrawlerTests.result(url, "application/xml", b"<urlset/>")
+                if path.startswith("/p"):
+                    number = int(path[2:])
+                    if number < 7:
+                        body = f'<html><a href="/p{number + 1}">Next</a></html>'.encode()
+                    else:
+                        body = b"<html>Last</html>"
+                    return SitemapCrawlerTests.result(url, "text/html", body)
+                return SitemapCrawlerTests.result(url, "text/html", b'<html><a href="/p1">Start</a></html>')
+
+        source = {
+            "id": "fixture",
+            "url": "https://example.test/",
+            "authorized_by_user": True,
+        }
+        _, summary = core.discover_source(
+            source, [], {"max_pages_per_source": 100, "max_crawl_depth": 8, "request_delay_ms": 0},
+            FakeFetcher(),
+        )
+        self.assertIn("https://example.test/p7", requested)
+        self.assertEqual(summary["max_depth"], 8)
+        self.assertEqual(summary["depth_limit_reached"], False)
 
 
 class SafeZipTests(unittest.TestCase):
