@@ -2,13 +2,14 @@
 """Catalog-first, metadata-only discovery for NUGE's free mode.
 
 The default scanner looks for catalog metadata through public WordPress REST
-indexes, robots/sitemaps, RSS/Atom feeds, and a small number of relevant HTML
-index pages. It does not crawl every internal link and never collects or
-downloads commercial game-file URLs.
+indexes, robots/sitemaps, RSS/Atom feeds, and priority-ranked same-host HTML
+catalog indexes. It expands through relevant category pages under a per-source
+request budget and never collects or downloads commercial game-file URLs.
 """
 from __future__ import annotations
 
 import hashlib
+import heapq
 import html
 import json
 import re
@@ -680,10 +681,10 @@ class CatalogScanner:
             if isinstance(item, dict) and item.get("id") and raw_schema >= INDEX_SCHEMA
         }
         self.cache_ttl_seconds = self._setting("catalog_cache_ttl_hours", 24, 0, 720) * 3600
-        self.max_wp_pages = self._setting("catalog_max_wp_pages", 5, 1, 20)
-        self.max_sitemaps = self._setting("catalog_max_sitemap_files", 8, 1, 30)
-        self.max_index_pages = self._setting("catalog_max_index_pages", 8, 0, 30)
-        self.max_requests = self._setting("catalog_max_requests_per_source", 30, 1, 100)
+        self.max_wp_pages = self._setting("catalog_max_wp_pages", 15, 1, 100)
+        self.max_sitemaps = self._setting("catalog_max_sitemap_files", 8, 1, 50)
+        self.max_index_pages = self._setting("catalog_max_index_pages", 30, 0, 100)
+        self.max_requests = self._setting("catalog_max_requests_per_source", 40, 1, 150)
         self.max_leads = self._setting("catalog_max_leads_per_source", 500, 1, 2000)
         self.delay_seconds = self._setting("catalog_request_delay_ms", 250, 0, 5000) / 1000
         self.timeout = self._setting("catalog_request_timeout_seconds", 10, 5, 45)
@@ -1051,70 +1052,81 @@ class CatalogScanner:
         root_payload, _ = self._fetch_parsed(root, "html_index_v1", lambda result: _parse_html_index(result, self.core), summary, summary["root_host"])
         if not root_payload:
             return False
+
         summary["html_index_pages_examined"] += 1
-        candidates = []
-        for link in root_payload.get("links", []):
-            absolute = urllib.parse.urljoin(root, str(link.get("href", "")))
-            if not _same_host_url(absolute, summary["root_host"], self.core):
-                summary["external_urls_skipped"] += 1
-                continue
-            path = urllib.parse.urlsplit(absolute).path
-            suffix = Path(urllib.parse.unquote(path)).suffix.casefold()
-            if suffix in self.core.DOWNLOAD_EXTENSIONS or suffix in self.core.PATCH_EXTENSIONS:
-                # The catalog index intentionally never stores direct game-file URLs.
-                continue
-            label = _reliable_catalog_label(
-                " ".join((str(link.get("text", "")), str(link.get("title", ""))))
-            )
-            context = str(link.get("context", ""))
-            if self._match_record(
-                source, wishlist, label or path, absolute, context, "html_listing", summary,
-                require_exact_identity=not bool(label),
-            ):
-                continue
-            path_tokens = set(self.core.normalize_text(urllib.parse.unquote(path)).split())
-            label_tokens = set(self.core.normalize_text(label).split())
-            if path_tokens & LOW_VALUE_PATH_TERMS:
-                continue
-            if path_tokens & CATALOG_PATH_TERMS or label_tokens & CATALOG_PATH_TERMS:
-                priority = self._index_priority(absolute, label)
-                candidates.append((priority, absolute))
-        # Only fetch a small number of likely catalog/category indexes.
-        unique = {}
-        for priority, url in candidates:
-            unique[url] = min(priority, unique.get(url, priority))
-        pages = sorted(((priority, url) for url, priority in unique.items()), key=lambda item: (item[0], item[1]))
         matched = summary["matches"] > 0
-        fetched = 0
-        for _, page_url in pages:
-            if fetched >= self.max_index_pages or summary["requests"] >= self.max_requests:
-                break
-            payload, _ = self._fetch_parsed(page_url, "html_index_v1", lambda result: _parse_html_index(result, self.core), summary, summary["root_host"])
-            if not payload:
-                continue
-            fetched += 1
-            summary["html_index_pages_examined"] += 1
+        candidates: list[tuple[int, str]] = []
+        queued_pages: set[str] = set()
+        visited_pages: set[str] = {_canonical_page_url(root)}
+
+        def inspect_links(base_url: str, payload: dict[str, Any]) -> None:
+            nonlocal matched
             for link in payload.get("links", []):
-                absolute = urllib.parse.urljoin(page_url, str(link.get("href", "")))
+                absolute = urllib.parse.urljoin(base_url, str(link.get("href", "")))
                 if not _same_host_url(absolute, summary["root_host"], self.core):
                     summary["external_urls_skipped"] += 1
                     continue
+
                 path = urllib.parse.urlsplit(absolute).path
                 suffix = Path(urllib.parse.unquote(path)).suffix.casefold()
                 if suffix in self.core.DOWNLOAD_EXTENSIONS or suffix in self.core.PATCH_EXTENSIONS:
+                    # The catalog index intentionally never stores direct game-file URLs.
                     continue
+
                 label = _reliable_catalog_label(
                     " ".join((str(link.get("text", "")), str(link.get("title", ""))))
                 )
                 context = str(link.get("context", ""))
-                matched = self._match_record(
-                    source, wishlist, label or path, absolute, context,
-                    "html_listing", summary,
+                if self._match_record(
+                    source, wishlist, label or path, absolute, context, "html_listing", summary,
                     require_exact_identity=not bool(label),
-                ) or matched
+                ):
+                    matched = True
+                    continue
+
+                path_tokens = set(self.core.normalize_text(urllib.parse.unquote(path)).split())
+                label_tokens = set(self.core.normalize_text(label).split())
+                if path_tokens & LOW_VALUE_PATH_TERMS:
+                    continue
+                if not (path_tokens & CATALOG_PATH_TERMS or label_tokens & CATALOG_PATH_TERMS):
+                    continue
+
+                candidate_url = _canonical_page_url(absolute)
+                if candidate_url in visited_pages or candidate_url in queued_pages:
+                    continue
+                queued_pages.add(candidate_url)
+                heapq.heappush(
+                    candidates,
+                    (self._index_priority(candidate_url, label), candidate_url),
+                )
+
+        # Start with category/catalog links from the home page, then expand
+        # recursively through newly discovered same-host category indexes.
+        inspect_links(root, root_payload)
+        fetched = 0
+        while candidates and fetched < self.max_index_pages and summary["requests"] < self.max_requests:
+            _, page_url = heapq.heappop(candidates)
+            if page_url in visited_pages:
+                continue
+            visited_pages.add(page_url)
+            payload, _ = self._fetch_parsed(
+                page_url, "html_index_v1",
+                lambda result: _parse_html_index(result, self.core),
+                summary, summary["root_host"],
+            )
+            if not payload:
+                continue
+
+            fetched += 1
+            summary["html_index_pages_examined"] += 1
+            inspect_links(page_url, payload)
             if summary["matches"] >= self.max_leads:
                 summary["lead_limit_reached"] = True
                 break
+
+        if candidates and (fetched >= self.max_index_pages or summary["requests"] >= self.max_requests):
+            if summary["requests"] >= self.max_requests:
+                summary["request_budget_reached"] = True
         return matched
 
     def _index_priority(self, url: str, label: str) -> int:
