@@ -242,7 +242,7 @@ class CatalogDiscoveryTests(unittest.TestCase):
         self.assertTrue(list(self.reports.glob("catalog_discovery_*.json")))
         self.assertFalse((self.data / "discoveries.json").exists())
         self.assertEqual(index["entries"][0]["status"], "catalog_only")
-        self.assertIn("catalog_metadata_match", index["entries"][0]["identity_status"])
+        self.assertEqual(index["entries"][0]["identity_status"], "catalog_title_match_not_file_verification")
 
     def test_html_index_parser_is_bounded_and_does_not_use_legacy_link_parser(self):
         class NeverUseLegacyParser:
