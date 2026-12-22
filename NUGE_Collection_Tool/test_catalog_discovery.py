@@ -593,7 +593,7 @@ class CatalogDiscoveryTests(unittest.TestCase):
                         url, "application/xml",
                         f"<sitemapindex>{children}</sitemapindex>".encode(),
                     )
-                if path.startswith("/sitemap-") and path.endswith(".xml"):
+                if path.startswith("/sitemap-") and path != "/sitemap-index.xml" and path.endswith(".xml"):
                     number = int(path.removeprefix("/sitemap-").removesuffix(".xml"))
                     body = (
                         "<urlset><url><loc>"
