@@ -1,13 +1,22 @@
-NUGE COLLECTION TOOL v1.2.0 UPDATE
-==================================
+NUGE COLLECTION TOOL v1.4.0 UPDATE
+====================================
 1. Close the running NUGE Collection Tool.
-2. Extract this ZIP into E:\ROM_Downloader\NUGE_Collection_Tool.
-3. Allow nuge_tool.py, test_nuge_tool.py, README.txt, BUILD_INFO.txt, and
-   NUGE_Game_Wishlist.json to be replaced.
+2. Extract the update package into E:\ROM_Downloader\NUGE_Collection_Tool.
+3. Allow the program files to be added/replaced, including:
+   nuge_tool.py, nuge_free_runner.py, nuge_free_mode.py,
+   nuge_catalog_discovery.py, README.txt, BUILD_INFO.txt,
+   UPDATE_INSTRUCTIONS.txt, test_free_mode.py, and test_catalog_discovery.py.
 4. Do NOT delete or replace config.json or the data folder. They contain your
-   saved library path, wishlist, sources, and discovery history.
-5. Keep your existing Run_NUGE_Collection_Tool.bat.
-6. Launch the BAT. The menu now includes option 10: Apply a local IPS/BPS/UPS patch.
+   library path, saved sources, wishlist, discovery history, and other settings.
+5. Keep E:\ROM_Downloader\NUGE_Game_Wishlist.json in place.
+6. Launch Run_NUGE_Collection_Tool.bat and confirm the header reports v1.4.0.
+7. Run option 2. It now uses catalog-first discovery and stores results in
+   data\catalog_index.json, with a report under reports\catalog_discovery_*.json.
 
-Option 10 requires a local base game and a local patch file. It creates a separate
-patched copy under <library>\<platform>\Patched and never modifies the originals.
+New local data files are created automatically:
+- data\catalog_index.json — matched wishlist-title catalog page references.
+- data\catalog_cache.json — extracted metadata cache (24-hour default).
+
+The update does not replace existing discoveries.json or modify the game library.
+Menu option 9 remains the workflow for importing files already on your computer.
+Web auto-download eligibility rules remain unchanged.
