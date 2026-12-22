@@ -368,8 +368,12 @@ class SourceAgent:
             "mit license", "gpl license", "official free download", "developer release",
         )
         page_text = " ".join([page.get("visible_text", ""), page.get("title", "")]).casefold()
-        if not any(term in page_text or term in evidence_text.casefold() for term in rights_terms):
-            return {"ok": False, "reason": "No recognizable public-distribution/homebrew evidence was found; no lead was saved."}
+        normalized_title = self.core.normalize_text(title)
+        normalized_page = self.core.normalize_text(page_text)
+        if not normalized_title or not self.core._boundary_contains(normalized_page, normalized_title):
+            return {"ok": False, "reason": "The inspected page does not itself identify this title; no lead was saved."}
+        if not any(term in page_text for term in rights_terms):
+            return {"ok": False, "reason": "The inspected page itself contains no recognizable homebrew/public-domain/free-distribution evidence; a model-generated assertion is not sufficient."}
         lead = {
             "title": " ".join(title.split())[:200], "platform": " ".join(platform.split())[:100],
             "page_url": self.core.safe_report_url(page_key), "evidence": evidence_text[:1000],
