@@ -57,6 +57,15 @@ def _same_host_url(url: str, root_host: str, core: Any) -> bool:
         return False
 
 
+def _is_direct_file_url(url: str, core: Any) -> bool:
+    try:
+        path = urllib.parse.unquote(urllib.parse.urlsplit(url).path)
+        suffix = Path(path).suffix.casefold()
+        return suffix in core.DOWNLOAD_EXTENSIONS or suffix in core.PATCH_EXTENSIONS
+    except (TypeError, ValueError):
+        return True
+
+
 def _canonical_page_url(url: str) -> str:
     parsed = urllib.parse.urlsplit(url)
     return urllib.parse.urlunsplit((
@@ -100,7 +109,7 @@ def _parse_robots(result: Any) -> dict[str, Any]:
     return {"sitemaps": values[:100]}
 
 
-def _parse_sitemap(result: Any) -> dict[str, Any]:
+def _parse_sitemap(result: Any, core: Any) -> dict[str, Any]:
     root = ET.fromstring(result.data or b"")
     kind = _local_name(root.tag)
     urls = []
@@ -108,12 +117,12 @@ def _parse_sitemap(result: Any) -> dict[str, Any]:
         if _local_name(element.tag) not in {"url", "sitemap"}:
             continue
         loc = _xml_text(element, {"loc"})
-        if loc:
+        if loc and not _is_direct_file_url(loc, core):
             urls.append(loc)
     return {"kind": kind, "urls": urls[:MAX_SITEMAP_URLS]}
 
 
-def _parse_wordpress(result: Any) -> dict[str, Any]:
+def _parse_wordpress(result: Any, core: Any) -> dict[str, Any]:
     payload = json.loads((result.data or b"").decode("utf-8"))
     if not isinstance(payload, list):
         raise ValueError("WordPress REST response was not a list.")
@@ -127,7 +136,7 @@ def _parse_wordpress(result: Any) -> dict[str, Any]:
         excerpt = _plain_text(excerpt_obj.get("rendered", "") if isinstance(excerpt_obj, dict) else excerpt_obj)
         link = str(item.get("link", "")).strip()
         slug = str(item.get("slug", "")).strip()
-        if title and link:
+        if title and link and not _is_direct_file_url(link, core):
             items.append({"title": title[:240], "excerpt": excerpt[:500], "link": link, "slug": slug[:240]})
     try:
         total_pages = max(1, min(int(result.headers.get("x-wp-totalpages", "1")), 10000))
@@ -136,7 +145,7 @@ def _parse_wordpress(result: Any) -> dict[str, Any]:
     return {"items": items, "total_pages": total_pages}
 
 
-def _parse_feed(result: Any) -> dict[str, Any]:
+def _parse_feed(result: Any, core: Any) -> dict[str, Any]:
     root = ET.fromstring(result.data or b"")
     items = []
     for element in root.iter():
@@ -150,7 +159,7 @@ def _parse_feed(result: Any) -> dict[str, Any]:
                 link = (child.attrib.get("href") or (child.text or "")).strip()
                 if link:
                     break
-        if title and link:
+        if title and link and not _is_direct_file_url(link, core):
             items.append({"title": title[:240], "description": description[:500], "link": link})
         if len(items) >= MAX_FEED_ITEMS:
             break
@@ -163,7 +172,7 @@ def _parse_html_index(result: Any, core: Any) -> dict[str, Any]:
     links = []
     for item in parser.links[:MAX_HTML_LINKS]:
         href = (item.get("href") or "").strip()
-        if href:
+        if href and not _is_direct_file_url(href, core):
             links.append({
                 "href": href[:2000],
                 "text": (item.get("text") or "")[:500],
@@ -369,7 +378,7 @@ class CatalogScanner:
                 "_fields": "link,slug,title,excerpt",
             })
             url = endpoint + "?" + query
-            payload, outcome = self._fetch_parsed(url, "wordpress_posts_v1", _parse_wordpress, summary, summary["root_host"])
+            payload, outcome = self._fetch_parsed(url, "wordpress_posts_v1", lambda result: _parse_wordpress(result, self.core), summary, summary["root_host"])
             if payload is None:
                 if page == 1:
                     summary["wordpress_status"] = "unavailable"
@@ -417,7 +426,7 @@ class CatalogScanner:
             if sitemap_url in visited_maps:
                 continue
             visited_maps.add(sitemap_url)
-            payload, _ = self._fetch_parsed(sitemap_url, "sitemap_xml_v1", _parse_sitemap, summary, summary["root_host"])
+            payload, _ = self._fetch_parsed(sitemap_url, "sitemap_xml_v1", lambda result: _parse_sitemap(result, self.core), summary, summary["root_host"])
             if not payload:
                 continue
             summary["sitemap_files_examined"] += 1
@@ -474,7 +483,7 @@ class CatalogScanner:
         matched = False
         for suffix in ("feed/", "rss.xml", "feed.xml"):
             url = urllib.parse.urljoin(origin, suffix)
-            payload, _ = self._fetch_parsed(url, "rss_atom_v1", _parse_feed, summary, summary["root_host"])
+            payload, _ = self._fetch_parsed(url, "rss_atom_v1", lambda result: _parse_feed(result, self.core), summary, summary["root_host"])
             if payload is None:
                 continue
             summary["feed_status"] = "available"
