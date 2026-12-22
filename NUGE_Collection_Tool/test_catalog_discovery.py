@@ -206,6 +206,21 @@ class CatalogDiscoveryTests(unittest.TestCase):
         self.assertEqual(index["entries"][0]["status"], "catalog_only")
         self.assertIn("catalog_metadata_match", index["entries"][0]["identity_status"])
 
+    def test_html_index_parser_is_bounded_and_does_not_use_legacy_link_parser(self):
+        class NeverUseLegacyParser:
+            def __init__(self, *args, **kwargs):
+                raise AssertionError("Catalog pages must use the lean bounded parser.")
+
+        body = ("<html><title>Catalog</title>" +
+                "".join(f'<a href="/games/item-{i}/">Item {i}</a>' for i in range(1800)) +
+                '<a href="/game.zip">Direct file</a></html>').encode()
+        result = CatalogDiscoveryTests.result("https://example.test/", "text/html", body)
+        with patch.object(core, "LinkParser", NeverUseLegacyParser):
+            payload = catalog._parse_html_index(result, core)
+        self.assertEqual(payload["page_title"], "Catalog")
+        self.assertEqual(len(payload["links"]), catalog.MAX_HTML_LINKS)
+        self.assertFalse(any(item["href"].endswith(".zip") for item in payload["links"]))
+
     def test_html_fallback_only_follows_relevant_same_host_index_pages(self):
         requested = []
 
