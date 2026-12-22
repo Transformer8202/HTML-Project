@@ -490,5 +490,8 @@ V1.4.4 DEEPER FREE CATALOG DISCOVERY
   Cached responses can still be examined without spending a network request.
 - Continue to skip direct game-file and patch URLs. Catalog results remain
   metadata-only references, not verified files or download candidates.
-- Existing cache, index schema, user settings, local files, and download
-  eligibility are preserved; no data reset is required.
+- Revise adapter parser cache keys so pre-v1.4.4 truncated HTML/WordPress/
+  sitemap/feed metadata is refreshed automatically while the cache file itself
+  remains in place; no manual cache deletion is needed.
+- Existing index schema, user settings, local files, and download eligibility
+  are preserved; no data reset is required.
