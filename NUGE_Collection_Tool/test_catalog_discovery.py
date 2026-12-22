@@ -130,6 +130,27 @@ class CatalogDiscoveryTests(unittest.TestCase):
         self.assertEqual(radical_red["page_type"], "game_listing")
         self.assertNotIn("radical", radical_red["variant_markers"])
 
+        # Descriptive prose that says a ROM hack uses "strategy" does not turn
+        # the hack's own listing page into a guide/supporting reference.
+        radical_red_hack_page = catalog.classify_catalog_page(
+            core,
+            [{
+                "id": "radical-red",
+                "title": "Pokemon Radical Red",
+                "aliases": [],
+                "platform": "GameBoyAdvance",
+                "distribution_type": "unspecified",
+            }],
+            (
+                "1 Pokemon Radical Red Pokemon Radical Red Hard GBA Base: Pokemon Fire Red "
+                "The hardest widely-played ROM hack. Enemy AI uses held items, team "
+                "switching, and actual strategy."
+            ),
+            "https://operationidroid.com/hacks/pokemon-radical-red",
+        )
+        self.assertEqual(radical_red_hack_page["classification"], "exact")
+        self.assertEqual(radical_red_hack_page["page_type"], "rom_hack_or_fan_game")
+
         pokemon_yellow = catalog.classify_catalog_page(
             core,
             [{
