@@ -582,7 +582,7 @@ class CatalogDiscoveryTests(unittest.TestCase):
                 if path == "/robots.txt":
                     return CatalogDiscoveryTests.result(
                         url, "text/plain",
-                        b"Sitemap: https://example.test/sitemap-index.xml\\n",
+                        b"Sitemap: https://example.test/sitemap-index.xml\n",
                     )
                 if path == "/sitemap-index.xml":
                     children = "".join(
