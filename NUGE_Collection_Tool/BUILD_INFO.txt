@@ -204,6 +204,11 @@ V1.4.1 — CATALOG IDENTITY AND PAGE-LEVEL CLASSIFICATION
   replaced by the code update.
 
 Validation:
-- Pending GitHub Actions compile and full unittest result for this commit.
-- All tests use synthetic catalog fixtures. No live website catalog is fetched,
+- GitHub Actions run 51143927459 on commit 14506ab3b5f79f637a7618f5f111348f4a1be37a:
+  Python 3.12 compilation passed; all 106 tests passed (6.832 seconds).
+- Regression coverage includes the previous false-positive examples, bare
+  base-game URLs under /hacks/, distinct named fan-game titles, title/slug
+  conflicts, explicit platform mismatches, supporting pages, independent
+  page records, and v1-to-v2 catalog-index migration.
+- Tests use synthetic fixtures only. No live website catalog is fetched,
   no game file is downloaded, and no game-file identity is verified.
