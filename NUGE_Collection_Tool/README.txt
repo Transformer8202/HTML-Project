@@ -1,7 +1,7 @@
 NUGE COLLECTION TOOL — LIGHTWEIGHT EDITION
 =========================================
 
-CURRENT DEFAULT: FREE CATALOG MODE (V1.4.4)
+CURRENT DEFAULT: FREE CATALOG MODE (V1.4.6)
 ---------------------------------------------
 The normal Windows launcher uses a local, standard-library catalog indexer. It
 does not call the OpenAI API, read OPENAI_API_KEY, or require paid credits.
@@ -14,7 +14,7 @@ indexes and relevant nested HTML category pages are followed until their
 queues are exhausted or the shared per-source request budget is reached.
 There are no fixed page-count or extracted-anchor-count caps in these adapters.
 Each fetched response remains byte-bounded, and the default shared network
-request budget is 40 per source (configurable). Extracted metadata is cached
+request budget is 60 per source (configurable). Extracted metadata is cached
 for 24 hours and results are checkpointed after each source.
 
 Catalog records contain title/platform metadata and the public catalog page
@@ -495,3 +495,20 @@ V1.4.4 DEEPER FREE CATALOG DISCOVERY
   remains in place; no manual cache deletion is needed.
 - Existing index schema, user settings, local files, and download eligibility
   are preserved; no data reset is required.
+
+
+V1.4.6 DISCOVERY ACCURACY AND REPORT CLARITY
+---------------------------------------------
+- Raise the shared per-source network request budget to 60 by default. On the
+  first v1.4.6 free scan, migrate the older persisted default of 30 to 60.
+  Existing custom values other than 30 are preserved, and the budget remains
+  configurable after migration.
+- Avoid weak related-title matches when a one-word game name occurs inside an
+  unrelated longer name (for example, "Celeste" inside "Marie Celeste").
+  Exact title matches and explicit variant-marker matches remain supported.
+- Revalidate old related records for one-word wishlist titles and remove only
+  those that no longer pass the stronger identity check.
+- Report unique matched wishlist entries separately from exact catalog-page
+  references. Matched/unmatched wishlist keys are included for auditing.
+- No cache deletion, schema reset, or change to download authorization is
+  required.

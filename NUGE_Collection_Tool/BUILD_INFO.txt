@@ -1,6 +1,6 @@
 NUGE COLLECTION TOOL — LIGHTWEIGHT EDITION
 =========================================
-Version: 1.4.4
+Version: 1.4.6
 Build date: 2026-12-22
 Runtime: Python 3.11+ standard library only
 Interface: Interactive Windows terminal menu
@@ -280,3 +280,25 @@ Validation target:
   nested HTML discovery beyond the former page cap, uncapped response links,
   request-budget behavior, and existing regression coverage.
 - CI fixtures do not establish live-site coverage or game-file identity.
+
+
+V1.4.6 — DISCOVERY ACCURACY AND REPORT CLARITY
+------------------------------------------------
+- Increase the default shared per-source catalog request budget to 60.
+- Migrate the previous persisted default of 30 to 60 once; custom values are
+  preserved, and users can still choose a custom budget afterward.
+- Reject ambiguous related-title matches when a one-word game name appears
+  inside an unrelated longer title. Exact and explicitly marked variants remain
+  eligible.
+- Revalidate and remove already-saved related records that fail the stricter
+  one-word identity check; preserve all other catalog and legacy records.
+- Report unique matched wishlist entries separately from exact page-reference
+  counts, and include matched/unmatched wishlist keys for platform-aware review.
+- No download eligibility, data schema, cache format, or metadata-only boundary
+  changes.
+
+Validation target:
+- Python 3.12 compilation and the complete unittest suite must pass in CI.
+- Synthetic fixtures cover the Marie Celeste/Celeste false-positive, retained
+  exact and marked-variant matches, one-time request-budget migration, and
+  unique wishlist counts versus exact page references.

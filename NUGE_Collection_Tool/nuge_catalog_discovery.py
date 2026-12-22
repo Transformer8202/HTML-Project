@@ -269,7 +269,14 @@ def _field_identity(
         ),
         reverse=True,
     )
-    return assessments[0]
+    best = assessments[0]
+    if len(alias_tokens) == 1 and best["relation"] == "related":
+        # Single-word game names are especially collision-prone inside unrelated
+        # titles (e.g. the ZX Spectrum title "Marie Celeste" vs. "Celeste").
+        # Keep exact and explicitly marked variant matches, but don't infer a
+        # relationship from an arbitrary longer phrase containing one token.
+        return None
+    return best
 
 
 def _classify_page_type(
@@ -678,7 +685,7 @@ class CatalogScanner:
         self.cache_ttl_seconds = self._setting("catalog_cache_ttl_hours", 24, 0, 720) * 3600
         # Adapters run to index exhaustion; only the shared request budget is a
         # traversal bound. Cached pages can still be inspected after it is hit.
-        self.max_requests = self._setting("catalog_max_requests_per_source", 40, 1, 150)
+        self.max_requests = self._setting("catalog_max_requests_per_source", 60, 1, 150)
         self.max_leads = self._setting("catalog_max_leads_per_source", 500, 1, 2000)
         self.delay_seconds = self._setting("catalog_request_delay_ms", 250, 0, 5000) / 1000
         self.timeout = self._setting("catalog_request_timeout_seconds", 10, 5, 45)
@@ -1149,6 +1156,37 @@ class CatalogScanner:
         if not wishlist:
             print("Your wishlist is empty. Add titles to data/wishlist.json first.")
             return 0, []
+
+        # Revalidate existing weak single-word related records under the stricter
+        # identity rule. This removes previously persisted collisions such as
+        # "Celeste" matching the unrelated ZX Spectrum title "Marie Celeste".
+        wishlist_by_key = {
+            self.core.wishlist_entry_key(item): item for item in wishlist
+        }
+        pruned_single_word_related_records = 0
+        for record_id, record in list(self.index_entries.items()):
+            if not isinstance(record, dict) or record.get("match_classification") != "related":
+                continue
+            game = wishlist_by_key.get(str(record.get("wishlist_key", "")))
+            if not isinstance(game, dict):
+                continue
+            aliases = [str(game.get("title", "")), *[
+                str(value) for value in game.get("aliases", [])
+            ]]
+            if not any(
+                len(_normalized_tokens(self.core, alias)) == 1
+                for alias in aliases if alias.strip()
+            ):
+                continue
+            reassessed = classify_catalog_page(
+                self.core,
+                [game],
+                str(record.get("page_title", "")),
+                str(record.get("page_url", "")),
+            )
+            if reassessed.get("classification") == "no_match":
+                del self.index_entries[record_id]
+                pruned_single_word_related_records += 1
         raw = self.core.load_json(self.core.SOURCES_PATH, {"sources": []})
         sources = [
             source for source in raw.get("sources", [])
@@ -1316,15 +1354,29 @@ class CatalogScanner:
             self.core.atomic_json(report_path, {
                 "mode": "catalog_metadata_only",
                 "summaries": summaries,
-                "catalog_matches_this_scan": sum(item.get("match_classification") == "exact" for item in run_leads),
+                # "matches" counts unique wishlist entries; page-reference
+                # fields below count distinct catalog pages and may be larger.
+                "catalog_matches_this_scan": len(scan_keys),
+                "catalog_unique_wishlist_entries_matched_this_scan": len(scan_keys),
+                "catalog_exact_page_references_this_scan": sum(
+                    item.get("match_classification") == "exact" for item in run_leads
+                ),
                 "catalog_references_this_scan": len({item.get("id") for item in run_leads}),
                 "catalog_variant_references_this_scan": sum(item.get("match_classification") == "variant" for item in run_leads),
                 "catalog_related_title_references_this_scan": sum(item.get("match_classification") == "related" for item in run_leads),
                 "catalog_supporting_references_this_scan": sum(item.get("match_classification") == "supporting" for item in run_leads),
                 "catalog_platform_mismatch_references_this_scan": sum(item.get("match_classification") == "platform_mismatch" for item in run_leads),
+                "catalog_stale_single_word_related_records_pruned_this_scan": pruned_single_word_related_records,
                 "legacy_unverified_records_preserved": len(self.legacy_entries),
                 "wishlist_total": len(wishlist),
                 "wishlist_matched": len(scan_keys),
+                "wishlist_matched_keys_this_scan": sorted(scan_keys),
+                "wishlist_unmatched_count_this_scan": len(wishlist) - len(scan_keys),
+                "wishlist_unmatched_keys_this_scan": [
+                    self.core.wishlist_entry_key(item)
+                    for item in wishlist
+                    if self.core.wishlist_entry_key(item) not in scan_keys
+                ],
                 "wishlist_unmatched_this_scan": [
                     item.get("title", "Untitled")
                     for item in wishlist
@@ -1342,7 +1394,7 @@ class CatalogScanner:
             if self.core.wishlist_entry_key(item) not in scan_keys
         ]
         print(
-            f"\nCatalog discovery complete: {len(scan_keys)}/{len(wishlist)} wishlist titles "
+            f"\nCatalog discovery complete: {len(scan_keys)}/{len(wishlist)} wishlist entries "
             f"matched in this scan. {len(run_leads)} catalog references reported."
         )
         print(f"Saved catalog index: {self.index_path}")

@@ -1,4 +1,4 @@
-NUGE COLLECTION TOOL v1.4.4 UPDATE
+NUGE COLLECTION TOOL v1.4.6 UPDATE
 ====================================
 
 1. Close the running NUGE Collection Tool.
@@ -16,7 +16,7 @@ NUGE COLLECTION TOOL v1.4.4 UPDATE
    saved sources, wishlist, discovery history, catalog index/cache, reports,
    and library settings.
 5. Keep E:\ROM_Downloader\NUGE_Game_Wishlist.json in place.
-6. Launch Run_NUGE_Collection_Tool.bat and confirm the header reports v1.4.4.
+6. Launch Run_NUGE_Collection_Tool.bat and confirm the header reports v1.4.6.
 7. Run option 2 to rebuild catalog classifications. No cache reset is needed.
 
 WHAT CHANGED
@@ -46,7 +46,7 @@ V1.4.4 DEEPER DISCOVERY
   or the shared request budget is reached.
 - HTML catalog/category indexes are followed recursively with no separate
   maximum page count, and all anchors in each fetched response are considered.
-- The shared per-source network request budget defaults to 40 instead of 30.
+- The shared per-source network request budget defaults to 60 instead of 30.
   It is configurable in config.json; cached responses do not consume requests.
 - No commercial game-file URLs are collected or downloaded by catalog discovery.
 - Adapter cache parser versions automatically refresh older cached HTML,
@@ -54,3 +54,19 @@ V1.4.4 DEEPER DISCOVERY
 - Existing cache, catalog index, wishlist, sources, discoveries, reports,
   configuration, and library are preserved. No reset or cache deletion is
   needed.
+
+
+V1.4.6 DISCOVERY ACCURACY AND REPORT CLARITY
+---------------------------------------------
+- The per-source request budget now defaults to 60. On its first run, v1.4.6
+  upgrades a saved value of 30 (the previous application default) to 60. Other
+  custom values are preserved. You can edit config.json afterward to choose
+  another value between 1 and 150.
+- Single-word title collisions such as "Celeste" matching "Marie Celeste"
+  are rejected unless there is an exact title match or explicit variant signal.
+- Previously saved related references for one-word wishlist entries are
+  rechecked; only records that fail the updated identity rule are removed.
+- Reports now distinguish unique wishlist entries matched from exact page
+  references and include matched/unmatched wishlist keys.
+- Existing catalog data, cache, wishlist, reports, legacy entries, and local
+  library are preserved. No manual cache deletion or data reset is required.

@@ -24,7 +24,7 @@ FREE_DEFAULTS = {
     "catalog_max_wp_pages": 5,
     "catalog_max_sitemap_files": 8,
     "catalog_max_index_pages": 8,
-    "catalog_max_requests_per_source": 30,
+    "catalog_max_requests_per_source": 60,
     "catalog_max_leads_per_source": 500,
     "catalog_request_delay_ms": 250,
     "catalog_request_timeout_seconds": 10,
@@ -51,6 +51,18 @@ def scan_catalog_sources(core: Any, config: dict[str, Any]) -> tuple[int, list[d
 def run_free_scan(core: Any, config: dict[str, Any]) -> tuple[int, list[dict[str, Any]]]:
     """Run catalog-first discovery by default; never import/call the paid AI agent."""
     changed = False
+    # v1.4.4 persisted the old 30-request default into config.json. Migrate
+    # that legacy default to 60 once, but preserve custom budgets and allow the
+    # user to set 30 again after the migration marker is written.
+    migration_key = "catalog_request_budget_migration_version"
+    migration_version = _bounded_int(config.get(migration_key), 0, 0, 1)
+    if migration_version < 1:
+        previous_budget = config.get("catalog_max_requests_per_source")
+        if previous_budget is None or _bounded_int(previous_budget, 30, 1, 150) == 30:
+            config["catalog_max_requests_per_source"] = 60
+        config[migration_key] = 1
+        changed = True
+
     for key, default in FREE_DEFAULTS.items():
         if key not in config:
             config[key] = default
@@ -279,6 +291,6 @@ def install(core: Any) -> None:
         return
     core.scan_sources = lambda config: run_free_scan(core, config)
     core.extract_zip_safely = extract_zip_safely
-    core.VERSION = "1.4.4"
-    core.USER_AGENT = "NUGE-Collection-Tool/1.4.4 (+local library manager)"
+    core.VERSION = "1.4.6"
+    core.USER_AGENT = "NUGE-Collection-Tool/1.4.6 (+local library manager)"
     core._nuge_free_mode_installed = True
