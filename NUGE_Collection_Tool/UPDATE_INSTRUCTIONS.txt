@@ -40,11 +40,14 @@ metadata-only page references, not verified game files.
 
 V1.4.4 DEEPER DISCOVERY
 -----------------------
-- WordPress catalog scans now examine up to 15 pages by default instead of 5.
-- HTML discovery now expands recursively through relevant nested same-host
-  category indexes, up to 30 index pages by default instead of 8.
-- The per-source request budget defaults to 40 instead of 30. All adapter
-  requests remain subject to this budget; limits can be adjusted in config.json.
+- WordPress pagination now follows the full page count advertised by the
+  endpoint; no separate maximum page count is applied.
+- Sitemap indexes and their same-host child maps are followed until exhausted
+  or the shared request budget is reached.
+- HTML catalog/category indexes are followed recursively with no separate
+  maximum page count, and all anchors in each fetched response are considered.
+- The shared per-source network request budget defaults to 40 instead of 30.
+  It is configurable in config.json; cached responses do not consume requests.
 - No commercial game-file URLs are collected or downloaded by catalog discovery.
 - Existing cache, catalog index, wishlist, sources, discoveries, reports,
   configuration, and library are preserved. No reset or cache deletion is
