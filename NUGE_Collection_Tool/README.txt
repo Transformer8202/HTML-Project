@@ -376,6 +376,9 @@ ZIP extraction improvements:
   removed and reported.
 - Counts uncompressed bytes only after a member finishes successfully, so a
   damaged earlier member does not consume the total extraction budget.
+- Cleans only the current candidate's unique extraction folder in a finally
+  block. Failures cannot leave normal-path staging debris, and parallel NUGE
+  instances do not delete each other's active extraction directories.
 - Extracted ROM members still go through NUGE's separate structural validator.
   Successful extraction alone is never treated as proof of a valid game.
 
