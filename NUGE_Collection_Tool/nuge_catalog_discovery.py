@@ -153,7 +153,7 @@ def _parse_feed(result: Any, core: Any) -> dict[str, Any]:
         if _local_name(element.tag) not in {"item", "entry"}:
             continue
         title = _xml_text(element, {"title"})
-        description = _xml_text(element, {"description", "summary", "content"})
+        description = _plain_text(_xml_text(element, {"description", "summary", "content"}))
         link = ""
         for child in element:
             if _local_name(child.tag) == "link":
@@ -428,6 +428,10 @@ class CatalogScanner:
             if payload is None:
                 if page == 1:
                     summary["wordpress_status"] = "unavailable"
+                else:
+                    # A later-page failure means the REST index may be incomplete;
+                    # try sitemap/feed/HTML adapters rather than treating it as done.
+                    summary["wordpress_pages_truncated"] = True
                 break
             any_success = True
             summary["wordpress_status"] = "available"
