@@ -1,11 +1,11 @@
 NUGE COLLECTION TOOL — LIGHTWEIGHT EDITION
 =========================================
-Version: 1.2.0
+Version: 1.3.1
 Build date: 2026-12-22
 Runtime: Python 3.11+ standard library only
 Interface: Interactive Windows terminal menu
 
-Changes in 1.2.0:
+Historical changes in 1.2.0:
 - Added local IPS, BPS, and UPS patch application for base game files supplied
   by the user. No remote base-ROM retrieval is performed by the patch workflow.
 - BPS supports SourceRead, TargetRead, SourceCopy, and overlapping TargetCopy.
@@ -97,3 +97,47 @@ Validation status:
   and all 75 tests passed (including the mocked Responses API tool-call loop).
 - This validates fixture behavior only. No real API key, actual OpenAI request,
   live website crawl, or Windows desktop launch has been tested yet.
+
+
+V1.3.1 — FREE MODE AND ARCHIVE HARDENING
+----------------------------------------
+- Windows launcher now uses nuge_free_runner.py, which installs free mode before
+  entering the existing application. Normal launch does not read OPENAI_API_KEY
+  or make OpenAI API requests.
+- Discovery calls the deterministic standard-library scanner directly, even
+  when OPENAI_API_KEY is present. The optional AI module is not activated by
+  either the normal Windows launcher or the core scan_sources() entry point.
+- Added separately named free_max_pages_per_source and free_max_crawl_depth
+  settings (defaults 500 and 8; configurable up to 5,000 pages and depth 12).
+  Existing page/depth settings are preserved.
+- Static crawling now seeds from robots.txt Sitemap declarations and probes
+  /sitemap.xml when no usable same-host sitemap is declared. Sitemap indexes,
+  XML feeds, RSS, and Atom link href elements are supported.
+- Sitemap URLs and redirects are restricted to the exact configured source
+  hostname. CDN subdomains/external hosts are skipped unless saved separately.
+  Robots sitemap seeds are capped at 100; queued URLs are capped at
+  min(50,000, max(1,000, max_pages_per_source * 10)). Reaching either cap is
+  explicitly reported as a partial scan.
+- Crawl queue now uses a deque plus visited/queued sets to avoid repeated
+  queue scans and improve large catalog traversal.
+- Replaced ZIP extraction at runtime with unique temporary directories,
+  strict archive-member path/type/encryption checks, entry/member/size/ratio
+  bounds, streaming extraction, full-read CRC verification, and cleanup of
+  partial/corrupt outputs.
+- Extracted members still pass through the existing ROM structural validators.
+- Added focused regression tests in test_free_mode.py.
+- Added AI_DEVELOPMENT_GUIDELINES.md documenting the established Neon workflow.
+
+Validation:
+- Latest push workflow run on commit 3350fcc0c8a10010316e6a5df8aec0b82dc59773:
+  Python 3.12 compilation passed and all 95 tests passed (7.701 seconds).
+- Tests include free-mode selection with an API key present, crawl coverage
+  beyond 100 pages and depth 4, robots sitemap seeding, Atom/XML handling,
+  exact-host filtering, ZIP security/CRC cases, per-candidate staging cleanup,
+  and a synthetic ZIP-download through structural validation and library-import
+  integration. Concurrent-instance and duplicate-sitemap/homepage fixtures
+  verify scoped cleanup and correct response handling.
+- No Windows desktop launch, live crawl of the five configured sources, or
+  real authorized download has yet been performed.
+- The new tests use synthetic local ZIP fixtures; they do not establish that
+  any given live website is accessible or that every catalog is discoverable.

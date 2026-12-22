@@ -564,7 +564,7 @@ class DiscoveryDiagnosticsTests(unittest.TestCase):
             wishlist = [{"id": "homebrew-1", "title": "Example Homebrew", "platform": "GameBoyAdvance", "aliases": [], "distribution_type": "homebrew"}]
             with patch("nuge_tool.resolve_public_ips", return_value=["127.0.0.1"]):
                 candidates, summary = tool.discover_source(
-                    source, wishlist, {"max_pages_per_source": 5, "max_crawl_depth": 0, "request_delay_ms": 0},
+                    source, wishlist, {"max_pages_per_source": 5, "max_crawl_depth": 0, "request_delay_ms": 0, "enable_sitemap_discovery": False},
                     tool.SafeFetcher(allow_nonstandard_ports=True),
                 )
             self.assertEqual(summary["status"], "candidates_found")
@@ -624,7 +624,7 @@ class DiscoveryDiagnosticsTests(unittest.TestCase):
                 calls.append(url)
                 return tool.FetchResult(200, url, {"content-type": "application/octet-stream"}, data=b"binary")
         source = {"id": "local", "url": "https://example.test/", "authorized_by_user": True}
-        found, summary = tool.discover_source(source, [], {"max_pages_per_source": 3, "max_crawl_depth": 2}, FakeFetcher())
+        found, summary = tool.discover_source(source, [], {"max_pages_per_source": 3, "max_crawl_depth": 2, "enable_sitemap_discovery": False}, FakeFetcher())
         self.assertEqual(found, [])
         self.assertEqual(len(calls), 1)
         self.assertEqual(summary["non_html_pages_skipped"], 1)

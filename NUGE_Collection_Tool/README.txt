@@ -1,14 +1,34 @@
 NUGE COLLECTION TOOL — LIGHTWEIGHT EDITION
 =========================================
 
+CURRENT DEFAULT: FREE MODE (V1.3.1)
+-----------------------------------
+The normal Windows launcher uses the local standard-library scanner. It does
+not call the OpenAI API, read OPENAI_API_KEY, or require paid credits. Existing
+AI-discovery code is retained only as optional research code; the normal
+launcher does not activate it.
+
+Free discovery defaults to up to 500 pages per source and crawl depth 8. The
+crawler supports configurable limits up to 5,000 pages and depth 12 per source.
+It seeds discovery from robots.txt sitemap declarations and the conventional
+/sitemap.xml path when needed, including sitemap indexes and Atom-style link
+elements. Sitemap URLs and redirects must use the exact configured source
+hostname; other subdomains/CDNs are skipped unless added as their own saved
+source. The crawl queue is bounded (at most 50,000 URLs), with at most 100
+sitemap seeds. If either safety bound is reached, the report explicitly marks
+the scan partial. These are still safety bounds, not a promise that every site
+can be completely crawled. JavaScript-rendered pages and external intermediate
+download pages may remain inaccessible.
+
+
 A minimalist Windows command-line utility. No desktop app, local web server,
 Edge window, browser automation, or third-party Python packages.
 
 WHAT IT DOES
 ------------
 - Keeps a persistent wishlist, source list, discovery queue, and library manifest.
-- Scans supported static HTML and XML/sitemap pages and reports exactly what
-  it found, what it skipped, and why it found no candidates.
+- Scans supported static HTML, XML/RSS/Atom, and robots.txt-declared sitemaps;
+  reports exactly what it found, what it skipped, and why it found no candidates.
 - Keeps same-title releases on different consoles as separate wishlist entries.
 - Reconciles an older 242-entry import with the canonical 246-entry wishlist
   without removing or overwriting any existing entries.
@@ -126,9 +146,10 @@ FIRST RUN / UPDATE
 Recommended folder:
   E:\ROM_Downloader\NUGE_Collection_Tool
 
-1. Extract the update package into the existing tool folder and allow nuge_tool.py,
-   README.txt, BUILD_INFO.txt, test_nuge_tool.py, and NUGE_Game_Wishlist.json to
-   be replaced.
+1. Extract the update package into the existing tool folder and allow the new
+   launcher and program files to be added/replaced: Run_NUGE_Collection_Tool.bat,
+   nuge_tool.py, nuge_free_runner.py, nuge_free_mode.py, README.txt, BUILD_INFO.txt,
+   AI_DEVELOPMENT_GUIDELINES.md, test_nuge_tool.py, and test_free_mode.py.
 2. Do NOT delete or replace the existing config.json or data folder. They contain
    your library path, saved sources, wishlist, and discovery history.
 3. Keep E:\ROM_Downloader\NUGE_Game_Wishlist.json in place. V1.1 reconciles
@@ -147,12 +168,16 @@ V1.1.1 REPORT IMPROVEMENTS
 
 FILES
 -----
-nuge_tool.py                    Main program
+nuge_tool.py                    Existing core program
+nuge_free_mode.py                Free-mode defaults and hardened ZIP extraction
+nuge_free_runner.py              Launcher bootstrap (free mode)
 Run_NUGE_Collection_Tool.bat    Windows launcher
 README.txt                      This guide
 BUILD_INFO.txt                  Build and test record
+AI_DEVELOPMENT_GUIDELINES.md    Neon implementation/review process
 NUGE_Game_Wishlist.json         Canonical 246-entry wishlist fallback
-test_nuge_tool.py               Local automated regression tests
+test_nuge_tool.py               Core regression tests
+test_free_mode.py               Free-mode/archive regression tests
 
 data\wishlist.json              Persistent editable wishlist
  data\sources.json              Saved sources and user authorization declarations
@@ -169,7 +194,7 @@ REQUIREMENTS
 RUN TESTS
 ---------
 From this folder:
-  py -3 -m unittest -v test_nuge_tool
+  py -3 -m unittest discover -s . -p "test_*.py" -v
 
 V1.1.1 SOURCE DIAGNOSIS NOTES
 -----------------------------
@@ -201,7 +226,7 @@ V1.2.0 PATCH WORKFLOW NOTES
   or invoked automatically.
 
 
-V1.3.0 AI-DIRECTED DISCOVERY (DRAFT)
+OPTIONAL AI-DISCOVERY IMPLEMENTATION (NOT USED BY THE NORMAL LAUNCHER)
 ------------------------------------
 V1.3 adds an OpenAI Responses API agent. The model chooses which relevant
 public page to inspect next, including catalog pages, pagination, categories,
@@ -245,8 +270,9 @@ OPENAI API SETUP
 
 The AI agent reads OPENAI_API_KEY from the process environment only. The key
 is not copied into config.json, reports, logs, or the discovery database.
-If the key is unavailable, the tool offers the old static crawler as an
-explicit fallback; that crawler still has its legacy page/depth limits.
+The standard Windows launcher does not use this optional AI mode. It starts
+in free mode and uses the standard-library static crawler even if an
+OPENAI_API_KEY environment variable is present. No API credits are required.
 
 AI SETTINGS (config.json)
 -------------------------
@@ -307,5 +333,63 @@ From PowerShell or Command Prompt in the NUGE_Collection_Tool folder:
   py -3 -m compileall -q .
   py -3 -m unittest discover -s . -p "test_*.py" -v
 
-GitHub Actions also runs compilation and the full unittest discovery on pushes
-to the AI-discovery branch and on pull requests touching this tool.
+GitHub Actions runs compilation and the full unittest discovery on pushes to
+the active NUGE development branches and on pull requests touching this tool.
+
+
+V1.3.1 FREE MODE AND ARCHIVE HARDENING
+--------------------------------------
+The normal Windows launcher now starts through nuge_free_runner.py:
+- Uses the free static scanner directly. It does not inspect OPENAI_API_KEY or
+  call the paid Responses API, so an old environment variable cannot create
+  accidental API usage.
+- Defaults to up to 500 pages per source and crawl depth 8. You can adjust
+  free_max_pages_per_source (1–5000) and free_max_crawl_depth (0–12) in config.json.
+  Existing max_pages_per_source and max_crawl_depth values are left intact.
+- Seeds each source crawl from robots.txt Sitemap declarations, falling back to
+  /sitemap.xml when no same-host sitemap is declared or a declared sitemap fails.
+  It supports sitemap indexes, RSS/Atom XML, and Atom link href attributes.
+- Uses a queue plus visited/queued sets to avoid repeated URL checks and the
+  quadratic duplicate-queue scan from the old crawler. It respects the configured
+  request delay during sitemap bootstrap and normal page crawling.
+- Accepts only sitemap URLs and redirects on the exact configured hostname.
+  CDN subdomains and other hosts are skipped unless saved as separate sources.
+  The queue is capped at 50,000 URLs and robots.txt sitemap seeds at 100; queue
+  or seed caps are reported as partial scans instead of silently claiming full
+  coverage.
+- You can disable the sitemap bootstrap with enable_sitemap_discovery=false in
+  config.json, though this reduces coverage on sites whose catalog pages are not
+  linked from the main page.
+- Reports the current limits and reminds you to inspect partial-scan diagnostics.
+- Keeps the previous core menu, wishlist, source list, discovery queue, and
+  library paths. No existing user data is migrated or deleted by the launcher.
+
+ZIP extraction improvements:
+- Creates a unique temporary extraction directory for every archive, avoiding
+  same-second filename/directory collisions.
+- Rejects absolute paths, parent traversal, Windows drive paths, symlinks,
+  special files, and encrypted ZIP members.
+- Limits ZIP directory entries, supported ROM members, per-member size, total
+  uncompressed size, and compression ratio.
+- Streams output rather than loading entire members into memory.
+- Reads each member to EOF so ZIP CRC verification occurs; damaged members are
+  removed and reported.
+- Counts uncompressed bytes only after a member finishes successfully, so a
+  damaged earlier member does not consume the total extraction budget.
+- Cleans only the current candidate's unique extraction folder in a finally
+  block. Failures cannot leave normal-path staging debris, and parallel NUGE
+  instances do not delete each other's active extraction directories.
+- Extracted ROM members still go through NUGE's separate structural validator.
+  Successful extraction alone is never treated as proof of a valid game.
+
+AI / Neon workflow:
+See AI_DEVELOPMENT_GUIDELINES.md for the established inspect → research → bounded
+task → proof tests → implementation → full regression → independent review →
+one correction pass → evidence-based report workflow.
+
+Additional tests:
+  py -3 -m unittest discover -s . -p "test_*.py" -v
+
+The automated tests use local synthetic fixtures. They do not prove that every
+live website is accessible or that the Windows launcher's real-world download
+behavior has been tested.

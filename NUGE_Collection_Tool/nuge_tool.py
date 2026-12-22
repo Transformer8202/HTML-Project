@@ -8,6 +8,7 @@ bypass access controls, or treat a filename/extension as proof of validity.
 from __future__ import annotations
 
 import csv
+from collections import deque
 import hashlib
 import ipaddress
 import json
@@ -30,7 +31,7 @@ from pathlib import Path, PurePosixPath
 from typing import Any
 import http.client
 
-VERSION = "1.3.0"
+VERSION = "1.3.1"
 APP_DIR = Path(__file__).resolve().parent
 DATA_DIR = APP_DIR / "data"
 REPORT_DIR = APP_DIR / "reports"
@@ -40,7 +41,7 @@ SOURCES_PATH = DATA_DIR / "sources.json"
 WISHLIST_PATH = DATA_DIR / "wishlist.json"
 DISCOVERIES_PATH = DATA_DIR / "discoveries.json"
 MANIFEST_NAME = "nuge-lite-manifest.json"
-USER_AGENT = "NUGE-Collection-Tool/1.3.0 (+local library manager)"
+USER_AGENT = "NUGE-Collection-Tool/1.3.1 (+local library manager)"
 
 ROM_PLATFORM: dict[str, str] = {
     ".gba": "GameBoyAdvance",
@@ -936,10 +937,32 @@ def discover_source(source: dict[str, Any], wishlist: list[dict[str, Any]], conf
         return [], {"source": safe_report_url(str(source.get("url", ""))), "status": "blocked", "reason": "Source authorization was not confirmed."}
     root = source["url"]
     root_host = urllib.parse.urlsplit(root).hostname or ""
-    max_pages = max(1, min(int(config.get("max_pages_per_source", 25)), 100))
-    max_depth = max(0, min(int(config.get("max_crawl_depth", 2)), 4))
-    queue: list[tuple[str, int]] = [(root, 0)]
+    max_pages = max(1, min(int(config.get("max_pages_per_source", 25)), 5000))
+    max_depth = max(0, min(int(config.get("max_crawl_depth", 2)), 12))
+    queue: deque[tuple[str, int]] = deque([(root, 0)])
     seen: set[str] = set()
+    queued: set[str] = {root.split("#", 1)[0]}
+    queue_url_limit = min(50000, max(1000, max_pages * 10))
+
+    def queue_page(url: str, page_depth: int) -> bool:
+        page_key = url.split("#", 1)[0]
+        if page_key in seen or page_key in queued:
+            return False
+        if len(queue) >= queue_url_limit:
+            stats["queued_url_limit_skipped"] += 1
+            return False
+        queue.append((url, page_depth))
+        queued.add(page_key)
+        return True
+
+    def is_approved_sitemap_url(url: str) -> bool:
+        parsed_url = urllib.parse.urlsplit(url)
+        return (
+            parsed_url.scheme in {"http", "https"}
+            and bool(parsed_url.hostname)
+            and parsed_url.hostname.casefold() == root_host.casefold()
+            and not has_sensitive_query(url)
+        )
     candidates: dict[str, dict[str, Any]] = {}
     # Track every supported direct URL before matching/classification. This makes
     # duplicate counts meaningful even when a link is rejected as a modified ROM,
@@ -961,6 +984,11 @@ def discover_source(source: dict[str, Any], wishlist: list[dict[str, Any]], conf
         "blocked_unclassified_downloads": 0, "authorized_patch_links_matched": 0,
         "non_game_software_links": 0,
         "page_limit": max_pages, "max_depth": max_depth,
+        "robots_txt_checked": False, "sitemap_urls_discovered": 0,
+        "sitemap_pages_queued": 0, "external_sitemaps_skipped": 0,
+        "sitemap_fallback_used": False, "bootstrap_requests": 0,
+        "sitemap_seed_limit_skipped": 0, "queued_url_limit": queue_url_limit,
+        "queued_url_limit_skipped": 0,
     }
     errors: list[str] = []
     samples: dict[str, list[dict[str, str]]] = {
@@ -970,22 +998,116 @@ def discover_source(source: dict[str, Any], wishlist: list[dict[str, Any]], conf
     }
     content_types: dict[str, int] = {}
     external_hosts: dict[str, int] = {}
+    bootstrap_errors: list[str] = []
+    prefetched_pages: dict[str, FetchResult] = {}
+
+    # Seed the crawl from robots.txt sitemap declarations. Only sitemap URLs on
+    # the configured root host/subdomains are accepted; external sitemap hosts
+    # are reported but never traversed. If robots.txt has no usable sitemap,
+    # probe the conventional /sitemap.xml location once.
+    root_parts = urllib.parse.urlsplit(root)
+    origin = urllib.parse.urlunsplit((root_parts.scheme, root_parts.netloc, "/", "", ""))
+    robots_url = urllib.parse.urljoin(origin, "robots.txt")
+    fallback_sitemap_url = urllib.parse.urljoin(origin, "sitemap.xml")
+    sitemap_urls: list[str] = []
+    if config.get("enable_sitemap_discovery", True):
+        try:
+            stats["bootstrap_requests"] += 1
+            robots_result = fetcher.fetch_bytes(robots_url, min(MAX_PAGE_BYTES, 512 * 1024), accept_html=True)
+            if not is_approved_sitemap_url(robots_result.final_url):
+                raise SafeNetworkError("robots.txt redirected outside the exact configured source hostname.")
+            stats["robots_txt_checked"] = True
+            for line in (robots_result.data or b"").decode("utf-8", errors="replace").splitlines():
+                if line.strip().casefold().startswith("sitemap:"):
+                    sitemap_value = line.split(":", 1)[1].strip()
+                    if not sitemap_value:
+                        continue
+                    sitemap_url = urllib.parse.urljoin(robots_result.final_url, sitemap_value)
+                    if is_approved_sitemap_url(sitemap_url):
+                        sitemap_key = sitemap_url.split("#", 1)[0]
+                        if sitemap_key not in {item.split("#", 1)[0] for item in sitemap_urls}:
+                            if len(sitemap_urls) < 100:
+                                sitemap_urls.append(sitemap_url)
+                                stats["sitemap_urls_discovered"] += 1
+                            else:
+                                stats["sitemap_seed_limit_skipped"] += 1
+                    else:
+                        stats["external_sitemaps_skipped"] += 1
+        except SafeNetworkError as exc:
+            bootstrap_errors.append(f"{safe_report_url(robots_url)}: {exc}")
+
+        if not sitemap_urls:
+            sitemap_urls.append(fallback_sitemap_url)
+            stats["sitemap_fallback_used"] = True
+
+    def prefetch_sitemap(sitemap_url: str) -> bool:
+        try:
+            if stats["bootstrap_requests"]:
+                time.sleep(max(0.0, min(float(config.get("request_delay_ms", 350)) / 1000.0, 5.0)))
+            stats["bootstrap_requests"] += 1
+            sitemap_result = fetcher.fetch_bytes(sitemap_url, MAX_PAGE_BYTES, accept_html=True)
+            if not is_approved_sitemap_url(sitemap_result.final_url):
+                stats["external_sitemaps_skipped"] += 1
+                bootstrap_errors.append(
+                    f"{safe_report_url(sitemap_url)}: sitemap redirected outside the configured source host."
+                )
+                return False
+            content_type = sitemap_result.headers.get("content-type", "").split(";", 1)[0].strip().casefold()
+            sitemap_path = urllib.parse.urlsplit(sitemap_result.final_url).path.casefold()
+            sample = (sitemap_result.data or b"").lstrip(b"\\xef\\xbb\\xbf\\x00\\t\\r\\n ")[:128].lower()
+            is_xml_content = (
+                "xml" in content_type
+                or sitemap_path.endswith((".xml", ".rss", ".atom"))
+                or sample.startswith((b"<?xml", b"<urlset", b"<sitemapindex", b"<feed", b"<rss"))
+            )
+            if not is_xml_content:
+                bootstrap_errors.append(f"{safe_report_url(sitemap_url)}: response was not an XML sitemap/feed.")
+                return False
+            page_key = sitemap_url.split("#", 1)[0]
+            if queue_page(sitemap_url, 0):
+                prefetched_pages[page_key] = sitemap_result
+                stats["sitemap_pages_queued"] += 1
+            # If the sitemap URL is already the queued homepage/seen page,
+            # don't let the prefetched XML response replace that page's fetch.
+            return True
+        except SafeNetworkError as exc:
+            bootstrap_errors.append(f"{safe_report_url(sitemap_url)}: {exc}")
+            return False
+
+    if config.get("enable_sitemap_discovery", True):
+        sitemap_loaded = False
+        for sitemap_url in sitemap_urls:
+            sitemap_loaded = prefetch_sitemap(sitemap_url) or sitemap_loaded
+        if not sitemap_loaded and fallback_sitemap_url not in sitemap_urls:
+            stats["sitemap_fallback_used"] = True
+            prefetch_sitemap(fallback_sitemap_url)
+
     while queue and stats["pages_attempted"] < max_pages:
-        page_url, depth = queue.pop(0)
+        page_url, depth = queue.popleft()
         page_key = page_url.split("#", 1)[0]
+        queued.discard(page_key)
         if page_key in seen:
             continue
         seen.add(page_key)
         stats["pages_attempted"] += 1
-        if stats["pages_scanned"]:
+        if stats["pages_attempted"] == 1 and stats["bootstrap_requests"]:
+            time.sleep(max(0.0, min(float(config.get("request_delay_ms", 350)) / 1000.0, 5.0)))
+        elif stats["pages_scanned"]:
             time.sleep(max(0.0, min(float(config.get("request_delay_ms", 350)) / 1000.0, 5.0)))
         try:
-            result = fetcher.fetch_bytes(page_url, MAX_PAGE_BYTES, accept_html=True)
+            result = prefetched_pages.pop(page_key, None)
+            if result is None:
+                result = fetcher.fetch_bytes(page_url, MAX_PAGE_BYTES, accept_html=True)
             ctype = result.headers.get("content-type", "").split(";", 1)[0].strip().casefold() or "(not supplied)"
             content_types[ctype] = content_types.get(ctype, 0) + 1
-            is_xml = "xml" in ctype or urllib.parse.urlsplit(result.final_url).path.casefold().endswith((".xml", ".rss", ".atom"))
-            is_html = "html" in ctype or ctype == "(not supplied)" or ctype.startswith("text/")
             body = result.data or b""
+            body_sample = body.lstrip(b"\\xef\\xbb\\xbf\\x00\\t\\r\\n ")[:128].lower()
+            is_xml = (
+                "xml" in ctype
+                or urllib.parse.urlsplit(result.final_url).path.casefold().endswith((".xml", ".rss", ".atom"))
+                or body_sample.startswith((b"<?xml", b"<urlset", b"<sitemapindex", b"<feed", b"<rss"))
+            )
+            is_html = "html" in ctype or ctype == "(not supplied)" or ctype.startswith("text/")
             if not is_html and not is_xml:
                 stats["non_html_pages_skipped"] += 1
                 if len(samples["non_html_pages"]) < 10:
@@ -995,15 +1117,26 @@ def discover_source(source: dict[str, Any], wishlist: list[dict[str, Any]], conf
             if is_xml:
                 try:
                     xml_root = ET.fromstring(body)
-                    locs = [el.text.strip() for el in xml_root.iter() if el.tag.rsplit("}", 1)[-1].casefold() in {"loc", "link"} and el.text and el.text.strip()]
+                    locs: list[str] = []
+                    for element in xml_root.iter():
+                        tag_name = element.tag.rsplit("}", 1)[-1].casefold()
+                        if tag_name == "loc" and element.text and element.text.strip():
+                            locs.append(element.text.strip())
+                        elif tag_name == "link":
+                            href_value = (element.attrib.get("href") or element.attrib.get("url") or "").strip()
+                            if href_value:
+                                locs.append(href_value)
+                            elif element.text and element.text.strip():
+                                locs.append(element.text.strip())
                     for loc in locs:
                         absolute = urllib.parse.urljoin(result.final_url, loc)
-                        if is_same_site_or_subdomain(absolute, root_host) and depth < max_depth:
-                            if absolute not in seen and all(absolute != item[0] for item in queue):
-                                queue.append((absolute, depth + 1))
+                        if is_approved_sitemap_url(absolute) and depth < max_depth:
+                            if queue_page(absolute, depth + 1):
                                 stats["same_site_links_queued"] += 1
-                        else:
+                        elif not is_approved_sitemap_url(absolute):
                             stats["external_links_not_followed"] += 1
+                        else:
+                            stats["same_site_links_skipped_depth"] += 1
                     continue
                 except ET.ParseError as exc:
                     errors.append(f"{safe_report_url(page_url)}: XML parse failed: {exc}")
@@ -1140,8 +1273,7 @@ def discover_source(source: dict[str, Any], wishlist: list[dict[str, Any]], conf
                     if parsed.query and len(parsed.query) > 160:
                         continue
                     if depth < max_depth:
-                        if absolute not in seen and all(absolute != item[0] for item in queue):
-                            queue.append((absolute, depth + 1))
+                        if queue_page(absolute, depth + 1):
                             stats["same_site_links_queued"] += 1
                     else:
                         stats["same_site_links_skipped_depth"] += 1
@@ -1206,12 +1338,18 @@ def discover_source(source: dict[str, Any], wishlist: list[dict[str, Any]], conf
         interpretation = "Potential links were found but filtered by platform or identity checks."
 
     limit_reached = bool(queue and stats["pages_attempted"] >= max_pages)
+    queue_limited = stats["queued_url_limit_skipped"] > 0 or stats["sitemap_seed_limit_skipped"] > 0
     depth_limited = stats["same_site_links_skipped_depth"] > 0
     if limit_reached:
         scan_completeness = "partial_page_limit"
         scope_note = (f"Partial scan: {stats['pages_scanned']} pages were examined; "
                       f"{len(queue)} queued pages remained when the {max_pages}-page limit was reached. "
                       "No conclusion should be drawn about unscanned pages.")
+    elif queue_limited:
+        scan_completeness = "partial_queue_limit"
+        scope_note = (f"Partial scan: the crawl queue or sitemap-seed safety limit was reached. "
+                      f"{stats['queued_url_limit_skipped']} page URLs and "
+                      f"{stats['sitemap_seed_limit_skipped']} sitemap seeds were skipped.")
     elif depth_limited:
         scan_completeness = "partial_depth_limit"
         scope_note = (f"Partial scan: {stats['pages_scanned']} pages were examined; "
@@ -1223,11 +1361,11 @@ def discover_source(source: dict[str, Any], wishlist: list[dict[str, Any]], conf
         "source": safe_report_url(root), "status": status, "interpretation": interpretation,
         **stats, "candidates_found": len(candidates),
         "pages_remaining_in_queue": len(queue), "page_limit_reached": limit_reached,
-        "depth_limit_reached": depth_limited,
+        "depth_limit_reached": depth_limited, "queue_limit_reached": queue_limited,
         "scan_completeness": scan_completeness, "scope_note": scope_note,
         "external_hosts_seen": dict(sorted(external_hosts.items(), key=lambda item: (-item[1], item[0]))[:20]),
         "content_types": content_types, "samples": samples,
-        "errors": errors[:20], "scanned_at": now_iso(),
+        "bootstrap_errors": bootstrap_errors[:20], "errors": errors[:20], "scanned_at": now_iso(),
     }
     return list(candidates.values()), summary
 
@@ -2046,8 +2184,14 @@ def scan_sources_static(config: dict[str, Any]) -> tuple[int, list[dict[str, Any
             print(f"  Diagnosis: {summary.get('interpretation', '')}")
             if summary.get("external_intermediate_links_not_followed"):
                 print(f"  External download/intermediate links not followed: {summary['external_intermediate_links_not_followed']}")
-            if summary.get("page_limit_reached") or summary.get("depth_limit_reached"):
-                print("  Note: a crawl limit was reached; inspect the report for queued pages/depth skips.")
+            if (
+                summary.get("page_limit_reached")
+                or summary.get("depth_limit_reached")
+                or summary.get("queue_limit_reached")
+            ):
+                print("  Note: a crawl safety limit was reached; this scan is partial. Inspect the report for queued URLs, sitemap seeds, and depth skips.")
+            for warning in summary.get("bootstrap_errors", [])[:2]:
+                print(f"  Sitemap/bootstrap warning: {warning}")
         for candidate in found:
             previous = prior.get(candidate["url"])
             if previous and previous.get("status") in {"imported", "duplicate", "rejected", "quarantined"}:
@@ -2081,14 +2225,8 @@ def scan_sources_static(config: dict[str, Any]) -> tuple[int, list[dict[str, Any
 
 
 def scan_sources(config: dict[str, Any]) -> tuple[int, list[dict[str, Any]]]:
-    """Use the AI-directed crawler by default; preserve the static scanner as fallback."""
-    try:
-        from ai_discovery import scan_sources_with_ai
-    except ImportError as exc:
-        print(f"AI discovery module is unavailable: {exc}")
-        print("Falling back to the legacy static crawler.")
-        return scan_sources_static(config)
-    return scan_sources_with_ai(sys.modules[__name__], config)
+    """Use the deterministic free scanner by default; never invoke a paid API implicitly."""
+    return scan_sources_static(config)
 
 
 def _candidate_file_type(candidate: dict[str, Any]) -> str:
@@ -2130,6 +2268,7 @@ def process_downloads(config: dict[str, Any]) -> None:
         print(f"[{number}/{len(pending)}] {label}")
         ext = _candidate_file_type(candidate)
         temp_path = STAGING_DIR / (candidate["id"] + ".part" + ext)
+        extraction_dirs: set[Path] = set()
         candidate["status"] = "downloading"
         try:
             if ext not in DOWNLOAD_EXTENSIONS:
@@ -2138,6 +2277,7 @@ def process_downloads(config: dict[str, Any]) -> None:
             candidate["final_url"] = result.final_url
             if ext in ARCHIVE_EXTENSIONS:
                 members, warnings = extract_zip_safely(temp_path, STAGING_DIR, config)
+                extraction_dirs.update(member.path.parent for member in members)
                 if warnings:
                     for warning in warnings[:5]:
                         print("  Archive: " + warning)
@@ -2167,10 +2307,9 @@ def process_downloads(config: dict[str, Any]) -> None:
                 candidate["status"] = "imported" if imported_count else "quarantined"
                 candidate["result"] = (f"{imported_count} member(s) imported; {len(members)-imported_count} member(s) quarantined or skipped."
                                        if members else "Archive preserved in quarantine because no supported game files were extracted.")
-                for member in members:
-                    member.path.unlink(missing_ok=True)
-                for maybe_dir in STAGING_DIR.glob("extract_*"):
-                    shutil.rmtree(maybe_dir, ignore_errors=True)
+                # Extraction folders are cleaned in the per-candidate finally
+                # block, so failures cannot leave staging debris and parallel
+                # NUGE instances cannot delete each other's work directories.
             else:
                 validation = validate_rom(temp_path)
                 if validation.valid and validation.level == "structurally_valid" and config.get("auto_import_structurally_valid", True):
@@ -2204,6 +2343,8 @@ def process_downloads(config: dict[str, Any]) -> None:
             print(f"  FAILED: {exc}")
         finally:
             temp_path.unlink(missing_ok=True)
+            for extraction_dir in extraction_dirs:
+                shutil.rmtree(extraction_dir, ignore_errors=True)
         batch_rows.append({k: candidate.get(k, "") for k in ("game_title", "filename", "extension", "platform_hint", "source_label", "url", "confidence", "evidence", "status", "result")})
         atomic_json(DISCOVERIES_PATH, {"candidates": candidates, "updated_at": now_iso()})
     write_batch_report(batch_rows)
@@ -2573,6 +2714,10 @@ def menu(config: dict[str, Any]) -> None:
 
 def main() -> int:
     try:
+        # Apply the free-mode scanner and hardened ZIP extraction regardless
+        # of whether the user launched the .bat wrapper or this script directly.
+        from nuge_free_mode import install as install_free_mode
+        install_free_mode(sys.modules[__name__])
         config = ensure_layout()
         print(f"NUGE Collection Tool v{VERSION} — lightweight edition")
         print(f"Working folder: {APP_DIR}")
