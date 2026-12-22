@@ -49,8 +49,9 @@ Menu option 2 now uses the deterministic catalog indexer by default:
 - Same-host robots.txt sitemap declarations and sitemap indexes (up to
   catalog_max_sitemap_files, 8 by default).
 - RSS/Atom feeds when WordPress metadata is unavailable or incomplete.
-- The homepage and a small, prioritized set of same-host catalog/category
-  indexes (up to catalog_max_index_pages, 8 by default).
+- Starting at the homepage, priority-ranked same-host catalog/category
+  indexes are followed recursively (catalog_max_index_pages, 30 by default;
+  catalog_max_wp_pages, 15 by default).
 - A per-source network request budget (catalog_max_requests_per_source, 40 by
   default) prevents sprawling link graphs.
 - Extracted catalog metadata is cached for catalog_cache_ttl_hours (24 by
