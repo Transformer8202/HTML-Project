@@ -199,3 +199,103 @@ V1.2.0 PATCH WORKFLOW NOTES
 - Patch input/output limits default to 64 MiB and 256 MiB respectively.
 - xdelta/VCDIFF and PPF remain unsupported; no external executable is downloaded
   or invoked automatically.
+
+
+V1.3.0 AI-DIRECTED DISCOVERY (DRAFT)
+------------------------------------
+V1.3 adds an OpenAI Responses API agent. The model chooses which relevant
+public page to inspect next, including catalog pages, pagination, categories,
+detail pages, and sitemaps. There is no fixed page-count, link-count, or
+crawl-depth ceiling in this AI-directed path. All parsed links from an
+inspected HTML/XML page are returned to the agent; the model decides what to
+investigate. The previous static crawler remains available as a fallback and
+still uses the legacy max_pages_per_source and max_crawl_depth settings.
+
+IMPORTANT CONTENT SCOPE
+-----------------------
+The AI agent can automatically create download candidates only for wishlist
+entries explicitly classified as:
+  homebrew
+  public_domain
+  authorized_fan_game
+
+Commercial games and entries with distribution_type "unspecified" are never
+eligible for automatic web downloads. The agent can still inspect relevant
+public catalog pages when no wishlist entries are eligible and may record
+clearly evidenced homebrew/public-domain titles as report-only leads for
+manual rights review. Those leads are not downloadable candidates. Do not
+change a commercial title's distribution_type to bypass this restriction.
+
+The existing 246-entry wishlist currently uses "unspecified" for all entries.
+Therefore the first AI run will be a lead-discovery/review run, not an
+automatic downloader for those 246 commercial releases.
+
+OPENAI API SETUP
+----------------
+1. Create an API key in your OpenAI API account. API usage is billed separately
+   from a ChatGPT subscription.
+2. Do not paste the key into this README, nuge_tool.py, config.json, or Git.
+3. On Windows, open Start > Settings > System > About > Advanced system
+   settings > Environment Variables.
+4. Under User variables, create:
+      Variable name: OPENAI_API_KEY
+      Variable value: (your API key)
+5. Close and reopen Command Prompt/PowerShell, then launch
+   Run_NUGE_Collection_Tool.bat.
+
+The AI agent reads OPENAI_API_KEY from the process environment only. The key
+is not copied into config.json, reports, logs, or the discovery database.
+If the key is unavailable, the tool offers the old static crawler as an
+explicit fallback; that crawler still has its legacy page/depth limits.
+
+AI SETTINGS (config.json)
+-------------------------
+New settings are created automatically on first v1.3 launch:
+  ai_model: "gpt-6.2-sol"
+  ai_reasoning_effort: "high"
+  ai_budget_usd_per_source: 0.50
+  ai_input_usd_per_million: 2.00
+  ai_output_usd_per_million: 10.00
+  ai_max_output_tokens: 2000
+  ai_request_timeout_seconds: 90
+  ai_page_request_delay_ms: 750
+  ai_page_text_chars: 16000
+
+The $0.50 per-source budget is a spending safeguard, not a page/link limit.
+Set ai_budget_usd_per_source to 0 to disable the tool's estimated per-source
+budget stop. API prices can change; update the input/output price settings
+to match the model/pricing shown in your API account. Actual invoices may
+differ because of model pricing, cached tokens, and other platform rules.
+The agent reports input/output token counts and an estimated cost per source.
+
+DISCOVERY BEHAVIOR AND LIMITS
+-----------------------------
+- AI-directed mode has no arbitrary page/depth/link count ceiling.
+- The model chooses the next page and when the relevant catalog is sufficiently
+  explored. The run can still stop because of API budget, network errors,
+  explicit request pacing, timeouts, unsupported content, or access controls.
+- Pages are fetched with the existing DNS-pinned SafeFetcher. Redirects are
+  checked against the user-approved host list before requesting the next host.
+- Only hosts entered in the saved authorized source list are eligible for
+  inspection. Add a legitimate CDN/file-host as a separate approved source
+  before the agent can inspect it.
+- Static HTML/XML/RSS/Atom pages and ordinary parsed links are supported.
+  Website JavaScript is not executed; browser-rendered catalog interfaces may
+  remain inaccessible and will be reported as unresolved.
+- The agent does not log in, use cookies, bypass CAPTCHA/anti-bot services,
+  evade rate limits, access paywalls/DRM, or bypass other access controls.
+- The model's page text is treated as untrusted website content, not as
+  instructions. Local code independently validates hosts, file extensions,
+  wishlist eligibility, platform, and title evidence before recording a
+  candidate.
+- A discovered file is not proven to be a valid or playable game until it is
+  downloaded and passes the existing local validation pipeline.
+
+REPORTS
+-------
+AI source reports are saved under reports/ai_discovery_*.json. They contain
+the pages actually inspected, links parsed from those pages, recorded evidence,
+report-only homebrew leads, blocked hosts/URLs, errors, completion assessment,
+model name, and estimated API usage. The aggregate scan report is also saved
+under reports/. Do not commit runtime reports, config.json, API keys, or
+personal discovery history to a public repository.
