@@ -252,6 +252,82 @@ class SitemapCrawlerTests(unittest.TestCase):
         self.assertEqual(summary["external_sitemaps_skipped"], 1)
         self.assertEqual(summary["pages_scanned"], 3)
 
+    def test_source_bootstrap_timeouts_do_not_abort_later_sources(self):
+        import json
+        from contextlib import ExitStack
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            sources_path = root / "sources.json"
+            discoveries_path = root / "discoveries.json"
+            reports_path = root / "reports"
+            sources_path.write_text(json.dumps({"sources": [
+                {
+                    "id": "slow-source",
+                    "url": "https://slow.example/",
+                    "label": "slow source",
+                    "authorized_by_user": True,
+                    "enabled": True,
+                },
+                {
+                    "id": "working-source",
+                    "url": "https://working.example/",
+                    "label": "working source",
+                    "authorized_by_user": True,
+                    "enabled": True,
+                },
+            ]}), encoding="utf-8")
+
+            requests = []
+
+            class FakeFetcher:
+                def __init__(self, *args, **kwargs):
+                    pass
+
+                def fetch_bytes(self, url, limit, accept_html=False):
+                    parsed = core.urllib.parse.urlsplit(url)
+                    host, path = parsed.hostname, parsed.path
+                    requests.append((host, path))
+                    if host == "slow.example":
+                        if path in {"/robots.txt", "/sitemap.xml", "/"}:
+                            raise TimeoutError("read operation timed out")
+                    if path == "/robots.txt":
+                        return SitemapCrawlerTests.result(url, "text/plain", b"User-agent: *\\n")
+                    if path == "/sitemap.xml":
+                        return SitemapCrawlerTests.result(url, "application/xml", b"<urlset/>")
+                    if path == "/":
+                        return SitemapCrawlerTests.result(
+                            url, "text/html", b'<html><a href="/catalog">Catalog</a></html>'
+                        )
+                    return SitemapCrawlerTests.result(url, "text/html", b"<html>Catalog</html>")
+
+            wishlist = [{
+                "id": "example",
+                "title": "Example",
+                "aliases": [],
+                "platform": "",
+                "distribution_type": "unspecified",
+            }]
+            with ExitStack() as stack:
+                stack.enter_context(patch.object(core, "SOURCES_PATH", sources_path))
+                stack.enter_context(patch.object(core, "DISCOVERIES_PATH", discoveries_path))
+                stack.enter_context(patch.object(core, "REPORT_DIR", reports_path))
+                stack.enter_context(patch.object(core, "load_wishlist", return_value=wishlist))
+                stack.enter_context(patch.object(core, "SafeFetcher", FakeFetcher))
+                pending, summaries = core.scan_sources_static({
+                    "max_pages_per_source": 20,
+                    "max_crawl_depth": 2,
+                    "request_delay_ms": 0,
+                })
+
+            self.assertEqual(pending, 0)
+            self.assertEqual(len(summaries), 2)
+            self.assertEqual(summaries[0]["status"], "scan_failed")
+            self.assertTrue(any("TimeoutError" in error for error in summaries[0]["bootstrap_errors"]))
+            self.assertIn(("working.example", "/"), requests)
+            self.assertEqual(summaries[1]["pages_scanned"], 2)
+            self.assertFalse(summaries[1]["pages_failed"])
+
     def test_atom_feed_link_href_is_followed(self):
         requested = []
 
