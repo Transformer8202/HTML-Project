@@ -1,6 +1,6 @@
 NUGE COLLECTION TOOL — LIGHTWEIGHT EDITION
 =========================================
-Version: 1.4.2
+Version: 1.4.3
 Build date: 2026-12-22
 Runtime: Python 3.11+ standard library only
 Interface: Interactive Windows terminal menu
@@ -237,3 +237,22 @@ Validation status:
   all 107 tests passed (6.866 seconds).
 - Tests use synthetic fixtures only. No live catalog fetch, ROM download, game
   file verification, or Windows desktop launch is performed by CI.
+
+
+V1.4.3 — CATALOG IDENTITY AND PAGE-TYPE REPAIR
+------------------------------------------------
+- Give cheats/guides and add-ons page-type precedence so they cannot inflate
+  primary game matches or platform-mismatch counts.
+- Preserve the underlying title/platform relationship on supporting records.
+- Reject numeric-only HTML anchor labels; require exact URL identity when the
+  visible link label is only a number or badge.
+- Compare URL and visible-title identity evidence instead of always preferring
+  a broad URL substring over a more specific page-title match.
+- Normalize "Legend of Zelda, The" ordering, Nintendo DS path prefixes, common
+  region/version suffixes, and exact repeated title text.
+- Add explicit official subtitle handling for Super Mario Advance 2 and 4.
+- Preserve schema-2 compatibility and all download-eligibility rules.
+
+Validation target:
+- Python 3.12 compilation and the complete unittest suite must pass in CI.
+- Synthetic fixtures do not establish live-site coverage or game-file identity.
