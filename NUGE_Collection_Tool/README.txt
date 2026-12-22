@@ -6,14 +6,16 @@ CURRENT DEFAULT: FREE CATALOG MODE (V1.4.4)
 The normal Windows launcher uses a local, standard-library catalog indexer. It
 does not call the OpenAI API, read OPENAI_API_KEY, or require paid credits.
 
-The default scanner is catalog-first, not an unrestricted web crawler. It tries
-public WordPress REST indexes, robots.txt-declared sitemaps, RSS/Atom feeds, and
-priority-ranked same-host HTML catalog/category pages. When a category page
-reveals another relevant index, the scanner follows it in priority order until
-the per-source request budget is reached. Defaults allow up to 15 WordPress
-pages, 30 HTML index pages, and 40 network requests per source; these limits
-are configurable. Extracted metadata is cached for 24 hours and results are
-checkpointed after each source.
+The default scanner is catalog-first, not an unrestricted site-wide crawl.
+It uses public WordPress REST indexes, robots.txt-declared sitemaps and nested
+sitemap indexes, RSS/Atom feeds, and priority-ranked same-host HTML catalog
+pages. WordPress pagination continues through every reported page; sitemap
+indexes and relevant nested HTML category pages are followed until their
+queues are exhausted or the shared per-source request budget is reached.
+There are no fixed page-count or extracted-anchor-count caps in these adapters.
+Each fetched response remains byte-bounded, and the default shared network
+request budget is 40 per source (configurable). Extracted metadata is cached
+for 24 hours and results are checkpointed after each source.
 
 Catalog records contain title/platform metadata and the public catalog page
 URL only. They are not verified game files or download candidates. The default
@@ -45,15 +47,23 @@ WHAT IT DOES
 CATALOG-FIRST DISCOVERY
 ------------------------
 Menu option 2 now uses the deterministic catalog indexer by default:
-- WordPress REST post indexes (up to catalog_max_wp_pages, 5 by default).
-- Same-host robots.txt sitemap declarations and sitemap indexes (up to
-  catalog_max_sitemap_files, 8 by default).
-- RSS/Atom feeds when WordPress metadata is unavailable or incomplete.
-- Starting at the homepage, priority-ranked same-host catalog/category
-  indexes are followed recursively (catalog_max_index_pages, 30 by default;
-  catalog_max_wp_pages, 15 by default).
-- A per-source network request budget (catalog_max_requests_per_source, 40 by
-  default) prevents sprawling link graphs.
+- WordPress REST pagination follows all pages declared by the endpoint's
+  page count, stopping only when that index is exhausted or the shared request
+  budget is reached.
+- Same-host robots.txt sitemap declarations and all discovered child sitemap
+  indexes are followed under the same request budget; no fixed sitemap-count
+  limit is applied.
+- RSS/Atom feeds are checked when WordPress metadata is unavailable or
+  incomplete.
+- Starting at the homepage, priority-ranked same-host catalog/category indexes
+  are followed recursively until no relevant index remains or the shared
+  request budget is reached. There is no separate HTML page-count cap.
+- The shared per-source network request budget
+  (catalog_max_requests_per_source, 40 by default) is the only adapter traversal
+  count limit. Cached responses do not consume another network request.
+- All extracted anchors in each fetched HTML response are considered; response
+  bytes remain bounded by the safe fetcher. Direct game-file and patch URLs are
+  still excluded.
 - Extracted catalog metadata is cached for catalog_cache_ttl_hours (24 by
   default). Set it to 0 to force fresh requests.
 - Catalog title matches are saved in data/catalog_index.json. Extracted
@@ -468,15 +478,16 @@ V1.4.3 CATALOG IDENTITY AND PAGE-TYPE REPAIR
 
 V1.4.4 DEEPER FREE CATALOG DISCOVERY
 ------------------------------------
-- Increase the default WordPress REST page allowance from 5 to 15, with a
-  configurable maximum of 100 pages.
-- Increase the default HTML index allowance from 8 to 30 pages, with a
-  configurable maximum of 100 pages.
-- Expand same-host HTML discovery recursively through relevant nested
-  catalog/category indexes instead of considering only links from the homepage.
-- Prioritize likely catalog indexes and deduplicate URLs before fetching them.
-- Raise the default per-source request budget from 30 to 40. All adapter work
-  remains subject to that budget and the configured same-host restriction.
+- Remove fixed WordPress page, sitemap-count, HTML index-page, feed-item,
+  robots-sitemap, and per-response HTML anchor-count limits from the catalog
+  adapters; WordPress, sitemap, feed, and HTML indexes are processed until
+  exhausted or stopped by the shared request budget.
+- Expand same-host HTML discovery recursively through priority-ranked relevant
+  nested catalog/category indexes instead of considering only homepage links.
+- Deduplicate queued and visited HTML/sitemap URLs to avoid cycles and repeated
+  network requests.
+- Raise the default per-source shared network request budget from 30 to 40.
+  Cached responses can still be examined without spending a network request.
 - Continue to skip direct game-file and patch URLs. Catalog results remain
   metadata-only references, not verified files or download candidates.
 - Existing cache, index schema, user settings, local files, and download
