@@ -214,6 +214,35 @@ class CatalogDiscoveryTests(unittest.TestCase):
         self.assertEqual(guide["classification"], "supporting")
         self.assertEqual(guide["page_type"], "cheats_or_guide")
 
+    def test_single_token_titles_require_exact_or_explicit_variant_identity(self):
+        wishlist = [{
+            "id": "celeste-switch",
+            "title": "Celeste",
+            "aliases": [],
+            "platform": "NintendoSwitch",
+            "distribution_type": "unspecified",
+        }]
+
+        unrelated = catalog.classify_catalog_page(
+            core,
+            wishlist,
+            "Marie Celeste 1984 Atlantis Software",
+            "https://www.romspedia.com/roms/zx-spectrum/marie-celeste-1984-atlantis-software-a",
+        )
+        self.assertEqual(unrelated["classification"], "no_match")
+
+        exact = catalog.classify_catalog_page(
+            core, wishlist, "Celeste",
+            "https://www.romspedia.com/roms/nintendo-switch/celeste/",
+        )
+        self.assertEqual(exact["classification"], "exact")
+
+        explicit_variant = catalog.classify_catalog_page(
+            core, wishlist, "Celeste Randomizer",
+            "https://www.romspedia.com/hacks/celeste-randomizer/",
+        )
+        self.assertEqual(explicit_variant["classification"], "variant")
+
     def test_supporting_page_type_overrides_variant_and_platform_classification(self):
         wishlist = [
             {"id": "crystal", "title": "Pokemon Crystal", "aliases": [],
@@ -437,6 +466,10 @@ class CatalogDiscoveryTests(unittest.TestCase):
         self.assertEqual(summary["supporting_references"], 1)
         self.assertEqual(report["wishlist_matched"], 0)
         self.assertEqual(report["catalog_matches_this_scan"], 0)
+        self.assertEqual(report["catalog_unique_wishlist_entries_matched_this_scan"], 0)
+        self.assertEqual(report["catalog_exact_page_references_this_scan"], 0)
+        self.assertEqual(report["catalog_references_this_scan"], 1)
+        self.assertEqual(report["wishlist_unmatched_count_this_scan"], 1)
         self.assertEqual(report["catalog_supporting_references_this_scan"], 1)
 
     def test_wordpress_pagination_runs_until_the_reported_final_page(self):
@@ -789,6 +822,46 @@ class CatalogDiscoveryTests(unittest.TestCase):
         self.assertEqual(index["entries"][0]["status"], "catalog_only")
         self.assertEqual(index["entries"][0]["identity_status"], "catalog_title_match_not_file_verification")
 
+    def test_report_separates_unique_wishlist_entries_from_exact_page_references(self):
+        self.wishlist = self.wishlist[:1]
+
+        class FakeFetcher:
+            def __init__(self, *args, **kwargs):
+                pass
+
+            def fetch_bytes(self, url, limit, accept_html=False):
+                parsed = core.urllib.parse.urlsplit(url)
+                if parsed.path == "/wp-json/wp/v2/posts":
+                    posts = [
+                        {
+                            "title": {"rendered": "Pokemon Red"},
+                            "link": "https://example.test/pokemon-red/",
+                            "slug": "pokemon-red",
+                        },
+                        {
+                            "title": {"rendered": "Pokemon Red (USA)"},
+                            "link": "https://example.test/pokemon-red-usa/",
+                            "slug": "pokemon-red-usa",
+                        },
+                    ]
+                    return CatalogDiscoveryTests.result(
+                        url, "application/json", json.dumps(posts).encode(),
+                    )
+                raise core.SafeNetworkError("fixture endpoint unavailable")
+
+        self.run_scan(FakeFetcher)
+        report_path = next(self.reports.glob("catalog_discovery_*.json"))
+        report = json.loads(report_path.read_text(encoding="utf-8"))
+        expected_key = core.wishlist_entry_key(self.wishlist[0])
+
+        self.assertEqual(report["wishlist_total"], 1)
+        self.assertEqual(report["wishlist_matched"], 1)
+        self.assertEqual(report["wishlist_matched_keys_this_scan"], [expected_key])
+        self.assertEqual(report["catalog_matches_this_scan"], 1)
+        self.assertEqual(report["catalog_unique_wishlist_entries_matched_this_scan"], 1)
+        self.assertEqual(report["catalog_exact_page_references_this_scan"], 2)
+        self.assertEqual(report["catalog_references_this_scan"], 2)
+
     def test_html_index_parser_collects_all_links_in_the_bounded_response(self):
         class NeverUseLegacyParser:
             def __init__(self, *args, **kwargs):
@@ -898,7 +971,7 @@ class CatalogDiscoveryTests(unittest.TestCase):
             "catalog_request_delay_ms": 0,
             "catalog_request_timeout_seconds": 5,
         })
-        self.assertEqual(scanner.max_requests, 40)
+        self.assertEqual(scanner.max_requests, 60)
         self.assertFalse(hasattr(scanner, "max_wp_pages"))
         self.assertFalse(hasattr(scanner, "max_index_pages"))
         self.assertFalse(hasattr(scanner, "max_sitemaps"))
