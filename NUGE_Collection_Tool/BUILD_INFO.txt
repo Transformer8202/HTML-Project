@@ -113,8 +113,11 @@ V1.3.1 — FREE MODE AND ARCHIVE HARDENING
 - Static crawling now seeds from robots.txt Sitemap declarations and probes
   /sitemap.xml when no usable same-host sitemap is declared. Sitemap indexes,
   XML feeds, RSS, and Atom link href elements are supported.
-- Sitemap hosts and sitemap redirects are checked against the configured
-  source host/subdomains; external hosts are not added to the allowlist.
+- Sitemap URLs and redirects are restricted to the exact configured source
+  hostname. CDN subdomains/external hosts are skipped unless saved separately.
+  Robots sitemap seeds are capped at 100; queued URLs are capped at
+  min(50,000, max(1,000, max_pages_per_source * 10)). Reaching either cap is
+  explicitly reported as a partial scan.
 - Crawl queue now uses a deque plus visited/queued sets to avoid repeated
   queue scans and improve large catalog traversal.
 - Replaced ZIP extraction at runtime with unique temporary directories,
@@ -126,8 +129,12 @@ V1.3.1 — FREE MODE AND ARCHIVE HARDENING
 - Added AI_DEVELOPMENT_GUIDELINES.md documenting the established Neon workflow.
 
 Validation:
-- Previous free-mode/archive-only revision passed all 88 tests. Expanded
-  sitemap/deeper-crawl tests are pending a new full GitHub Actions run.
+- Latest PR workflow run on commit e653e2b1769f05646b3ad8d56b406bb8e02df2e2:
+  Python 3.12 compilation passed and all 94 tests passed (8.686 seconds).
+- Tests include free-mode selection with an API key present, crawl coverage
+  beyond 100 pages and depth 4, robots sitemap seeding, Atom/XML handling,
+  exact-host filtering, ZIP security/CRC cases, and a synthetic ZIP-download
+  through structural validation and library-import integration.
 - No Windows desktop launch, live crawl of the five configured sources, or
   real authorized download has yet been performed.
 - The new tests use synthetic local ZIP fixtures; they do not establish that
