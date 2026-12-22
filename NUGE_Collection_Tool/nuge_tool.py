@@ -954,6 +954,15 @@ def discover_source(source: dict[str, Any], wishlist: list[dict[str, Any]], conf
         queue.append((url, page_depth))
         queued.add(page_key)
         return True
+
+    def is_approved_sitemap_url(url: str) -> bool:
+        parsed_url = urllib.parse.urlsplit(url)
+        return (
+            parsed_url.scheme in {"http", "https"}
+            and bool(parsed_url.hostname)
+            and parsed_url.hostname.casefold() == root_host.casefold()
+            and not has_sensitive_query(url)
+        )
     candidates: dict[str, dict[str, Any]] = {}
     # Track every supported direct URL before matching/classification. This makes
     # duplicate counts meaningful even when a link is rejected as a modified ROM,
@@ -1001,38 +1010,35 @@ def discover_source(source: dict[str, Any], wishlist: list[dict[str, Any]], conf
     robots_url = urllib.parse.urljoin(origin, "robots.txt")
     fallback_sitemap_url = urllib.parse.urljoin(origin, "sitemap.xml")
     sitemap_urls: list[str] = []
-    try:
-        stats["bootstrap_requests"] += 1
-        robots_result = fetcher.fetch_bytes(robots_url, min(MAX_PAGE_BYTES, 512 * 1024), accept_html=True)
-        if not is_same_site_or_subdomain(robots_result.final_url, root_host):
-            raise SafeNetworkError("robots.txt redirected outside the configured source host.")
-        stats["robots_txt_checked"] = True
-        for line in (robots_result.data or b"").decode("utf-8", errors="replace").splitlines():
-            if line.strip().casefold().startswith("sitemap:"):
-                sitemap_value = line.split(":", 1)[1].strip()
-                if not sitemap_value:
-                    continue
-                sitemap_url = urllib.parse.urljoin(robots_result.final_url, sitemap_value)
-                if (
-                    urllib.parse.urlsplit(sitemap_url).scheme in {"http", "https"}
-                    and not has_sensitive_query(sitemap_url)
-                    and is_same_site_or_subdomain(sitemap_url, root_host)
-                ):
-                    sitemap_key = sitemap_url.split("#", 1)[0]
-                    if sitemap_key not in {item.split("#", 1)[0] for item in sitemap_urls}:
-                        if len(sitemap_urls) < 100:
-                            sitemap_urls.append(sitemap_url)
-                            stats["sitemap_urls_discovered"] += 1
-                        else:
-                            stats["sitemap_seed_limit_skipped"] += 1
-                else:
-                    stats["external_sitemaps_skipped"] += 1
-    except SafeNetworkError as exc:
-        bootstrap_errors.append(f"{safe_report_url(robots_url)}: {exc}")
+    if config.get("enable_sitemap_discovery", True):
+        try:
+            stats["bootstrap_requests"] += 1
+            robots_result = fetcher.fetch_bytes(robots_url, min(MAX_PAGE_BYTES, 512 * 1024), accept_html=True)
+            if not is_approved_sitemap_url(robots_result.final_url):
+                raise SafeNetworkError("robots.txt redirected outside the exact configured source hostname.")
+            stats["robots_txt_checked"] = True
+            for line in (robots_result.data or b"").decode("utf-8", errors="replace").splitlines():
+                if line.strip().casefold().startswith("sitemap:"):
+                    sitemap_value = line.split(":", 1)[1].strip()
+                    if not sitemap_value:
+                        continue
+                    sitemap_url = urllib.parse.urljoin(robots_result.final_url, sitemap_value)
+                    if is_approved_sitemap_url(sitemap_url):
+                        sitemap_key = sitemap_url.split("#", 1)[0]
+                        if sitemap_key not in {item.split("#", 1)[0] for item in sitemap_urls}:
+                            if len(sitemap_urls) < 100:
+                                sitemap_urls.append(sitemap_url)
+                                stats["sitemap_urls_discovered"] += 1
+                            else:
+                                stats["sitemap_seed_limit_skipped"] += 1
+                    else:
+                        stats["external_sitemaps_skipped"] += 1
+        except SafeNetworkError as exc:
+            bootstrap_errors.append(f"{safe_report_url(robots_url)}: {exc}")
 
-    if not sitemap_urls:
-        sitemap_urls.append(fallback_sitemap_url)
-        stats["sitemap_fallback_used"] = True
+        if not sitemap_urls:
+            sitemap_urls.append(fallback_sitemap_url)
+            stats["sitemap_fallback_used"] = True
 
     def prefetch_sitemap(sitemap_url: str) -> bool:
         try:
@@ -1040,7 +1046,7 @@ def discover_source(source: dict[str, Any], wishlist: list[dict[str, Any]], conf
                 time.sleep(max(0.0, min(float(config.get("request_delay_ms", 350)) / 1000.0, 5.0)))
             stats["bootstrap_requests"] += 1
             sitemap_result = fetcher.fetch_bytes(sitemap_url, MAX_PAGE_BYTES, accept_html=True)
-            if not is_same_site_or_subdomain(sitemap_result.final_url, root_host):
+            if not is_approved_sitemap_url(sitemap_result.final_url):
                 stats["external_sitemaps_skipped"] += 1
                 bootstrap_errors.append(
                     f"{safe_report_url(sitemap_url)}: sitemap redirected outside the configured source host."
@@ -1121,10 +1127,10 @@ def discover_source(source: dict[str, Any], wishlist: list[dict[str, Any]], conf
                                 locs.append(element.text.strip())
                     for loc in locs:
                         absolute = urllib.parse.urljoin(result.final_url, loc)
-                        if is_same_site_or_subdomain(absolute, root_host) and depth < max_depth:
+                        if is_approved_sitemap_url(absolute) and depth < max_depth:
                             if queue_page(absolute, depth + 1):
                                 stats["same_site_links_queued"] += 1
-                        elif not is_same_site_or_subdomain(absolute, root_host):
+                        elif not is_approved_sitemap_url(absolute):
                             stats["external_links_not_followed"] += 1
                         else:
                             stats["same_site_links_skipped_depth"] += 1
