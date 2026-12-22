@@ -418,9 +418,6 @@ class CatalogDiscoveryTests(unittest.TestCase):
 
         _, summaries = self.run_scan(FakeFetcher, {
             "catalog_cache_ttl_hours": 0,
-            "catalog_max_wp_pages": 1,
-            "catalog_max_sitemap_files": 1,
-            "catalog_max_index_pages": 1,
             "catalog_max_requests_per_source": 20,
             "catalog_request_delay_ms": 0,
             "catalog_request_timeout_seconds": 5,
@@ -481,6 +478,43 @@ class CatalogDiscoveryTests(unittest.TestCase):
         self.assertEqual(summary["matches"], 2)
         self.assertFalse(summary["wordpress_pages_truncated"])
         self.assertFalse(summary["request_budget_reached"])
+
+    def test_wordpress_pagination_stops_only_when_shared_request_budget_is_spent(self):
+        requested_pages = []
+
+        class FakeFetcher:
+            def __init__(self, *args, **kwargs):
+                pass
+
+            def fetch_bytes(self, url, limit, accept_html=False):
+                parsed = core.urllib.parse.urlsplit(url)
+                if parsed.path != "/wp-json/wp/v2/posts":
+                    raise core.SafeNetworkError("fixture miss")
+                page = int(core.urllib.parse.parse_qs(parsed.query)["page"][0])
+                requested_pages.append(page)
+                title = "Pokemon Red" if page == 1 else f"Unrelated Post {page}"
+                item = {
+                    "title": {"rendered": title},
+                    "link": f"https://example.test/post-{page}/",
+                    "slug": f"post-{page}",
+                    "excerpt": {"rendered": "Catalog record"},
+                }
+                return CatalogDiscoveryTests.result(
+                    url, "application/json", json.dumps([item]).encode(),
+                    {"x-wp-totalpages": "9"},
+                )
+
+        _, summaries = self.run_scan(FakeFetcher, {
+            "catalog_cache_ttl_hours": 0,
+            "catalog_max_requests_per_source": 3,
+            "catalog_request_delay_ms": 0,
+            "catalog_request_timeout_seconds": 5,
+        })
+        summary = summaries[0]
+        self.assertEqual(requested_pages, [1, 2, 3])
+        self.assertEqual(summary["requests"], 3)
+        self.assertTrue(summary["wordpress_pages_truncated"])
+        self.assertTrue(summary["request_budget_reached"])
 
     def test_wordpress_rest_indexes_posts_without_following_game_files(self):
         requests = []
