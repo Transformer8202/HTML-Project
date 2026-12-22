@@ -15,9 +15,9 @@ from pathlib import Path
 from typing import Any
 
 OPENAI_RESPONSES_URL = "https://api.openai.com/v1/responses"
-DEFAULT_MODEL = "gpt-6-luna"
-DEFAULT_INPUT_PRICE = 0.10
-DEFAULT_OUTPUT_PRICE = 0.50
+DEFAULT_MODEL = "gpt-6.2-sol"
+DEFAULT_INPUT_PRICE = 2.00
+DEFAULT_OUTPUT_PRICE = 10.00
 
 
 class VisibleTextParser(HTMLParser):
@@ -474,17 +474,6 @@ def _run_source_agent(core: Any, source: dict[str, Any], wishlist: list[dict[str
         agent.report.update(summary)
         agent._save()
         return [], summary
-    if not agent.eligible:
-        summary = {
-            "source": core.safe_report_url(str(source.get("url", ""))),
-            "status": "no_eligible_wishlist_entries",
-            "reason": "No wishlist entries are explicitly classified homebrew, public_domain, or authorized_fan_game. Commercial and unspecified entries cannot become automatic download candidates.",
-            "scan_completeness": "not_started",
-        }
-        agent.report.update(summary)
-        agent._save()
-        return [], summary
-
     model = str(config.get("ai_model", DEFAULT_MODEL)).strip() or DEFAULT_MODEL
     effort = str(config.get("ai_reasoning_effort", "medium")).strip().casefold()
     if effort not in {"none", "low", "medium", "high", "xhigh", "max"}:
@@ -631,7 +620,7 @@ def scan_sources_with_ai(core: Any, config: dict[str, Any]) -> tuple[int, list[d
     budget = float(config.get("ai_budget_usd_per_source", 0.50))
     print(f"Estimated API spending cap: {budget:.2f} USD per source (0 means no cap).")
     if eligible_count == 0:
-        print("Current wishlist entries are all unspecified. The agent can report clearly evidenced new homebrew leads for manual rights review, but cannot create automatic download candidates for the current wishlist.")
+        print("No wishlist entries are approved for automatic distribution. The agent will still explore relevant public catalog pages for clearly evidenced homebrew/public-domain leads; these are report-only and will not be downloaded.")
     old = core.load_json(core.DISCOVERIES_PATH, {"candidates": []})
     prior = {c.get("url"): c for c in old.get("candidates", []) if isinstance(c, dict)}
     all_new: list[dict[str, Any]] = []
