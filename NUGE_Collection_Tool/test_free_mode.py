@@ -1,0 +1,179 @@
+from __future__ import annotations
+
+import os
+import stat
+import tempfile
+import unittest
+import zipfile
+from pathlib import Path
+from unittest.mock import patch
+
+import nuge_tool as core
+import nuge_free_mode as free_mode
+
+
+class FreeModeTests(unittest.TestCase):
+    def test_free_scan_bypasses_ai_and_uses_high_coverage_defaults(self):
+        with tempfile.TemporaryDirectory() as directory:
+            config_path = Path(directory) / "config.json"
+            config = {"max_pages_per_source": 25, "max_crawl_depth": 2}
+            with patch.object(core, "CONFIG_PATH", config_path), \
+                 patch.object(core, "scan_sources_static", return_value=(0, [])) as static_scan, \
+                 patch.dict(os.environ, {"OPENAI_API_KEY": "must-not-be-read"}):
+                result = free_mode.run_free_scan(core, config)
+
+            self.assertEqual(result, (0, []))
+            static_scan.assert_called_once()
+            effective = static_scan.call_args.args[0]
+            self.assertEqual(effective["max_pages_per_source"], 100)
+            self.assertEqual(effective["max_crawl_depth"], 4)
+            self.assertEqual(config["free_max_pages_per_source"], 100)
+            self.assertEqual(config["free_max_crawl_depth"], 4)
+            self.assertTrue(config_path.is_file())
+
+    def test_free_scan_respects_user_configured_limits_within_supported_bounds(self):
+        with tempfile.TemporaryDirectory() as directory:
+            config_path = Path(directory) / "config.json"
+            config = {
+                "free_max_pages_per_source": 37,
+                "free_max_crawl_depth": 3,
+            }
+            with patch.object(core, "CONFIG_PATH", config_path), \
+                 patch.object(core, "scan_sources_static", return_value=(0, [])) as static_scan:
+                free_mode.run_free_scan(core, config)
+            effective = static_scan.call_args.args[0]
+            self.assertEqual(effective["max_pages_per_source"], 37)
+            self.assertEqual(effective["max_crawl_depth"], 3)
+
+    def test_free_scan_clamps_values_to_static_crawler_supported_maximum(self):
+        with tempfile.TemporaryDirectory() as directory:
+            config_path = Path(directory) / "config.json"
+            config = {
+                "free_max_pages_per_source": 9999,
+                "free_max_crawl_depth": 99,
+            }
+            with patch.object(core, "CONFIG_PATH", config_path), \
+                 patch.object(core, "scan_sources_static", return_value=(0, [])) as static_scan:
+                free_mode.run_free_scan(core, config)
+            effective = static_scan.call_args.args[0]
+            self.assertEqual(effective["max_pages_per_source"], 100)
+            self.assertEqual(effective["max_crawl_depth"], 4)
+
+
+class SafeZipTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.root = Path(self.temp.name)
+        self.stage = self.root / "staging"
+        self.config = {
+            "max_unpacked_mb": 4,
+            "max_archive_ratio": 120,
+        }
+
+    def make_zip(self, name: str, entries: list[tuple[str, bytes]]) -> Path:
+        archive_path = self.root / name
+        with zipfile.ZipFile(archive_path, "w", compression=zipfile.ZIP_STORED) as archive:
+            for member_name, payload in entries:
+                archive.writestr(member_name, payload)
+        return archive_path
+
+    def test_valid_rom_member_extracts_and_preserves_original_member_name(self):
+        payload = b"fixture-rom-data"
+        archive = self.make_zip("valid.zip", [("folder/Test Game.gba", payload), ("readme.txt", b"readme")])
+        members, warnings = free_mode.extract_zip_safely(archive, self.stage, self.config)
+        self.assertEqual(len(members), 1)
+        self.assertEqual(members[0].original_name, "folder/Test Game.gba")
+        self.assertEqual(members[0].path.read_bytes(), payload)
+        self.assertEqual(warnings, [])
+
+    def test_two_archives_created_in_same_second_get_distinct_extraction_directories(self):
+        archive = self.make_zip("repeat.zip", [("Test.gba", b"test-rom")])
+        first, _ = free_mode.extract_zip_safely(archive, self.stage, self.config)
+        second, _ = free_mode.extract_zip_safely(archive, self.stage, self.config)
+        self.assertEqual(len(first), 1)
+        self.assertEqual(len(second), 1)
+        self.assertNotEqual(first[0].path.parent, second[0].path.parent)
+
+    def test_path_traversal_absolute_and_windows_drive_paths_are_rejected(self):
+        archive = self.make_zip("unsafe.zip", [
+            ("../escape.gba", b"bad"),
+            ("/absolute.gba", b"bad"),
+            (r"C:\outside.gba", b"bad"),
+            (r"\\server\share\outside.gba", b"bad"),
+        ])
+        members, warnings = free_mode.extract_zip_safely(archive, self.stage, self.config)
+        self.assertEqual(members, [])
+        self.assertGreaterEqual(len(warnings), 4)
+        self.assertFalse((self.root / "escape.gba").exists())
+        self.assertFalse((self.root / "outside.gba").exists())
+
+    def test_symlink_member_is_rejected(self):
+        archive_path = self.root / "symlink.zip"
+        with zipfile.ZipFile(archive_path, "w") as archive:
+            info = zipfile.ZipInfo("linked.gba")
+            info.create_system = 3
+            info.external_attr = (stat.S_IFLNK | 0o777) << 16
+            archive.writestr(info, b"target")
+        members, warnings = free_mode.extract_zip_safely(archive_path, self.stage, self.config)
+        self.assertEqual(members, [])
+        self.assertTrue(any("non-regular" in warning for warning in warnings))
+
+    def test_encrypted_member_is_rejected_without_password_attempt(self):
+        archive_path = self.make_zip("encrypted.zip", [("secret.gba", b"rom")])
+        raw = bytearray(archive_path.read_bytes())
+        local_offset = raw.find(b"PK\x03\x04")
+        flags_offset = local_offset + 6
+        flags = int.from_bytes(raw[flags_offset:flags_offset + 2], "little") | 0x1
+        raw[flags_offset:flags_offset + 2] = flags.to_bytes(2, "little")
+        central_offset = raw.find(b"PK\x01\x02")
+        central_flags_offset = central_offset + 8
+        central_flags = int.from_bytes(raw[central_flags_offset:central_flags_offset + 2], "little") | 0x1
+        raw[central_flags_offset:central_flags_offset + 2] = central_flags.to_bytes(2, "little")
+        archive_path.write_bytes(raw)
+        members, warnings = free_mode.extract_zip_safely(archive_path, self.stage, self.config)
+        self.assertEqual(members, [])
+        self.assertTrue(any("encrypted" in warning for warning in warnings))
+
+    def test_corrupt_member_crc_is_rejected_and_partial_file_removed(self):
+        archive_path = self.make_zip("crc.zip", [("corrupt.gba", b"rom-payload")])
+        with zipfile.ZipFile(archive_path, "r") as archive:
+            info = archive.getinfo("corrupt.gba")
+        raw = bytearray(archive_path.read_bytes())
+        name_len = int.from_bytes(raw[info.header_offset + 26:info.header_offset + 28], "little")
+        extra_len = int.from_bytes(raw[info.header_offset + 28:info.header_offset + 30], "little")
+        data_offset = info.header_offset + 30 + name_len + extra_len
+        raw[data_offset] ^= 0xFF
+        archive_path.write_bytes(raw)
+
+        members, warnings = free_mode.extract_zip_safely(archive_path, self.stage, self.config)
+        self.assertEqual(members, [])
+        self.assertTrue(any("damaged or unsupported" in warning for warning in warnings))
+        self.assertEqual(list(self.stage.glob("extract_*")), [])
+
+    def test_total_unpacked_limit_counts_only_successfully_extracted_members(self):
+        one_mb = b"A" * (768 * 1024)
+        archive = self.make_zip("total.zip", [
+            ("first.gba", one_mb),
+            ("second.gba", one_mb),
+        ])
+        members, warnings = free_mode.extract_zip_safely(
+            archive, self.stage, {"max_unpacked_mb": 1, "max_archive_ratio": 120}
+        )
+        self.assertEqual(len(members), 1)
+        self.assertEqual(members[0].path.stat().st_size, len(one_mb))
+        self.assertTrue(any("total extracted size" in warning for warning in warnings))
+
+    def test_archive_with_too_many_entries_is_rejected_and_cleaned(self):
+        archive_path = self.root / "too-many.zip"
+        with zipfile.ZipFile(archive_path, "w") as archive:
+            for index in range(free_mode.MAX_ZIP_ENTRIES + 1):
+                archive.writestr(f"readme-{index}.txt", b"x")
+        members, warnings = free_mode.extract_zip_safely(archive_path, self.stage, self.config)
+        self.assertEqual(members, [])
+        self.assertTrue(any("too many entries" in warning for warning in warnings))
+        self.assertEqual(list(self.stage.glob("extract_*")), [])
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)
