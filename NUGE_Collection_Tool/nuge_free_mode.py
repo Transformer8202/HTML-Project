@@ -19,9 +19,15 @@ from pathlib import Path, PurePosixPath
 from typing import Any
 
 FREE_DEFAULTS = {
-    "free_max_pages_per_source": 500,
-    "free_max_crawl_depth": 8,
-    "enable_sitemap_discovery": True,
+    "free_discovery_engine": "catalog_first",
+    "catalog_cache_ttl_hours": 24,
+    "catalog_max_wp_pages": 5,
+    "catalog_max_sitemap_files": 8,
+    "catalog_max_index_pages": 8,
+    "catalog_max_requests_per_source": 30,
+    "catalog_max_leads_per_source": 500,
+    "catalog_request_delay_ms": 250,
+    "catalog_request_timeout_seconds": 10,
 }
 MAX_ZIP_ENTRIES = 5000
 MAX_ROM_MEMBERS = 1000
@@ -36,8 +42,14 @@ def _bounded_int(value: Any, default: int, minimum: int, maximum: int) -> int:
     return max(minimum, min(parsed, maximum))
 
 
+def scan_catalog_sources(core: Any, config: dict[str, Any]) -> tuple[int, list[dict[str, Any]]]:
+    """Load the free catalog-first engine lazily to keep the core module standalone."""
+    from nuge_catalog_discovery import scan_catalog_sources as run_catalog_scan
+    return run_catalog_scan(core, config)
+
+
 def run_free_scan(core: Any, config: dict[str, Any]) -> tuple[int, list[dict[str, Any]]]:
-    """Run the deterministic local scanner; do not import/call the paid AI agent."""
+    """Run catalog-first discovery by default; never import/call the paid AI agent."""
     changed = False
     for key, default in FREE_DEFAULTS.items():
         if key not in config:
@@ -50,26 +62,37 @@ def run_free_scan(core: Any, config: dict[str, Any]) -> tuple[int, list[dict[str
             print(f"Could not save the new free-scan defaults ({type(exc).__name__}); using them for this run.")
 
     free_config = dict(config)
-    free_config["max_pages_per_source"] = _bounded_int(
-        config.get("free_max_pages_per_source"), 500, 1, 5000
-    )
-    free_config["max_crawl_depth"] = _bounded_int(
-        config.get("free_max_crawl_depth"), 8, 0, 12
-    )
+    engine = str(free_config.get("free_discovery_engine", "catalog_first")).strip().casefold()
+    if engine == "legacy_static":
+        free_config["max_pages_per_source"] = _bounded_int(
+            config.get("free_max_pages_per_source"), 500, 1, 5000
+        )
+        free_config["max_crawl_depth"] = _bounded_int(
+            config.get("free_max_crawl_depth"), 8, 0, 12
+        )
+        print("\nFREE DISCOVERY MODE — legacy static crawler.")
+        print(
+            f"Legacy crawl limits: {free_config['max_pages_per_source']} pages/source, "
+            f"maximum depth {free_config['max_crawl_depth']}."
+        )
+        print("This compatibility mode crawls more broadly and may be slow.")
+        return core.scan_sources_static(free_config)
 
+    free_config["free_discovery_engine"] = "catalog_first"
+    print("\nFREE CATALOG DISCOVERY — no API key, subscription, or paid AI request is used.")
     print(
-        "\nFREE DISCOVERY MODE — no API key, subscription, or paid AI request is used."
+        "Catalog-first adapters: public WordPress indexes, robots/sitemaps, RSS/Atom, "
+        "and a small number of relevant HTML index pages."
     )
     print(
-        "Static HTML/XML/robots-sitemap discovery limits: "
-        f"{free_config['max_pages_per_source']} pages/source, "
-        f"maximum depth {free_config['max_crawl_depth']}."
+        "The scanner caches extracted metadata for 24 hours by default, checkpoints "
+        "each source, and does not recursively crawl the site's entire link graph."
     )
     print(
-        "JavaScript-rendered pages and external intermediate pages may remain "
-        "unresolved; check the per-source reports for partial scans."
+        "Catalog results are page references only. No commercial game-file URLs are "
+        "collected or downloaded; use local-folder import for files you already possess."
     )
-    return core.scan_sources_static(free_config)
+    return scan_catalog_sources(core, free_config)
 
 
 def extract_zip_safely(
@@ -252,6 +275,6 @@ def install(core: Any) -> None:
         return
     core.scan_sources = lambda config: run_free_scan(core, config)
     core.extract_zip_safely = extract_zip_safely
-    core.VERSION = "1.3.1"
-    core.USER_AGENT = "NUGE-Collection-Tool/1.3.1 (+local library manager)"
+    core.VERSION = "1.4.0"
+    core.USER_AGENT = "NUGE-Collection-Tool/1.4.0 (+local library manager)"
     core._nuge_free_mode_installed = True

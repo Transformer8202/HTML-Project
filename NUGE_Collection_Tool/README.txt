@@ -1,24 +1,25 @@
 NUGE COLLECTION TOOL — LIGHTWEIGHT EDITION
 =========================================
 
-CURRENT DEFAULT: FREE MODE (V1.3.1)
------------------------------------
-The normal Windows launcher uses the local standard-library scanner. It does
-not call the OpenAI API, read OPENAI_API_KEY, or require paid credits. Existing
-AI-discovery code is retained only as optional research code; the normal
-launcher does not activate it.
+CURRENT DEFAULT: FREE CATALOG MODE (V1.4.0)
+---------------------------------------------
+The normal Windows launcher uses a local, standard-library catalog indexer. It
+does not call the OpenAI API, read OPENAI_API_KEY, or require paid credits.
 
-Free discovery defaults to up to 500 pages per source and crawl depth 8. The
-crawler supports configurable limits up to 5,000 pages and depth 12 per source.
-It seeds discovery from robots.txt sitemap declarations and the conventional
-/sitemap.xml path when needed, including sitemap indexes and Atom-style link
-elements. Sitemap URLs and redirects must use the exact configured source
-hostname; other subdomains/CDNs are skipped unless added as their own saved
-source. The crawl queue is bounded (at most 50,000 URLs), with at most 100
-sitemap seeds. If either safety bound is reached, the report explicitly marks
-the scan partial. These are still safety bounds, not a promise that every site
-can be completely crawled. JavaScript-rendered pages and external intermediate
-download pages may remain inaccessible.
+The default scanner is catalog-first, not a general-purpose recursive crawler.
+It tries public WordPress REST indexes, robots.txt-declared sitemaps, RSS/Atom
+feeds, and a small number of relevant same-host HTML index pages. It matches
+catalog titles against the wishlist, caches extracted metadata for 24 hours,
+and checkpoints catalog results after each source. The default per-source
+network request budget is 30; relevant adapter limits are configurable.
+
+Catalog records contain title/platform metadata and the public catalog page
+URL only. They are not verified game files or download candidates. The default
+scanner does not collect direct commercial game-file URLs or download game
+files. JavaScript-only catalogs and unsupported custom APIs may still require
+manual inspection. The previous broad static crawler remains available only
+as an explicit compatibility mode by setting free_discovery_engine to
+"legacy_static" in config.json.
 
 
 A minimalist Windows command-line utility. No desktop app, local web server,
@@ -27,8 +28,10 @@ Edge window, browser automation, or third-party Python packages.
 WHAT IT DOES
 ------------
 - Keeps a persistent wishlist, source list, discovery queue, and library manifest.
-- Scans supported static HTML, XML/RSS/Atom, and robots.txt-declared sitemaps;
-  reports exactly what it found, what it skipped, and why it found no candidates.
+- Indexes public catalog metadata through WordPress REST, XML sitemaps,
+  RSS/Atom feeds, and a bounded number of relevant static HTML index pages.
+- Stores catalog title matches separately from downloadable candidates, with
+  24-hour metadata caching and per-source checkpoints.
 - Keeps same-title releases on different consoles as separate wishlist entries.
 - Reconciles an older 242-entry import with the canonical 246-entry wishlist
   without removing or overwriting any existing entries.
@@ -36,6 +39,34 @@ WHAT IT DOES
 - Applies local IPS, BPS, and UPS patches to user-supplied base games and stores validated patched copies separately.
 - Validates selected ROM formats, detects byte-identical files, safely extracts
   ZIPs, and never silently overwrites existing files.
+
+CATALOG-FIRST DISCOVERY
+------------------------
+Menu option 2 now uses the deterministic catalog indexer by default:
+- WordPress REST post indexes (up to catalog_max_wp_pages, 5 by default).
+- Same-host robots.txt sitemap declarations and sitemap indexes (up to
+  catalog_max_sitemap_files, 8 by default).
+- RSS/Atom feeds when WordPress metadata is unavailable or incomplete.
+- The homepage and a small, prioritized set of same-host catalog/category
+  indexes (up to catalog_max_index_pages, 8 by default).
+- A per-source network request budget (catalog_max_requests_per_source, 30 by
+  default) prevents sprawling link graphs.
+- Extracted catalog metadata is cached for catalog_cache_ttl_hours (24 by
+  default). Set it to 0 to force fresh requests.
+- Catalog title matches are saved in data/catalog_index.json. Extracted
+  metadata cache is saved in data/catalog_cache.json. These are separate from
+  data/discoveries.json, which remains the download-candidate workflow store.
+- A report and index checkpoint are written as each source completes. Stopping
+  a run does not discard catalog entries already saved.
+
+The catalog index stores metadata/page references only. It does not store direct
+ROM/archive URLs, validate a game file, or make commercial titles eligible for
+web download. Existing commercial/unspecified wishlist entries stay local-file
+only. Use menu option 9 to organize/import files already on your computer.
+
+For compatibility only, setting free_discovery_engine to "legacy_static" in
+config.json restores the old broad static crawler and its free_max_pages_per_source
+and free_max_crawl_depth limits. This mode is not the recommended default.
 
 IMPORTANT ABOUT WEB SOURCES
 ---------------------------
@@ -52,8 +83,8 @@ already have; the tool copies accepted files and never moves/deletes your origin
 THE NORMAL WORKFLOW
 -------------------
 1. Add a permitted source once (menu 1).
-2. Discover and inspect the diagnostic report (menu 2).
-3. Process eligible candidates (menu 3).
+2. Run catalog discovery and inspect the catalog report (menu 2).
+3. Process only separately approved, eligible candidates if any exist (menu 3).
 
 For local files:
 9. Import local files from a folder.
@@ -87,33 +118,27 @@ A patch application report and manifest provenance record are written on success
 This release does not implement xdelta/VCDIFF or PPF. It does not fetch base ROMs.
 The user must provide the base game and a patch obtained from an appropriate source.
 
-DISCOVERY DIAGNOSTICS
----------------------
-Each source report now distinguishes:
-- Pages attempted, parsed, failed, and skipped by content type.
-- Link count, same-site links queued, external links not followed, and direct files.
-- Matches, unmatched filenames, ambiguous titles, platform mismatches, duplicates,
-  and web downloads blocked because distribution type is unspecified.
-- Page/depth limits, response content types, representative unmatched links,
-  external intermediate-link examples, and human-readable diagnosis.
-- Explicit partial-scan markers when page/depth limits leave queued pages unseen.
-- Separate classification for likely emulator/software downloads versus game files.
-- Variant-mismatch diagnostics when names such as `Pokemon_Randomized_Red_1.gbc`
-  embed a variant marker between a base title's words. These remain unmatched and
-  are never promoted to the original wishlist release.
-- External destination host counts; external hosts remain un-followed by default.
+CATALOG DISCOVERY DIAGNOSTICS
+-----------------------------
+Each source report distinguishes:
+- Public WordPress posts/pages examined and whether API pagination was truncated.
+- Sitemap files and page URLs indexed, plus external-host URLs skipped.
+- RSS/Atom records and bounded HTML index pages examined.
+- Unique wishlist title matches, ambiguous metadata, network request counts,
+  cache hits, request-budget exhaustion, and per-adapter errors.
+- Whether the source produced catalog page references or no exact title matches.
 
-A successful HTTP page fetch is not the same as supported discovery. Status values
-such as no_links_detected, no_direct_file_links, no_wishlist_matches,
-no_game_downloads_detected, variant_mismatch_only, content_scope_not_declared,
-and unsupported_content_type explain the outcome. Each report now states whether
-its scan was complete within the configured limits or partial because a page/depth
-limit was reached. A partial scan says nothing definitive about unscanned pages.
+The persistent catalog index is metadata, not verified game content. A title
+match does not prove that a page contains the correct regional/console release,
+that a game file is present, or that any distribution is authorized. Review the
+catalog page itself before relying on the metadata. The catalog scanner never
+stores direct game-file URLs in its index or parsed metadata cache.
 
-The crawler is intentionally limited to supported static HTML/XML pages and direct
-file links. It does not execute website JavaScript, follow external interstitial
-pages, or bypass login, CAPTCHA, anti-bot services, paywalls, DRM, rate limits, or
-other access controls. A custom permitted adapter may be needed for unusual sites.
+The old static crawler's detailed page/link/download diagnostics remain available
+only when free_discovery_engine is explicitly set to "legacy_static". Neither
+scanner executes website JavaScript, follows external interstitial download
+pages, or bypasses login, CAPTCHA, anti-bot services, paywalls, DRM, rate limits,
+or other access controls.
 
 WISHLIST INTEGRITY
 ------------------
@@ -148,8 +173,9 @@ Recommended folder:
 
 1. Extract the update package into the existing tool folder and allow the new
    launcher and program files to be added/replaced: Run_NUGE_Collection_Tool.bat,
-   nuge_tool.py, nuge_free_runner.py, nuge_free_mode.py, README.txt, BUILD_INFO.txt,
-   AI_DEVELOPMENT_GUIDELINES.md, test_nuge_tool.py, and test_free_mode.py.
+   nuge_tool.py, nuge_free_runner.py, nuge_free_mode.py, nuge_catalog_discovery.py,
+   README.txt, BUILD_INFO.txt, UPDATE_INSTRUCTIONS.txt, AI_DEVELOPMENT_GUIDELINES.md,
+   test_nuge_tool.py, test_free_mode.py, and test_catalog_discovery.py.
 2. Do NOT delete or replace the existing config.json or data folder. They contain
    your library path, saved sources, wishlist, and discovery history.
 3. Keep E:\ROM_Downloader\NUGE_Game_Wishlist.json in place. V1.1 reconciles

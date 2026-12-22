@@ -1,6 +1,6 @@
 NUGE COLLECTION TOOL — LIGHTWEIGHT EDITION
 =========================================
-Version: 1.3.1
+Version: 1.4.0
 Build date: 2026-12-22
 Runtime: Python 3.11+ standard library only
 Interface: Interactive Windows terminal menu
@@ -141,3 +141,33 @@ Validation:
   real authorized download has yet been performed.
 - The new tests use synthetic local ZIP fixtures; they do not establish that
   any given live website is accessible or that every catalog is discoverable.
+
+V1.4.0 — CATALOG-FIRST FREE DISCOVERY
+---------------------------------------
+- Replaced the normal free-mode broad recursive crawl with a deterministic
+  catalog-first indexer in nuge_catalog_discovery.py.
+- Added public WordPress REST post-index support with bounded pagination.
+- Added same-host robots.txt/sitemap-index discovery and RSS/Atom fallbacks.
+- Added a bounded HTML-index adapter that visits only a small number of
+  high-relevance same-host catalog/category pages instead of following every
+  discovered internal link.
+- Added exact-host redirect validation for catalog adapter requests.
+- Added extracted-metadata caching (24-hour default) and separate persistent
+  data/catalog_index.json plus data/catalog_cache.json files.
+- Catalog index and per-source report checkpoints are written as each source
+  completes. Existing wishlist, config, discoveries, and library files remain
+  separate and are not overwritten by catalog metadata.
+- Catalog records are metadata-only page references, not downloadable files.
+  The default scanner does not collect direct commercial ROM/archive URLs.
+- Kept the old general-purpose static crawler only as an explicit compatibility
+  mode via free_discovery_engine="legacy_static".
+- Fixed free-mode install metadata so the launcher reports the actual version.
+- Added tests for WordPress catalog indexing, sitemap matching, external-host
+  exclusion, caching, source fallback, and checkpoint persistence.
+
+Validation target:
+- Python 3.12 compilation and the complete unittest suite must pass in CI.
+- Tests use synthetic fixtures only; no live sites or real game files are fetched.
+- Existing automatic web-download eligibility rules remain unchanged:
+  homebrew, public-domain, and independently authorized fan-game entries only.
+

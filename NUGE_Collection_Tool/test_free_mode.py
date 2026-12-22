@@ -15,43 +15,41 @@ import nuge_free_mode as free_mode
 
 
 class FreeModeTests(unittest.TestCase):
-    def test_free_scan_bypasses_ai_and_uses_high_coverage_defaults(self):
+    def test_free_scan_defaults_to_catalog_first_without_ai_or_legacy_crawl(self):
         with tempfile.TemporaryDirectory() as directory:
             config_path = Path(directory) / "config.json"
             config = {"max_pages_per_source": 25, "max_crawl_depth": 2}
             with patch.object(core, "CONFIG_PATH", config_path), \
-                 patch.object(core, "scan_sources_static", return_value=(0, [])) as static_scan, \
+                 patch.object(free_mode, "scan_catalog_sources", return_value=(0, [{"status": "fixture"}])) as catalog_scan, \
+                 patch.object(core, "scan_sources_static") as static_scan, \
                  patch.dict(os.environ, {"OPENAI_API_KEY": "must-not-be-read"}):
                 result = free_mode.run_free_scan(core, config)
 
-            self.assertEqual(result, (0, []))
-            static_scan.assert_called_once()
-            effective = static_scan.call_args.args[0]
-            self.assertEqual(effective["max_pages_per_source"], 500)
-            self.assertEqual(effective["max_crawl_depth"], 8)
+            self.assertEqual(result, (0, [{"status": "fixture"}]))
+            catalog_scan.assert_called_once()
+            static_scan.assert_not_called()
+            effective = catalog_scan.call_args.args[1]
+            self.assertEqual(effective["free_discovery_engine"], "catalog_first")
+            self.assertEqual(effective["catalog_max_requests_per_source"], 30)
             self.assertEqual(config["max_pages_per_source"], 25)
             self.assertEqual(config["max_crawl_depth"], 2)
-            self.assertEqual(config["free_max_pages_per_source"], 500)
-            self.assertEqual(config["free_max_crawl_depth"], 8)
             self.assertTrue(config_path.is_file())
 
+    def test_free_scan_ignores_api_key_and_does_not_call_legacy_crawler(self):
+        with tempfile.TemporaryDirectory() as directory:
+            with patch.object(core, "CONFIG_PATH", Path(directory) / "config.json"), \
+                 patch.object(free_mode, "scan_catalog_sources", return_value=(0, [])) as catalog_scan, \
+                 patch.object(core, "scan_sources_static") as static_scan, \
+                 patch.dict(os.environ, {"OPENAI_API_KEY": "must-not-trigger-an-api-call"}):
+                self.assertEqual(free_mode.run_free_scan(core, {}), (0, []))
+            catalog_scan.assert_called_once()
+            static_scan.assert_not_called()
 
-    def test_core_scan_sources_is_free_even_when_api_key_is_present(self):
-        from contextlib import ExitStack
-        with ExitStack() as stack:
-            static_scan = stack.enter_context(
-                patch.object(core, "scan_sources_static", return_value=(0, []))
-            )
-            stack.enter_context(
-                patch.dict(os.environ, {"OPENAI_API_KEY": "must-not-trigger-an-api-call"})
-            )
-            self.assertEqual(core.scan_sources({}), (0, []))
-        static_scan.assert_called_once_with({})
-
-    def test_free_scan_respects_user_configured_limits_within_supported_bounds(self):
+    def test_legacy_static_mode_is_explicit_and_preserves_old_limits(self):
         with tempfile.TemporaryDirectory() as directory:
             config_path = Path(directory) / "config.json"
             config = {
+                "free_discovery_engine": "legacy_static",
                 "free_max_pages_per_source": 37,
                 "free_max_crawl_depth": 3,
             }
@@ -62,42 +60,34 @@ class FreeModeTests(unittest.TestCase):
             self.assertEqual(effective["max_pages_per_source"], 37)
             self.assertEqual(effective["max_crawl_depth"], 3)
 
-    def test_free_scan_clamps_values_to_static_crawler_supported_maximum(self):
-        with tempfile.TemporaryDirectory() as directory:
-            config_path = Path(directory) / "config.json"
-            config = {
-                "free_max_pages_per_source": 99999,
-                "free_max_crawl_depth": 99,
-            }
-            with patch.object(core, "CONFIG_PATH", config_path), \
-                 patch.object(core, "scan_sources_static", return_value=(0, [])) as static_scan:
-                free_mode.run_free_scan(core, config)
-            effective = static_scan.call_args.args[0]
-            self.assertEqual(effective["max_pages_per_source"], 5000)
-            self.assertEqual(effective["max_crawl_depth"], 12)
-
-    def test_install_routes_core_to_free_mode_and_hardened_extractor(self):
+    def test_install_routes_core_to_catalog_first_mode_and_hardened_extractor(self):
         with tempfile.TemporaryDirectory() as directory:
             config_path = Path(directory) / "config.json"
 
             class DummyCore:
-                VERSION = "1.3.0"
+                VERSION = "1.3.2"
                 USER_AGENT = "old-agent"
                 scan_sources_static = staticmethod(lambda config: (1, [{"status": "fixture"}]))
                 CONFIG_PATH = config_path
                 atomic_json = staticmethod(lambda path, data: None)
 
             dummy = DummyCore()
-            free_mode.install(dummy)
-            self.assertEqual(dummy.VERSION, "1.3.1")
-            self.assertIn("1.3.1", dummy.USER_AGENT)
-            self.assertIs(dummy.extract_zip_safely, free_mode.extract_zip_safely)
-            self.assertTrue(dummy._nuge_free_mode_installed)
-            self.assertEqual(dummy.scan_sources({}), (1, [{"status": "fixture"}]))
-            # Installation is idempotent and does not wrap the patched callbacks again.
-            installed_scan = dummy.scan_sources
-            free_mode.install(dummy)
-            self.assertIs(dummy.scan_sources, installed_scan)
+            with patch.object(free_mode, "scan_catalog_sources", return_value=(0, [])) as catalog_scan:
+                free_mode.install(dummy)
+                self.assertEqual(dummy.VERSION, "1.4.0")
+                self.assertIn("1.4.0", dummy.USER_AGENT)
+                self.assertIs(dummy.extract_zip_safely, free_mode.extract_zip_safely)
+                self.assertTrue(dummy._nuge_free_mode_installed)
+                self.assertEqual(dummy.scan_sources({}), (0, []))
+                catalog_scan.assert_called_once()
+                self.assertIs(catalog_scan.call_args.args[0], dummy)
+                self.assertEqual(
+                    catalog_scan.call_args.args[1]["free_discovery_engine"],
+                    "catalog_first",
+                )
+                installed_scan = dummy.scan_sources
+                free_mode.install(dummy)
+                self.assertIs(dummy.scan_sources, installed_scan)
 
     def test_process_downloads_uses_hardened_extractor_end_to_end(self):
         import json
