@@ -82,6 +82,7 @@ def _plain_text(value: Any) -> str:
         return ""
     text = re.sub(r"<[^>]*>", " ", value)
     text = html.unescape(text)
+    text = re.sub(r"https?://\\S+", " ", text, flags=re.IGNORECASE)
     return " ".join(text.split())[:1200]
 
 
@@ -166,21 +167,66 @@ def _parse_feed(result: Any, core: Any) -> dict[str, Any]:
     return {"items": items}
 
 
+class CatalogHTMLParser(HTMLParser):
+    """Lean bounded anchor parser for catalog pages; avoids per-link ancestor scans."""
+
+    def __init__(self, core: Any) -> None:
+        super().__init__(convert_charrefs=True)
+        self.core = core
+        self.links: list[dict[str, str]] = []
+        self.page_title: list[str] = []
+        self.in_title = False
+        self.current_anchor: dict[str, str] | None = None
+
+    @staticmethod
+    def _append(target: dict[str, str], key: str, value: str, limit: int = 500) -> None:
+        remaining = limit - len(target.get(key, ""))
+        if remaining > 0:
+            target[key] = target.get(key, "") + value[:remaining]
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        values = {key: (value or "") for key, value in attrs}
+        if tag == "title":
+            self.in_title = True
+        if tag == "a" and self.current_anchor is None and len(self.links) < MAX_HTML_LINKS:
+            href = (values.get("href") or values.get("data-href") or values.get("data-url") or "").strip()
+            if href and not _is_direct_file_url(href, self.core):
+                self.current_anchor = {
+                    "href": href[:2000],
+                    "text": "",
+                    "title": values.get("title", "")[:300],
+                }
+        if tag == "img" and self.current_anchor is not None:
+            alt = values.get("alt", "").strip()
+            if alt:
+                self._append(self.current_anchor, "text", alt + " ")
+
+    def handle_startendtag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        self.handle_starttag(tag, attrs)
+        self.handle_endtag(tag)
+
+    def handle_data(self, data: str) -> None:
+        if self.in_title and len(self.page_title) < 64:
+            self.page_title.append(data[:240])
+        if self.current_anchor is not None:
+            self._append(self.current_anchor, "text", data + " ")
+
+    def handle_endtag(self, tag: str) -> None:
+        if tag == "title":
+            self.in_title = False
+        if tag == "a" and self.current_anchor is not None:
+            self.current_anchor["text"] = " ".join(self.current_anchor["text"].split())
+            self.links.append(self.current_anchor)
+            self.current_anchor = None
+
+
 def _parse_html_index(result: Any, core: Any) -> dict[str, Any]:
-    parser = core.LinkParser()
+    parser = CatalogHTMLParser(core)
     parser.feed((result.data or b"").decode("utf-8", errors="replace"))
-    links = []
-    for item in parser.links[:MAX_HTML_LINKS]:
-        href = (item.get("href") or "").strip()
-        if href and not _is_direct_file_url(href, core):
-            links.append({
-                "href": href[:2000],
-                "text": (item.get("text") or "")[:500],
-                "title": (item.get("title") or "")[:300],
-                "context": (item.get("context") or "")[:1200],
-            })
-    page_title = " ".join(parser.page_title).strip()[:240]
-    return {"page_title": page_title, "links": links}
+    return {
+        "page_title": " ".join(parser.page_title).strip()[:240],
+        "links": parser.links,
+    }
 
 
 class CatalogScanner:
