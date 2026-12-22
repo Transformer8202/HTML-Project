@@ -104,10 +104,19 @@ V1.3.1 — FREE MODE AND ARCHIVE HARDENING
 - Windows launcher now uses nuge_free_runner.py, which installs free mode before
   entering the existing application. Normal launch does not read OPENAI_API_KEY
   or make OpenAI API requests.
-- Discovery calls the deterministic standard-library scanner directly.
+- Discovery calls the deterministic standard-library scanner directly, even
+  when OPENAI_API_KEY is present. The optional AI module is not activated by
+  either the normal Windows launcher or the core scan_sources() entry point.
 - Added separately named free_max_pages_per_source and free_max_crawl_depth
-  settings (defaults 100 and 4, bounded to the existing static crawler's
-  supported maximums). Existing page/depth settings are preserved.
+  settings (defaults 500 and 8; configurable up to 5,000 pages and depth 12).
+  Existing page/depth settings are preserved.
+- Static crawling now seeds from robots.txt Sitemap declarations and probes
+  /sitemap.xml when no usable same-host sitemap is declared. Sitemap indexes,
+  XML feeds, RSS, and Atom link href elements are supported.
+- Sitemap hosts and sitemap redirects are checked against the configured
+  source host/subdomains; external hosts are not added to the allowlist.
+- Crawl queue now uses a deque plus visited/queued sets to avoid repeated
+  queue scans and improve large catalog traversal.
 - Replaced ZIP extraction at runtime with unique temporary directories,
   strict archive-member path/type/encryption checks, entry/member/size/ratio
   bounds, streaming extraction, full-read CRC verification, and cleanup of
@@ -117,7 +126,8 @@ V1.3.1 — FREE MODE AND ARCHIVE HARDENING
 - Added AI_DEVELOPMENT_GUIDELINES.md documenting the established Neon workflow.
 
 Validation:
-- Pending GitHub Actions run for this branch.
+- Previous free-mode/archive-only revision passed all 88 tests. Expanded
+  sitemap/deeper-crawl tests are pending a new full GitHub Actions run.
 - No Windows desktop launch, live crawl of the five configured sources, or
   real authorized download has yet been performed.
 - The new tests use synthetic local ZIP fixtures; they do not establish that
