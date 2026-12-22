@@ -129,12 +129,14 @@ V1.3.1 — FREE MODE AND ARCHIVE HARDENING
 - Added AI_DEVELOPMENT_GUIDELINES.md documenting the established Neon workflow.
 
 Validation:
-- Latest PR workflow run on commit e653e2b1769f05646b3ad8d56b406bb8e02df2e2:
-  Python 3.12 compilation passed and all 94 tests passed (8.686 seconds).
+- Latest push workflow run on commit 0ac2fc731fb06ec558adad1bf8b3b0dbe43a20e8:
+  Python 3.12 compilation passed and all 94 tests passed (6.804 seconds).
 - Tests include free-mode selection with an API key present, crawl coverage
   beyond 100 pages and depth 4, robots sitemap seeding, Atom/XML handling,
-  exact-host filtering, ZIP security/CRC cases, and a synthetic ZIP-download
-  through structural validation and library-import integration.
+  exact-host filtering, ZIP security/CRC cases, per-candidate staging cleanup,
+  and a synthetic ZIP-download through structural validation and library-import
+  integration. A concurrent-instance fixture verifies cleanup leaves other
+  NUGE staging folders untouched.
 - No Windows desktop launch, live crawl of the five configured sources, or
   real authorized download has yet been performed.
 - The new tests use synthetic local ZIP fixtures; they do not establish that
