@@ -127,7 +127,7 @@ class CatalogDiscoveryTests(unittest.TestCase):
         )
         self.assertEqual(radical_red["classification"], "exact")
         self.assertEqual(radical_red["platform_status"], "match")
-        self.assertEqual(radical_red["page_type"], "rom_hack_or_fan_game")
+        self.assertEqual(radical_red["page_type"], "game_listing")
         self.assertNotIn("radical", radical_red["variant_markers"])
 
         pokemon_yellow = catalog.classify_catalog_page(
