@@ -6,6 +6,8 @@ import tempfile
 import unittest
 import zipfile
 from pathlib import Path
+from contextlib import redirect_stdout
+from io import StringIO
 from unittest.mock import patch
 
 import nuge_tool as core
@@ -239,10 +241,16 @@ class SitemapCrawlerTests(unittest.TestCase):
             "label": "fixture",
             "authorized_by_user": True,
         }
-        found, summary = core.discover_source(
-            source, [], {"max_pages_per_source": 500, "max_crawl_depth": 8, "request_delay_ms": 0},
-            FakeFetcher(),
-        )
+        output = StringIO()
+        with redirect_stdout(output):
+            found, summary = core.discover_source(
+                source, [], {"max_pages_per_source": 500, "max_crawl_depth": 8, "request_delay_ms": 0},
+                FakeFetcher(),
+            )
+        progress = output.getvalue()
+        self.assertIn("Checking robots.txt", progress)
+        self.assertIn("Sitemap 1/1", progress)
+        self.assertIn("[crawl] Page", progress)
         self.assertEqual(found, [])
         self.assertIn("https://example.test/catalog-sitemap.xml", requested)
         self.assertIn("https://example.test/catalog/page-1", requested)

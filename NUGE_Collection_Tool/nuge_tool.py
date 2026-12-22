@@ -1021,6 +1021,11 @@ def discover_source(source: dict[str, Any], wishlist: list[dict[str, Any]], conf
     sitemap_urls: list[str] = []
     if config.get("enable_sitemap_discovery", True):
         try:
+            timeout_label = getattr(fetcher, "timeout", config.get("request_timeout_seconds", 20))
+            print(
+                f"  [bootstrap] Checking robots.txt (request timeout: up to {timeout_label}s)...",
+                flush=True,
+            )
             stats["bootstrap_requests"] += 1
             robots_result = fetcher.fetch_bytes(robots_url, min(MAX_PAGE_BYTES, 512 * 1024), accept_html=True)
             if not is_approved_sitemap_url(robots_result.final_url):
@@ -1042,17 +1047,27 @@ def discover_source(source: dict[str, Any], wishlist: list[dict[str, Any]], conf
                                 stats["sitemap_seed_limit_skipped"] += 1
                     else:
                         stats["external_sitemaps_skipped"] += 1
+            print(
+                f"  [bootstrap] robots.txt listed {stats['sitemap_urls_discovered']} same-host sitemap(s); "
+                f"{stats['external_sitemaps_skipped']} external sitemap(s) skipped.",
+                flush=True,
+            )
         except (SafeNetworkError, TimeoutError, OSError, http.client.HTTPException) as exc:
             # Bootstrap failures are source-local. A slow robots.txt must not
             # abort discovery for this source or prevent later sources running.
             detail = str(exc) if isinstance(exc, SafeNetworkError) else f"{type(exc).__name__}: {exc}"
             bootstrap_errors.append(f"{safe_report_url(robots_url)}: {detail}")
+            print(f"  [bootstrap] robots.txt unavailable: {detail}", flush=True)
 
         if not sitemap_urls:
             sitemap_urls.append(fallback_sitemap_url)
             stats["sitemap_fallback_used"] = True
 
-    def prefetch_sitemap(sitemap_url: str) -> bool:
+    def prefetch_sitemap(sitemap_url: str, seed_index: int, seed_total: int) -> bool:
+        print(
+            f"  [bootstrap] Sitemap {seed_index}/{seed_total}: requesting {safe_report_url(sitemap_url)}",
+            flush=True,
+        )
         try:
             if stats["bootstrap_requests"]:
                 time.sleep(max(0.0, min(float(config.get("request_delay_ms", 350)) / 1000.0, 5.0)))
@@ -1060,9 +1075,9 @@ def discover_source(source: dict[str, Any], wishlist: list[dict[str, Any]], conf
             sitemap_result = fetcher.fetch_bytes(sitemap_url, MAX_PAGE_BYTES, accept_html=True)
             if not is_approved_sitemap_url(sitemap_result.final_url):
                 stats["external_sitemaps_skipped"] += 1
-                bootstrap_errors.append(
-                    f"{safe_report_url(sitemap_url)}: sitemap redirected outside the configured source host."
-                )
+                message = "redirected outside the configured source host"
+                bootstrap_errors.append(f"{safe_report_url(sitemap_url)}: sitemap {message}.")
+                print(f"  [bootstrap] Sitemap {seed_index}/{seed_total} skipped: {message}.", flush=True)
                 return False
             content_type = sitemap_result.headers.get("content-type", "").split(";", 1)[0].strip().casefold()
             sitemap_path = urllib.parse.urlsplit(sitemap_result.final_url).path.casefold()
@@ -1073,12 +1088,23 @@ def discover_source(source: dict[str, Any], wishlist: list[dict[str, Any]], conf
                 or sample.startswith((b"<?xml", b"<urlset", b"<sitemapindex", b"<feed", b"<rss"))
             )
             if not is_xml_content:
-                bootstrap_errors.append(f"{safe_report_url(sitemap_url)}: response was not an XML sitemap/feed.")
+                message = "response was not an XML sitemap/feed"
+                bootstrap_errors.append(f"{safe_report_url(sitemap_url)}: {message}.")
+                print(f"  [bootstrap] Sitemap {seed_index}/{seed_total} skipped: {message}.", flush=True)
                 return False
             page_key = sitemap_url.split("#", 1)[0]
-            if queue_page(sitemap_url, 0):
+            already_known = page_key in seen or page_key in queued
+            added_to_queue = queue_page(sitemap_url, 0)
+            if added_to_queue:
                 prefetched_pages[page_key] = sitemap_result
                 stats["sitemap_pages_queued"] += 1
+            queue_status = "queued for crawl" if added_to_queue else (
+                "already queued" if already_known else "not queued (queue safety limit reached)"
+            )
+            print(
+                f"  [bootstrap] Sitemap {seed_index}/{seed_total}: {queue_status}.",
+                flush=True,
+            )
             # If the sitemap URL is already the queued homepage/seen page,
             # don't let the prefetched XML response replace that page's fetch.
             return True
@@ -1086,15 +1112,18 @@ def discover_source(source: dict[str, Any], wishlist: list[dict[str, Any]], conf
             # A sitemap timeout is diagnostic information, not a fatal scan error.
             detail = str(exc) if isinstance(exc, SafeNetworkError) else f"{type(exc).__name__}: {exc}"
             bootstrap_errors.append(f"{safe_report_url(sitemap_url)}: {detail}")
+            print(f"  [bootstrap] Sitemap {seed_index}/{seed_total} failed: {detail}", flush=True)
             return False
 
     if config.get("enable_sitemap_discovery", True):
         sitemap_loaded = False
-        for sitemap_url in sitemap_urls:
-            sitemap_loaded = prefetch_sitemap(sitemap_url) or sitemap_loaded
+        seed_total = len(sitemap_urls)
+        for seed_index, sitemap_url in enumerate(sitemap_urls, start=1):
+            sitemap_loaded = prefetch_sitemap(sitemap_url, seed_index, seed_total) or sitemap_loaded
         if not sitemap_loaded and fallback_sitemap_url not in sitemap_urls:
             stats["sitemap_fallback_used"] = True
-            prefetch_sitemap(fallback_sitemap_url)
+            fallback_index = seed_total + 1
+            prefetch_sitemap(fallback_sitemap_url, fallback_index, fallback_index)
 
     while queue and stats["pages_attempted"] < max_pages:
         page_url, depth = queue.popleft()
@@ -1104,6 +1133,13 @@ def discover_source(source: dict[str, Any], wishlist: list[dict[str, Any]], conf
             continue
         seen.add(page_key)
         stats["pages_attempted"] += 1
+        print(
+            f"\r  [crawl] Page {stats['pages_attempted']}/{max_pages} | "
+            f"parsed {stats['pages_scanned']} | failed {stats['pages_failed']} | "
+            f"queued {len(queue)}",
+            end="",
+            flush=True,
+        )
         if stats["pages_attempted"] == 1 and stats["bootstrap_requests"]:
             time.sleep(max(0.0, min(float(config.get("request_delay_ms", 350)) / 1000.0, 5.0)))
         elif stats["pages_scanned"]:
@@ -1319,6 +1355,9 @@ def discover_source(source: dict[str, Any], wishlist: list[dict[str, Any]], conf
         except (UnicodeError, ValueError, OSError, http.client.HTTPException, ET.ParseError) as exc:
             stats["pages_failed"] += 1
             errors.append(f"{safe_report_url(page_url)}: {type(exc).__name__}: {exc}")
+
+    if stats["pages_attempted"]:
+        print(flush=True)
 
     if candidates:
         status = "candidates_found"
