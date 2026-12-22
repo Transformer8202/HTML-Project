@@ -51,3 +51,38 @@ Safety and integrity notes:
   files are never silently overwritten.
 - Web auto-download remains limited to appropriately authorized distributable
   content. Commercial entries remain local-file-only by default.
+
+
+V1.3.0 — AI-DIRECTED DISCOVERY (DRAFT BRANCH)
+----------------------------------------------
+- Added ai_discovery.py using the OpenAI Responses API and strict function tools.
+- AI chooses relevant pages to inspect; no fixed page-count, link-count, or
+  crawl-depth ceiling is applied in AI-directed mode.
+- Parser returns all ordinary static HTML links and XML sitemap/feed locations
+  from each inspected page. JavaScript is not executed.
+- Added persistent per-source JSON checkpoints with inspected pages, links,
+  selected-page rationale, findings, blocked hosts, errors, and usage estimates.
+- Added report-only homebrew/public-domain leads for manual rights review.
+- Automatic download candidates are accepted only for wishlist entries whose
+  distribution_type is homebrew, public_domain, or authorized_fan_game.
+- The current 246-entry wishlist is classified as unspecified; AI discovery
+  therefore operates in report-only lead-discovery mode until permitted entries
+  are explicitly added/reviewed.
+- Added approved-host validation before requests, including across redirects.
+- API key is read only from OPENAI_API_KEY environment variable.
+- Default model: gpt-6.2-sol, high reasoning effort.
+- Default API price estimate: $2.00/input MTok and $10.00/output MTok.
+- Default spending safeguard: $0.50 per source; set ai_budget_usd_per_source
+  to 0 to disable the estimated per-source stop.
+- Preserved legacy static scanner as an explicit fallback when the API key is
+  unavailable; its old page/depth limits still apply.
+- Added test_ai_discovery.py with 10 unit tests covering >100 parsed links,
+  duplicate visits, host restrictions, redirect restrictions, strict schemas,
+  candidate eligibility/evidence, homebrew lead handling, and cost estimation.
+
+Validation status:
+- Automated tests have been authored but have NOT yet been executed in a
+  Python runtime for this draft.
+- No live website crawl or real OpenAI API request has been performed.
+- Do not merge or treat this build as production-ready until regression and
+  end-to-end tests pass.
