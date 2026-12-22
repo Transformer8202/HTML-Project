@@ -309,6 +309,41 @@ class SitemapCrawlerTests(unittest.TestCase):
         self.assertIn("https://example.test/catalog/redirected", requested)
         self.assertGreaterEqual(summary["pages_scanned"], 3)
 
+
+    def test_sitemap_url_matching_queued_homepage_does_not_replace_homepage_response(self):
+        root_requests = []
+
+        class FakeFetcher:
+            def fetch_bytes(self, url, limit, accept_html=False):
+                path = core.urllib.parse.urlsplit(url).path
+                if path == "/robots.txt":
+                    return SitemapCrawlerTests.result(
+                        url, "text/plain", b"Sitemap: https://example.test/\\n"
+                    )
+                if path == "/":
+                    root_requests.append(url)
+                    if len(root_requests) == 1:
+                        return SitemapCrawlerTests.result(
+                            url, "application/xml", b"<urlset/>"
+                        )
+                    return SitemapCrawlerTests.result(
+                        url, "text/html", b"<html><body>Real homepage</body></html>"
+                    )
+                return SitemapCrawlerTests.result(url, "text/html", b"<html></html>")
+
+        source = {
+            "id": "fixture",
+            "url": "https://example.test/",
+            "authorized_by_user": True,
+        }
+        _, summary = core.discover_source(
+            source, [], {"max_pages_per_source": 100, "max_crawl_depth": 4, "request_delay_ms": 0},
+            FakeFetcher(),
+        )
+        self.assertEqual(len(root_requests), 2)
+        self.assertEqual(summary["pages_scanned"], 1)
+        self.assertEqual(summary["links_found"], 0)
+
     def test_free_crawler_can_scan_more_than_one_hundred_pages(self):
         requested = []
         page_count = 120
