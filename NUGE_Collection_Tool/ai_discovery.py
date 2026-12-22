@@ -518,7 +518,7 @@ def _run_source_agent(core: Any, source: dict[str, Any], wishlist: list[dict[str
             api_error = f"Configured per-source API budget reached (cost {total_cost:.4f} USD of budget {budget:.2f} USD)."
             break
         if previous_response_id:
-            request_payload = {**common, "previous_response_id": previous_response_id, "input": pending_outputs}
+            request_payload = {**common, "instructions": _agent_instructions(source, agent.eligible, allowed_roots), "previous_response_id": previous_response_id, "input": pending_outputs}
         response = _openai_request(api_key, request_payload, timeout)
         previous_response_id = str(response.get("id", ""))
         used_in, used_out, cost = _usage_cost(response, config)
@@ -589,7 +589,7 @@ def _run_source_agent(core: Any, source: dict[str, Any], wishlist: list[dict[str
         "source": core.safe_report_url(str(source.get("url", ""))),
         "source_label": source.get("label", ""),
         "status": "ai_" + completion["status"], "mode": "openai_responses_agent",
-        "model": model, "pages_scanned": len(agent.pages) // 2 if agent.pages else 0,
+        "model": model, "pages_scanned": len({id(page) for page in agent.pages.values()}),
         "links_found": sum(int(page.get("link_count", 0)) for page in {id(v): v for v in agent.pages.values()}.values()),
         "candidates_found": len(candidates), "homebrew_leads_found": len(agent.homebrew_leads),
         "blocked_links": len(agent.blocked), "pages_failed": len(agent.errors),
