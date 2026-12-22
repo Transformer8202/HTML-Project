@@ -440,6 +440,8 @@ V1.4.2 CATALOG CORRECTIONS
   catalog IDs no longer downgrade a matching page title to a related title.
 - Variant words already contained in the wishlist title (for example "Yellow"
   in Pokemon Yellow) are not reported as extra variant markers.
+- Generic descriptive copy mentioning "strategy" does not reclassify a game
+  listing as a supporting guide; explicit cheats/guides/walkthroughs still do.
 - PlayStation 4 is recognized as a platform hint for mismatch detection.
 - Per-source counters and wishlist coverage are reconciled from the final
   page records after all catalog adapters have processed duplicate URLs.
