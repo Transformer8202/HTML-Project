@@ -299,3 +299,13 @@ report-only homebrew leads, blocked hosts/URLs, errors, completion assessment,
 model name, and estimated API usage. The aggregate scan report is also saved
 under reports/. Do not commit runtime reports, config.json, API keys, or
 personal discovery history to a public repository.
+
+
+RUN V1.3 REGRESSION TESTS
+-------------------------
+From PowerShell or Command Prompt in the NUGE_Collection_Tool folder:
+  py -3 -m compileall -q .
+  py -3 -m unittest discover -s . -p "test_*.py" -v
+
+GitHub Actions also runs compilation and the full unittest discovery on pushes
+to the AI-discovery branch and on pull requests touching this tool.
