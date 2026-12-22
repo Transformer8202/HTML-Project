@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import tempfile
 import unittest
+from unittest.mock import patch
 from pathlib import Path
 
 import ai_discovery
@@ -289,8 +290,8 @@ class AIDiscoveryTests(unittest.TestCase):
             },
         ]
 
-        with unittest.mock.patch.object(core, "SafeFetcher", FixtureFetcher), \\
-             unittest.mock.patch.object(ai_discovery, "_openai_request", side_effect=responses) as api_call:
+        with patch.object(core, "SafeFetcher", FixtureFetcher), \
+             patch.object(ai_discovery, "_openai_request", side_effect=responses) as api_call:
             candidates, summary = ai_discovery._run_source_agent(
                 core=core,
                 source=source,
