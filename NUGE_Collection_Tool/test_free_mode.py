@@ -60,25 +60,27 @@ class FreeModeTests(unittest.TestCase):
             self.assertEqual(effective["max_crawl_depth"], 4)
 
     def test_install_routes_core_to_free_mode_and_hardened_extractor(self):
-        class DummyCore:
-            VERSION = "1.3.0"
-            USER_AGENT = "old-agent"
-            scan_sources_static = staticmethod(lambda config: (1, [{"status": "fixture"}]))
-            CONFIG_PATH = Path(self.temp.name) / "config.json"
-            atomic_json = staticmethod(lambda path, data: None)
+        with tempfile.TemporaryDirectory() as directory:
+            config_path = Path(directory) / "config.json"
 
-        dummy = DummyCore()
-        original_extractor = dummy.__class__.__dict__.get("extract_zip_safely")
-        free_mode.install(dummy)
-        self.assertEqual(dummy.VERSION, "1.3.1")
-        self.assertIn("1.3.1", dummy.USER_AGENT)
-        self.assertIs(dummy.extract_zip_safely, free_mode.extract_zip_safely)
-        self.assertTrue(dummy._nuge_free_mode_installed)
-        self.assertEqual(dummy.scan_sources({}), (1, [{"status": "fixture"}]))
-        # Installation is idempotent and does not wrap the patched callbacks again.
-        installed_scan = dummy.scan_sources
-        free_mode.install(dummy)
-        self.assertIs(dummy.scan_sources, installed_scan)
+            class DummyCore:
+                VERSION = "1.3.0"
+                USER_AGENT = "old-agent"
+                scan_sources_static = staticmethod(lambda config: (1, [{"status": "fixture"}]))
+                CONFIG_PATH = config_path
+                atomic_json = staticmethod(lambda path, data: None)
+
+            dummy = DummyCore()
+            free_mode.install(dummy)
+            self.assertEqual(dummy.VERSION, "1.3.1")
+            self.assertIn("1.3.1", dummy.USER_AGENT)
+            self.assertIs(dummy.extract_zip_safely, free_mode.extract_zip_safely)
+            self.assertTrue(dummy._nuge_free_mode_installed)
+            self.assertEqual(dummy.scan_sources({}), (1, [{"status": "fixture"}]))
+            # Installation is idempotent and does not wrap the patched callbacks again.
+            installed_scan = dummy.scan_sources
+            free_mode.install(dummy)
+            self.assertIs(dummy.scan_sources, installed_scan)
 
     def test_process_downloads_uses_hardened_extractor_end_to_end(self):
         import json
