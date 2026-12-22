@@ -493,6 +493,70 @@ class SitemapCrawlerTests(unittest.TestCase):
         self.assertEqual(summary["depth_limit_reached"], False)
 
 
+class CrawlEfficiencyTests(unittest.TestCase):
+    @staticmethod
+    def result(url: str, body: bytes) -> core.FetchResult:
+        return core.FetchResult(
+            status=200,
+            final_url=url,
+            headers={"content-type": "text/html"},
+            data=body,
+        )
+
+    def test_link_parser_bounds_container_and_anchor_text(self):
+        parser = core.LinkParser()
+        parser.feed("<article class='game-card'>" + ("Long listing description " * 1000))
+        self.assertEqual(len(parser.stack), 1)
+        self.assertLessEqual(len(parser.stack[0]["text"]), core.LinkParser.MAX_CONTAINER_TEXT)
+
+        parser.feed('<a href="/games/example">Example Game</a></article>')
+        self.assertEqual(len(parser.links), 1)
+        self.assertLessEqual(len(parser.links[0]["text"]), core.LinkParser.MAX_ANCHOR_TEXT)
+        self.assertLessEqual(len(parser.links[0]["context"]), 1200)
+
+    def test_crawler_prioritizes_game_listing_urls_over_category_pages(self):
+        requested = []
+
+        class FakeFetcher:
+            def fetch_bytes(self, url, limit, accept_html=False):
+                requested.append(url)
+                path = core.urllib.parse.urlsplit(url).path
+                if path == "/":
+                    body = (
+                        '<html><a href="/category/games">All games</a>'
+                        '<a href="/games/pokemon-red">Pokémon Red</a></html>'
+                    ).encode()
+                else:
+                    body = b"<html><body>Listing page</body></html>"
+                return CrawlEfficiencyTests.result(url, body)
+
+        source = {
+            "id": "fixture",
+            "url": "https://example.test/",
+            "label": "fixture",
+            "authorized_by_user": True,
+        }
+        with redirect_stdout(StringIO()):
+            _, summary = core.discover_source(
+                source,
+                [],
+                {
+                    "enable_sitemap_discovery": False,
+                    "max_pages_per_source": 3,
+                    "max_crawl_depth": 1,
+                    "request_delay_ms": 0,
+                },
+                FakeFetcher(),
+            )
+
+        crawled_paths = [
+            core.urllib.parse.urlsplit(url).path
+            for url in requested
+        ]
+        self.assertEqual(crawled_paths, ["/", "/games/pokemon-red", "/category/games"])
+        self.assertEqual(summary["pages_scanned"], 3)
+
+
 class SafeZipTests(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
