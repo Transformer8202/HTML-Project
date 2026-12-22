@@ -86,3 +86,9 @@ Validation status:
 - No live website crawl or real OpenAI API request has been performed.
 - Do not merge or treat this build as production-ready until regression and
   end-to-end tests pass.
+
+- Initial GitHub Actions run on draft commit 1384514: Python compile passed;
+  72 of 73 tests passed. The one failure was an assertion expecting a clearer
+  rejection message for an unspecified wishlist entry. The rejection itself
+  was already safe; the message was corrected in commit cd433df. A rerun is
+  pending and must pass before merge.
