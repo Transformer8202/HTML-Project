@@ -445,6 +445,49 @@ class CatalogDiscoveryTests(unittest.TestCase):
         self.assertEqual(report["catalog_matches_this_scan"], 0)
         self.assertEqual(report["catalog_supporting_references_this_scan"], 1)
 
+    def test_wordpress_pagination_runs_until_the_reported_final_page(self):
+        requests = []
+
+        class FakeFetcher:
+            def __init__(self, *args, **kwargs):
+                pass
+
+            def fetch_bytes(self, url, limit, accept_html=False):
+                requests.append(url)
+                parsed = core.urllib.parse.urlsplit(url)
+                if parsed.path != "/wp-json/wp/v2/posts":
+                    raise core.SafeNetworkError("fixture miss")
+                page = int(core.urllib.parse.parse_qs(parsed.query)["page"][0])
+                title = "Pokemon Red" if page == 1 else "Pokemon Blue" if page == 2 else f"Unrelated Post {page}"
+                item = {
+                    "title": {"rendered": title},
+                    "link": f"https://example.test/post-{page}/",
+                    "slug": f"post-{page}",
+                    "excerpt": {"rendered": "Catalog record"},
+                }
+                return CatalogDiscoveryTests.result(
+                    url, "application/json", json.dumps([item]).encode(),
+                    {"x-wp-totalpages": "9"},
+                )
+
+        _, summaries = self.run_scan(FakeFetcher, {
+            "catalog_cache_ttl_hours": 0,
+            "catalog_max_wp_pages": 1,  # Legacy page-limit setting is ignored.
+            "catalog_max_requests_per_source": 20,
+            "catalog_request_delay_ms": 0,
+            "catalog_request_timeout_seconds": 5,
+        })
+        summary = summaries[0]
+        pages_requested = [
+            int(core.urllib.parse.parse_qs(core.urllib.parse.urlsplit(url).query)["page"][0])
+            for url in requests
+        ]
+        self.assertEqual(pages_requested, list(range(1, 10)))
+        self.assertEqual(summary["wordpress_records_examined"], 9)
+        self.assertEqual(summary["matches"], 2)
+        self.assertFalse(summary["wordpress_pages_truncated"])
+        self.assertFalse(summary["request_budget_reached"])
+
     def test_wordpress_rest_indexes_posts_without_following_game_files(self):
         requests = []
 
@@ -616,7 +659,7 @@ class CatalogDiscoveryTests(unittest.TestCase):
         self.assertEqual(index["entries"][0]["status"], "catalog_only")
         self.assertEqual(index["entries"][0]["identity_status"], "catalog_title_match_not_file_verification")
 
-    def test_html_index_parser_is_bounded_and_does_not_use_legacy_link_parser(self):
+    def test_html_index_parser_collects_all_links_in_the_bounded_response(self):
         class NeverUseLegacyParser:
             def __init__(self, *args, **kwargs):
                 raise AssertionError("Catalog pages must use the lean bounded parser.")
@@ -628,7 +671,7 @@ class CatalogDiscoveryTests(unittest.TestCase):
         with patch.object(core, "LinkParser", NeverUseLegacyParser):
             payload = catalog._parse_html_index(result, core)
         self.assertEqual(payload["page_title"], "Catalog")
-        self.assertEqual(len(payload["links"]), catalog.MAX_HTML_LINKS)
+        self.assertEqual(len(payload["links"]), 1800)
         self.assertFalse(any(item["href"].endswith(".zip") for item in payload["links"]))
 
     def test_html_fallback_only_follows_relevant_same_host_index_pages(self):
@@ -658,10 +701,7 @@ class CatalogDiscoveryTests(unittest.TestCase):
 
         _, summaries = self.run_scan(FakeFetcher, {
             "catalog_cache_ttl_hours": 0,
-            "catalog_max_wp_pages": 1,
-            "catalog_max_sitemap_files": 1,
-            "catalog_max_index_pages": 2,
-            "catalog_max_requests_per_source": 20,
+            "catalog_max_requests_per_source": 30,
             "catalog_request_delay_ms": 0,
             "catalog_request_timeout_seconds": 5,
         })
@@ -694,12 +734,16 @@ class CatalogDiscoveryTests(unittest.TestCase):
                     return CatalogDiscoveryTests.result(url, "text/html", body)
                 if path == "/games/":
                     body = (
-                        b'<a href="/games/nintendo/">Nintendo games</a>'
+                        b'<a href="/games/level-1/">Next catalog</a>'
                         b'<a href="/pokemon-red/">Pokemon Red</a>'
                     )
                     return CatalogDiscoveryTests.result(url, "text/html", body)
-                if path == "/games/nintendo/":
-                    body = b'<a href="/pokemon-blue/">Pokemon Blue</a>'
+                if path.startswith("/games/level-"):
+                    level = int(path.rsplit("-", 1)[1].strip("/"))
+                    if level < 9:
+                        body = f'<a href="/games/level-{level + 1}/">Next catalog</a>'.encode()
+                    else:
+                        body = b'<a href="/pokemon-blue/">Pokemon Blue</a>'
                     return CatalogDiscoveryTests.result(url, "text/html", body)
                 raise core.SafeNetworkError("fixture miss")
 
@@ -715,18 +759,19 @@ class CatalogDiscoveryTests(unittest.TestCase):
         index = json.loads((self.data / "catalog_index.json").read_text(encoding="utf-8"))
         self.assertEqual({item["game_title"] for item in index["entries"]}, {"Pokemon Red", "Pokemon Blue"})
         self.assertIn("https://example.test/games/", requested)
-        self.assertIn("https://example.test/games/nintendo/", requested)
+        self.assertIn("https://example.test/games/level-9/", requested)
         self.assertNotIn("https://example.test/pokemon-red/", requested)
         self.assertNotIn("https://example.test/pokemon-blue/", requested)
-        self.assertEqual(summaries[0]["html_index_pages_examined"], 3)
-        self.assertLessEqual(summaries[0]["requests"], 20)
+        self.assertEqual(summaries[0]["html_index_pages_examined"], 11)
+        self.assertLessEqual(summaries[0]["requests"], 30)
 
-    def test_catalog_discovery_defaults_expand_beyond_the_old_small_page_limits(self):
+    def test_catalog_discovery_uses_one_shared_request_budget_not_page_caps(self):
         scanner = catalog.CatalogScanner(core, {
             "catalog_cache_ttl_hours": 24,
             "catalog_request_delay_ms": 0,
             "catalog_request_timeout_seconds": 5,
         })
-        self.assertEqual(scanner.max_wp_pages, 15)
-        self.assertEqual(scanner.max_index_pages, 30)
         self.assertEqual(scanner.max_requests, 40)
+        self.assertFalse(hasattr(scanner, "max_wp_pages"))
+        self.assertFalse(hasattr(scanner, "max_index_pages"))
+        self.assertFalse(hasattr(scanner, "max_sitemaps"))
