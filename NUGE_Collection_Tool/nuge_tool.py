@@ -936,10 +936,19 @@ def discover_source(source: dict[str, Any], wishlist: list[dict[str, Any]], conf
         return [], {"source": safe_report_url(str(source.get("url", ""))), "status": "blocked", "reason": "Source authorization was not confirmed."}
     root = source["url"]
     root_host = urllib.parse.urlsplit(root).hostname or ""
-    max_pages = max(1, min(int(config.get("max_pages_per_source", 25)), 100))
-    max_depth = max(0, min(int(config.get("max_crawl_depth", 2)), 4))
+    max_pages = max(1, min(int(config.get("max_pages_per_source", 25)), 5000))
+    max_depth = max(0, min(int(config.get("max_crawl_depth", 2)), 12))
     queue: list[tuple[str, int]] = [(root, 0)]
     seen: set[str] = set()
+    queued: set[str] = {root.split("#", 1)[0]}
+
+    def queue_page(url: str, page_depth: int) -> bool:
+        page_key = url.split("#", 1)[0]
+        if page_key in seen or page_key in queued:
+            return False
+        queue.append((url, page_depth))
+        queued.add(page_key)
+        return True
     candidates: dict[str, dict[str, Any]] = {}
     # Track every supported direct URL before matching/classification. This makes
     # duplicate counts meaningful even when a link is rejected as a modified ROM,
@@ -961,6 +970,9 @@ def discover_source(source: dict[str, Any], wishlist: list[dict[str, Any]], conf
         "blocked_unclassified_downloads": 0, "authorized_patch_links_matched": 0,
         "non_game_software_links": 0,
         "page_limit": max_pages, "max_depth": max_depth,
+        "robots_txt_checked": False, "sitemap_urls_discovered": 0,
+        "sitemap_pages_queued": 0, "external_sitemaps_skipped": 0,
+        "sitemap_fallback_used": False, "bootstrap_requests": 0,
     }
     errors: list[str] = []
     samples: dict[str, list[dict[str, str]]] = {
@@ -970,9 +982,76 @@ def discover_source(source: dict[str, Any], wishlist: list[dict[str, Any]], conf
     }
     content_types: dict[str, int] = {}
     external_hosts: dict[str, int] = {}
+    bootstrap_errors: list[str] = []
+    prefetched_pages: dict[str, FetchResult] = {}
+
+    # Seed the crawl from robots.txt sitemap declarations. Only sitemap URLs on
+    # the configured root host/subdomains are accepted; external sitemap hosts
+    # are reported but never traversed. If robots.txt has no usable sitemap,
+    # probe the conventional /sitemap.xml location once.
+    root_parts = urllib.parse.urlsplit(root)
+    origin = urllib.parse.urlunsplit((root_parts.scheme, root_parts.netloc, "/", "", ""))
+    robots_url = urllib.parse.urljoin(origin, "robots.txt")
+    fallback_sitemap_url = urllib.parse.urljoin(origin, "sitemap.xml")
+    sitemap_urls: list[str] = []
+    try:
+        stats["bootstrap_requests"] += 1
+        robots_result = fetcher.fetch_bytes(robots_url, min(MAX_PAGE_BYTES, 512 * 1024), accept_html=True)
+        stats["robots_txt_checked"] = True
+        for line in (robots_result.data or b"").decode("utf-8", errors="replace").splitlines():
+            if line.strip().casefold().startswith("sitemap:"):
+                sitemap_value = line.split(":", 1)[1].strip()
+                if not sitemap_value:
+                    continue
+                sitemap_url = urllib.parse.urljoin(robots_result.final_url, sitemap_value)
+                if is_same_site_or_subdomain(sitemap_url, root_host):
+                    if sitemap_url not in sitemap_urls:
+                        sitemap_urls.append(sitemap_url)
+                        stats["sitemap_urls_discovered"] += 1
+                else:
+                    stats["external_sitemaps_skipped"] += 1
+    except SafeNetworkError as exc:
+        bootstrap_errors.append(f"{safe_report_url(robots_url)}: {exc}")
+
+    if not sitemap_urls:
+        sitemap_urls.append(fallback_sitemap_url)
+        stats["sitemap_fallback_used"] = True
+
+    def prefetch_sitemap(sitemap_url: str) -> bool:
+        try:
+            stats["bootstrap_requests"] += 1
+            sitemap_result = fetcher.fetch_bytes(sitemap_url, MAX_PAGE_BYTES, accept_html=True)
+            content_type = sitemap_result.headers.get("content-type", "").split(";", 1)[0].strip().casefold()
+            sitemap_path = urllib.parse.urlsplit(sitemap_result.final_url).path.casefold()
+            sample = (sitemap_result.data or b"").lstrip(b"\\xef\\xbb\\xbf\\x00\\t\\r\\n ")[:128].lower()
+            is_xml_content = (
+                "xml" in content_type
+                or sitemap_path.endswith((".xml", ".rss", ".atom"))
+                or sample.startswith((b"<?xml", b"<urlset", b"<sitemapindex", b"<feed", b"<rss"))
+            )
+            if not is_xml_content:
+                bootstrap_errors.append(f"{safe_report_url(sitemap_url)}: response was not an XML sitemap/feed.")
+                return False
+            page_key = sitemap_url.split("#", 1)[0]
+            prefetched_pages[page_key] = sitemap_result
+            if queue_page(sitemap_url, 0):
+                stats["sitemap_pages_queued"] += 1
+            return True
+        except SafeNetworkError as exc:
+            bootstrap_errors.append(f"{safe_report_url(sitemap_url)}: {exc}")
+            return False
+
+    sitemap_loaded = False
+    for sitemap_url in sitemap_urls:
+        sitemap_loaded = prefetch_sitemap(sitemap_url) or sitemap_loaded
+    if not sitemap_loaded and fallback_sitemap_url not in sitemap_urls:
+        stats["sitemap_fallback_used"] = True
+        prefetch_sitemap(fallback_sitemap_url)
+
     while queue and stats["pages_attempted"] < max_pages:
         page_url, depth = queue.pop(0)
         page_key = page_url.split("#", 1)[0]
+        queued.discard(page_key)
         if page_key in seen:
             continue
         seen.add(page_key)
@@ -980,7 +1059,9 @@ def discover_source(source: dict[str, Any], wishlist: list[dict[str, Any]], conf
         if stats["pages_scanned"]:
             time.sleep(max(0.0, min(float(config.get("request_delay_ms", 350)) / 1000.0, 5.0)))
         try:
-            result = fetcher.fetch_bytes(page_url, MAX_PAGE_BYTES, accept_html=True)
+            result = prefetched_pages.pop(page_key, None)
+            if result is None:
+                result = fetcher.fetch_bytes(page_url, MAX_PAGE_BYTES, accept_html=True)
             ctype = result.headers.get("content-type", "").split(";", 1)[0].strip().casefold() or "(not supplied)"
             content_types[ctype] = content_types.get(ctype, 0) + 1
             is_xml = "xml" in ctype or urllib.parse.urlsplit(result.final_url).path.casefold().endswith((".xml", ".rss", ".atom"))
@@ -995,15 +1076,26 @@ def discover_source(source: dict[str, Any], wishlist: list[dict[str, Any]], conf
             if is_xml:
                 try:
                     xml_root = ET.fromstring(body)
-                    locs = [el.text.strip() for el in xml_root.iter() if el.tag.rsplit("}", 1)[-1].casefold() in {"loc", "link"} and el.text and el.text.strip()]
+                    locs: list[str] = []
+                    for element in xml_root.iter():
+                        tag_name = element.tag.rsplit("}", 1)[-1].casefold()
+                        if tag_name == "loc" and element.text and element.text.strip():
+                            locs.append(element.text.strip())
+                        elif tag_name == "link":
+                            href_value = (element.attrib.get("href") or element.attrib.get("url") or "").strip()
+                            if href_value:
+                                locs.append(href_value)
+                            elif element.text and element.text.strip():
+                                locs.append(element.text.strip())
                     for loc in locs:
                         absolute = urllib.parse.urljoin(result.final_url, loc)
                         if is_same_site_or_subdomain(absolute, root_host) and depth < max_depth:
-                            if absolute not in seen and all(absolute != item[0] for item in queue):
-                                queue.append((absolute, depth + 1))
+                            if queue_page(absolute, depth + 1):
                                 stats["same_site_links_queued"] += 1
-                        else:
+                        elif not is_same_site_or_subdomain(absolute, root_host):
                             stats["external_links_not_followed"] += 1
+                        else:
+                            stats["same_site_links_skipped_depth"] += 1
                     continue
                 except ET.ParseError as exc:
                     errors.append(f"{safe_report_url(page_url)}: XML parse failed: {exc}")
@@ -1140,8 +1232,7 @@ def discover_source(source: dict[str, Any], wishlist: list[dict[str, Any]], conf
                     if parsed.query and len(parsed.query) > 160:
                         continue
                     if depth < max_depth:
-                        if absolute not in seen and all(absolute != item[0] for item in queue):
-                            queue.append((absolute, depth + 1))
+                        if queue_page(absolute, depth + 1):
                             stats["same_site_links_queued"] += 1
                     else:
                         stats["same_site_links_skipped_depth"] += 1
@@ -1227,7 +1318,7 @@ def discover_source(source: dict[str, Any], wishlist: list[dict[str, Any]], conf
         "scan_completeness": scan_completeness, "scope_note": scope_note,
         "external_hosts_seen": dict(sorted(external_hosts.items(), key=lambda item: (-item[1], item[0]))[:20]),
         "content_types": content_types, "samples": samples,
-        "errors": errors[:20], "scanned_at": now_iso(),
+        "bootstrap_errors": bootstrap_errors[:20], "errors": errors[:20], "scanned_at": now_iso(),
     }
     return list(candidates.values()), summary
 
