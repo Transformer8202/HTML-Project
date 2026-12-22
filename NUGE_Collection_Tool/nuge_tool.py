@@ -30,7 +30,7 @@ from pathlib import Path, PurePosixPath
 from typing import Any
 import http.client
 
-VERSION = "1.2.0"
+VERSION = "1.3.0"
 APP_DIR = Path(__file__).resolve().parent
 DATA_DIR = APP_DIR / "data"
 REPORT_DIR = APP_DIR / "reports"
@@ -40,7 +40,7 @@ SOURCES_PATH = DATA_DIR / "sources.json"
 WISHLIST_PATH = DATA_DIR / "wishlist.json"
 DISCOVERIES_PATH = DATA_DIR / "discoveries.json"
 MANIFEST_NAME = "nuge-lite-manifest.json"
-USER_AGENT = "NUGE-Collection-Tool/1.2.0 (+local library manager)"
+USER_AGENT = "NUGE-Collection-Tool/1.3.0 (+local library manager)"
 
 ROM_PLATFORM: dict[str, str] = {
     ".gba": "GameBoyAdvance",
@@ -242,6 +242,15 @@ def default_config() -> dict[str, Any]:
         "max_patch_size_mb": 64,
         "max_patch_rom_mb": 256,
         "auto_import_structurally_valid": True,
+        "ai_model": "gpt-6",
+        "ai_reasoning_effort": "high",
+        "ai_budget_usd_per_source": 0.50,
+        "ai_input_usd_per_million": 0.10,
+        "ai_output_usd_per_million": 0.50,
+        "ai_max_output_tokens": 2000,
+        "ai_request_timeout_seconds": 90,
+        "ai_page_request_delay_ms": 750,
+        "ai_page_text_chars": 16000,
     }
 
 
@@ -2011,7 +2020,7 @@ def apply_local_patch(config: dict[str, Any]) -> None:
 # ------------------------------- Workflows ---------------------------------
 
 
-def scan_sources(config: dict[str, Any]) -> tuple[int, list[dict[str, Any]]]:
+def scan_sources_static(config: dict[str, Any]) -> tuple[int, list[dict[str, Any]]]:
     wishlist = load_wishlist()
     if not wishlist:
         print("Your wishlist is empty. Add titles to data/wishlist.json first.")
@@ -2069,6 +2078,17 @@ def scan_sources(config: dict[str, Any]) -> tuple[int, list[dict[str, Any]]]:
     print(f"Total saved candidates: {len(candidates)} | High-confidence pending: {len(pending)}")
     print(f"Discovery report (includes unmatched wishlist titles): {report_path}")
     return len(pending), summaries
+
+
+def scan_sources(config: dict[str, Any]) -> tuple[int, list[dict[str, Any]]]:
+    """Use the AI-directed crawler by default; preserve the static scanner as fallback."""
+    try:
+        from ai_discovery import scan_sources_with_ai
+    except ImportError as exc:
+        print(f"AI discovery module is unavailable: {exc}")
+        print("Falling back to the legacy static crawler.")
+        return scan_sources_static(config)
+    return scan_sources_with_ai(sys.modules[__name__], config)
 
 
 def _candidate_file_type(candidate: dict[str, Any]) -> str:
