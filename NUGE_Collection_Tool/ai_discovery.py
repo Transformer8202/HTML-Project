@@ -108,6 +108,20 @@ def agent_tools() -> list[dict[str, Any]]:
     ]
 
 
+def _approved_host_fetcher(core: Any, allowed_roots: set[str], timeout: int) -> Any:
+    """Wrap SafeFetcher so redirects are checked before the next HTTP request."""
+    parent = core.SafeFetcher
+
+    class ApprovedHostFetcher(parent):
+        def _request(self, url: str, headers: dict[str, str]) -> Any:
+            host = urllib.parse.urlsplit(url).hostname or ""
+            if not _host_allowed(host, allowed_roots):
+                raise core.SafeNetworkError("Redirect or request destination is not in the user-approved host list.")
+            return super()._request(url, headers)
+
+    return ApprovedHostFetcher(timeout)
+
+
 class SourceAgent:
     def __init__(self, core: Any, source: dict[str, Any], wishlist: list[dict[str, Any]],
                  allowed_roots: set[str], fetcher: Any, config: dict[str, Any], checkpoint_path: Path) -> None:
@@ -467,7 +481,7 @@ def _run_source_agent(core: Any, source: dict[str, Any], wishlist: list[dict[str
     source_hash = hashlib.sha256(str(source.get("url", "")).encode("utf-8")).hexdigest()[:8]
     report_path = core.REPORT_DIR / f"ai_discovery_{datetime.now().strftime('%Y%m%d_%H%M%S')}_{source_hash}.json"
     agent = SourceAgent(core, source, wishlist, allowed_roots,
-                        core.SafeFetcher(config.get("request_timeout_seconds", 20)), config, report_path)
+                        _approved_host_fetcher(core, allowed_roots, config.get("request_timeout_seconds", 20)), config, report_path)
     if not source.get("authorized_by_user"):
         summary = {"source": core.safe_report_url(str(source.get("url", ""))), "status": "blocked",
                    "reason": "Source authorization was not confirmed.", "scan_completeness": "not_started"}
