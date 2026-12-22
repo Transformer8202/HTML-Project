@@ -284,7 +284,7 @@ class SitemapCrawlerTests(unittest.TestCase):
                 requested.append(url)
                 path = core.urllib.parse.urlsplit(url).path
                 if path == "/robots.txt":
-                    return SitemapCrawlerTests.result(url, "text/plain", b"User-agent: *\\n")
+                    return SitemapCrawlerTests.result(url, "text/plain", b"User-agent: *\n")
                 if path == "/sitemap.xml":
                     return SitemapCrawlerTests.result(
                         "https://example.test/sitemaps/current", "text/plain",
