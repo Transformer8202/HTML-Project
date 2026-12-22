@@ -232,10 +232,8 @@ V1.4.2 — CATALOG CLASSIFICATION AND REPORT RECONCILIATION
   prose, PS4 mismatch, and duplicate URLs reclassified by a later adapter.
 
 Validation status:
-- Final GitHub Actions run 51149060925 on commit
-  7cd1f730e59af7fc420cc78171c82fddfe5ad272: Python 3.12 compilation passed;
-  all 107 tests passed (6.344 seconds).
-- Tests use synthetic fixtures only. No live catalog fetch, ROM download, game
-  file verification, or Windows desktop launch is performed by CI.
+- Final GitHub Actions run 51149226061 on commit
+  221b6dd098a97e11e460171d052a64b121216575: Python 3.12 compilation passed;
+  all 107 tests passed (6.866 seconds).
 - Tests use synthetic fixtures only. No live catalog fetch, ROM download, game
   file verification, or Windows desktop launch is performed by CI.
