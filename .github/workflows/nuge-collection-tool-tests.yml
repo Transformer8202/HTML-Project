@@ -5,6 +5,7 @@ on:
     branches:
       - main
       - ai-discovery-agent-v1
+      - free-mode-hardening-v1
     paths:
       - "NUGE_Collection_Tool/**"
       - ".github/workflows/nuge-collection-tool-tests.yml"
