@@ -231,7 +231,7 @@ def _field_identity(
         else:
             before = [token for token in before if token not in SAFE_PREFIX_TOKENS]
         after = _identity_suffix_tokens(after, is_url=is_url)
-        if tuple(after) in OFFICIAL_SUBTITLE_SUFFIXES.get(" ".join(alias_tokens), set()):
+        if tuple(after) in OFFICIAL_SUBTITLE_SUFFIXES.get(" ".join(_normalized_tokens(core, alias)), set()):
             after = []
         extras = set(before + after)
         markers = sorted(extras & VARIANT_MARKERS)
