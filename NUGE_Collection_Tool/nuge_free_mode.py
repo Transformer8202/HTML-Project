@@ -81,12 +81,13 @@ def run_free_scan(core: Any, config: dict[str, Any]) -> tuple[int, list[dict[str
     free_config["free_discovery_engine"] = "catalog_first"
     print("\nFREE CATALOG DISCOVERY — no API key, subscription, or paid AI request is used.")
     print(
-        "Catalog-first adapters: public WordPress indexes, robots/sitemaps, RSS/Atom, "
-        "and a small number of relevant HTML index pages."
+        "Adapters: full WordPress pagination, same-host robots/sitemap indexes, "
+        "RSS/Atom feeds, and recursive priority-ranked HTML catalog indexes."
     )
     print(
-        "The scanner caches extracted metadata for 24 hours by default, checkpoints "
-        "each source, and does not recursively crawl the site's entire link graph."
+        "It caches extracted metadata for 24 hours by default, checkpoints each "
+        "source, and uses one shared per-source request budget instead of fixed "
+        "page or link-count caps. Live source, adapter, and request progress is shown."
     )
     print(
         "Each page is classified separately: exact title, variant, related edition, "
@@ -279,6 +280,6 @@ def install(core: Any) -> None:
         return
     core.scan_sources = lambda config: run_free_scan(core, config)
     core.extract_zip_safely = extract_zip_safely
-    core.VERSION = "1.4.4"
-    core.USER_AGENT = "NUGE-Collection-Tool/1.4.4 (+local library manager)"
+    core.VERSION = "1.4.5"
+    core.USER_AGENT = "NUGE-Collection-Tool/1.4.5 (+local library manager)"
     core._nuge_free_mode_installed = True
