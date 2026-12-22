@@ -1219,7 +1219,7 @@ class CatalogScanner:
             origin = _origin(source_url)
             self.fetcher = self._make_fetcher(root_host)
             print(
-                f"\\n[SOURCE {source_number}/{len(sources)}] {summary['source_label']} "
+                f"\n[SOURCE {source_number}/{len(sources)}] {summary['source_label']} "
                 f"({root_host}) | request budget: {self.max_requests} | "
                 f"cache TTL: {self.cache_ttl_seconds // 3600}h",
                 flush=True,
