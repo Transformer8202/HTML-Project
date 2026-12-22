@@ -1156,6 +1156,37 @@ class CatalogScanner:
         if not wishlist:
             print("Your wishlist is empty. Add titles to data/wishlist.json first.")
             return 0, []
+
+        # Revalidate existing weak single-word related records under the stricter
+        # identity rule. This removes previously persisted collisions such as
+        # "Celeste" matching the unrelated ZX Spectrum title "Marie Celeste".
+        wishlist_by_key = {
+            self.core.wishlist_entry_key(item): item for item in wishlist
+        }
+        pruned_single_word_related_records = 0
+        for record_id, record in list(self.index_entries.items()):
+            if not isinstance(record, dict) or record.get("match_classification") != "related":
+                continue
+            game = wishlist_by_key.get(str(record.get("wishlist_key", "")))
+            if not isinstance(game, dict):
+                continue
+            aliases = [str(game.get("title", "")), *[
+                str(value) for value in game.get("aliases", [])
+            ]]
+            if not any(
+                len(_normalized_tokens(self.core, alias)) == 1
+                for alias in aliases if alias.strip()
+            ):
+                continue
+            reassessed = classify_catalog_page(
+                self.core,
+                [game],
+                str(record.get("page_title", "")),
+                str(record.get("page_url", "")),
+            )
+            if reassessed.get("classification") == "no_match":
+                del self.index_entries[record_id]
+                pruned_single_word_related_records += 1
         raw = self.core.load_json(self.core.SOURCES_PATH, {"sources": []})
         sources = [
             source for source in raw.get("sources", [])
@@ -1335,6 +1366,7 @@ class CatalogScanner:
                 "catalog_related_title_references_this_scan": sum(item.get("match_classification") == "related" for item in run_leads),
                 "catalog_supporting_references_this_scan": sum(item.get("match_classification") == "supporting" for item in run_leads),
                 "catalog_platform_mismatch_references_this_scan": sum(item.get("match_classification") == "platform_mismatch" for item in run_leads),
+                "catalog_stale_single_word_related_records_pruned_this_scan": pruned_single_word_related_records,
                 "legacy_unverified_records_preserved": len(self.legacy_entries),
                 "wishlist_total": len(wishlist),
                 "wishlist_matched": len(scan_keys),
