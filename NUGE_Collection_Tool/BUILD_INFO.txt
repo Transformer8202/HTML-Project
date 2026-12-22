@@ -265,6 +265,8 @@ V1.4.4 — DEEPER FREE CATALOG DISCOVERY
   budget is reached.
 - Recursively expand priority-ranked, relevant same-host HTML catalog/category
   indexes and sitemap child indexes; deduplicate queued and visited URLs.
+- Retain the safe fetcher's per-response byte ceiling; removing count caps does
+  not allow unbounded response bodies to be accumulated.
 - Raise the default shared per-source network request budget from 30 to 40
   (configurable up to 150). Cache hits do not consume another request.
 - Preserve metadata-only behavior: same-host catalog references only; direct
