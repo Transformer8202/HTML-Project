@@ -12,10 +12,13 @@ Free discovery defaults to up to 500 pages per source and crawl depth 8. The
 crawler supports configurable limits up to 5,000 pages and depth 12 per source.
 It seeds discovery from robots.txt sitemap declarations and the conventional
 /sitemap.xml path when needed, including sitemap indexes and Atom-style link
-elements. Only sitemap hosts within the saved source's own host/subdomains are
-followed. These are still safety bounds, not a promise that every site can be
-completely crawled. JavaScript-rendered pages and external intermediate download
-pages may remain inaccessible.
+elements. Sitemap URLs and redirects must use the exact configured source
+hostname; other subdomains/CDNs are skipped unless added as their own saved
+source. The crawl queue is bounded (at most 50,000 URLs), with at most 100
+sitemap seeds. If either safety bound is reached, the report explicitly marks
+the scan partial. These are still safety bounds, not a promise that every site
+can be completely crawled. JavaScript-rendered pages and external intermediate
+download pages may remain inaccessible.
 
 
 A minimalist Windows command-line utility. No desktop app, local web server,
@@ -330,8 +333,8 @@ From PowerShell or Command Prompt in the NUGE_Collection_Tool folder:
   py -3 -m compileall -q .
   py -3 -m unittest discover -s . -p "test_*.py" -v
 
-GitHub Actions also runs compilation and the full unittest discovery on pushes
-to the AI-discovery branch and on pull requests touching this tool.
+GitHub Actions runs compilation and the full unittest discovery on pushes to
+the active NUGE development branches and on pull requests touching this tool.
 
 
 V1.3.1 FREE MODE AND ARCHIVE HARDENING
@@ -349,8 +352,14 @@ The normal Windows launcher now starts through nuge_free_runner.py:
 - Uses a queue plus visited/queued sets to avoid repeated URL checks and the
   quadratic duplicate-queue scan from the old crawler. It respects the configured
   request delay during sitemap bootstrap and normal page crawling.
-- Rejects external sitemap hosts and sitemap redirects outside the saved source
-  host/subdomains; it never uses sitemaps to expand the host allowlist.
+- Accepts only sitemap URLs and redirects on the exact configured hostname.
+  CDN subdomains and other hosts are skipped unless saved as separate sources.
+  The queue is capped at 50,000 URLs and robots.txt sitemap seeds at 100; queue
+  or seed caps are reported as partial scans instead of silently claiming full
+  coverage.
+- You can disable the sitemap bootstrap with enable_sitemap_discovery=false in
+  config.json, though this reduces coverage on sites whose catalog pages are not
+  linked from the main page.
 - Reports the current limits and reminds you to inspect partial-scan diagnostics.
 - Keeps the previous core menu, wishlist, source list, discovery queue, and
   library paths. No existing user data is migrated or deleted by the launcher.
