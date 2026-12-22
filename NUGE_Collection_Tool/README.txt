@@ -1,17 +1,19 @@
 NUGE COLLECTION TOOL — LIGHTWEIGHT EDITION
 =========================================
 
-CURRENT DEFAULT: FREE CATALOG MODE (V1.4.3)
+CURRENT DEFAULT: FREE CATALOG MODE (V1.4.4)
 ---------------------------------------------
 The normal Windows launcher uses a local, standard-library catalog indexer. It
 does not call the OpenAI API, read OPENAI_API_KEY, or require paid credits.
 
-The default scanner is catalog-first, not a general-purpose recursive crawler.
-It tries public WordPress REST indexes, robots.txt-declared sitemaps, RSS/Atom
-feeds, and a small number of relevant same-host HTML index pages. It matches
-catalog titles against the wishlist, caches extracted metadata for 24 hours,
-and checkpoints catalog results after each source. The default per-source
-network request budget is 30; relevant adapter limits are configurable.
+The default scanner is catalog-first, not an unrestricted web crawler. It tries
+public WordPress REST indexes, robots.txt-declared sitemaps, RSS/Atom feeds, and
+priority-ranked same-host HTML catalog/category pages. When a category page
+reveals another relevant index, the scanner follows it in priority order until
+the per-source request budget is reached. Defaults allow up to 15 WordPress
+pages, 30 HTML index pages, and 40 network requests per source; these limits
+are configurable. Extracted metadata is cached for 24 hours and results are
+checkpointed after each source.
 
 Catalog records contain title/platform metadata and the public catalog page
 URL only. They are not verified game files or download candidates. The default
@@ -29,7 +31,7 @@ WHAT IT DOES
 ------------
 - Keeps a persistent wishlist, source list, discovery queue, and library manifest.
 - Indexes public catalog metadata through WordPress REST, XML sitemaps,
-  RSS/Atom feeds, and a bounded number of relevant static HTML index pages.
+  RSS/Atom feeds, and priority-ranked same-host HTML category pages expanded under the per-source request budget.
 - Stores catalog title matches separately from downloadable candidates, with
   24-hour metadata caching and per-source checkpoints.
 - Keeps same-title releases on different consoles as separate wishlist entries.
@@ -49,7 +51,7 @@ Menu option 2 now uses the deterministic catalog indexer by default:
 - RSS/Atom feeds when WordPress metadata is unavailable or incomplete.
 - The homepage and a small, prioritized set of same-host catalog/category
   indexes (up to catalog_max_index_pages, 8 by default).
-- A per-source network request budget (catalog_max_requests_per_source, 30 by
+- A per-source network request budget (catalog_max_requests_per_source, 40 by
   default) prevents sprawling link graphs.
 - Extracted catalog metadata is cached for catalog_cache_ttl_hours (24 by
   default). Set it to 0 to force fresh requests.
@@ -462,3 +464,19 @@ V1.4.3 CATALOG IDENTITY AND PAGE-TYPE REPAIR
 - Recognize official subtitles for Super Mario Advance 2 and 4 while leaving
   different named editions non-exact.
 - Schema 2 remains compatible. No user data reset or cache deletion is needed.
+
+V1.4.4 DEEPER FREE CATALOG DISCOVERY
+------------------------------------
+- Increase the default WordPress REST page allowance from 5 to 15, with a
+  configurable maximum of 100 pages.
+- Increase the default HTML index allowance from 8 to 30 pages, with a
+  configurable maximum of 100 pages.
+- Expand same-host HTML discovery recursively through relevant nested
+  catalog/category indexes instead of considering only links from the homepage.
+- Prioritize likely catalog indexes and deduplicate URLs before fetching them.
+- Raise the default per-source request budget from 30 to 40. All adapter work
+  remains subject to that budget and the configured same-host restriction.
+- Continue to skip direct game-file and patch URLs. Catalog results remain
+  metadata-only references, not verified files or download candidates.
+- Existing cache, index schema, user settings, local files, and download
+  eligibility are preserved; no data reset is required.
