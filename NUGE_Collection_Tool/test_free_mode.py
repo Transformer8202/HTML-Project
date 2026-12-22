@@ -80,6 +80,98 @@ class FreeModeTests(unittest.TestCase):
         free_mode.install(dummy)
         self.assertIs(dummy.scan_sources, installed_scan)
 
+    def test_process_downloads_uses_hardened_extractor_end_to_end(self):
+        import json
+        import zipfile
+        from unittest.mock import patch
+
+        rom = bytearray(1024 * 1024)
+        rom[0x04:0xA0] = core.GBA_LOGO
+        rom[0xA0:0xAC] = b"FIXTURE GAME"
+        rom[0xAC:0xB0] = b"FGME"
+        rom[0xB0:0xB2] = b"01"
+        rom[0xB2] = 0x96
+        rom[0xBD] = (-sum(rom[0xA0:0xBD]) - 0x19) & 0xFF
+        archive_buffer = tempfile.SpooledTemporaryFile()
+        with zipfile.ZipFile(archive_buffer, "w", compression=zipfile.ZIP_STORED) as archive:
+            archive.writestr("Fixture Homebrew.gba", bytes(rom))
+        archive_buffer.seek(0)
+        archive_bytes = archive_buffer.read()
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            stage = root / "staging"
+            reports = root / "reports"
+            library = root / "library"
+            discoveries = root / "discoveries.json"
+            sources = root / "sources.json"
+            candidate = {
+                "id": "fixture-zip-001",
+                "url": "https://example.test/fixture.zip",
+                "source_id": "fixture-source",
+                "source_label": "fixture",
+                "game_title": "Fixture Homebrew",
+                "filename": "Fixture Homebrew.zip",
+                "extension": ".zip",
+                "platform_hint": "GameBoyAdvance",
+                "confidence": 99,
+                "evidence": "synthetic local integration fixture",
+                "distribution_type": "homebrew",
+                "status": "discovered",
+            }
+            discoveries.write_text(json.dumps({"candidates": [candidate]}), encoding="utf-8")
+            sources.write_text(json.dumps({"sources": [{
+                "id": "fixture-source", "authorized_by_user": True, "enabled": True
+            }]}), encoding="utf-8")
+
+            class FixtureFetcher:
+                def __init__(self, *args, **kwargs):
+                    pass
+
+                def fetch_to_path(self, url, destination, limit):
+                    destination.parent.mkdir(parents=True, exist_ok=True)
+                    if len(archive_bytes) > limit:
+                        raise AssertionError("Fixture unexpectedly exceeds download limit.")
+                    destination.write_bytes(archive_bytes)
+                    return core.FetchResult(
+                        status=200,
+                        final_url=url,
+                        headers={"content-type": "application/zip"},
+                        path=str(destination),
+                        size=len(archive_bytes),
+                    )
+
+            wishlist = [{
+                "id": "fixture-homebrew",
+                "title": "Fixture Homebrew",
+                "aliases": [],
+                "platform": "GameBoyAdvance",
+                "distribution_type": "homebrew",
+            }]
+            with patch.object(core, "STAGING_DIR", stage), \\
+                 patch.object(core, "REPORT_DIR", reports), \\
+                 patch.object(core, "DISCOVERIES_PATH", discoveries), \\
+                 patch.object(core, "SOURCES_PATH", sources), \\
+                 patch.object(core, "SafeFetcher", FixtureFetcher), \\
+                 patch.object(core, "extract_zip_safely", free_mode.extract_zip_safely), \\
+                 patch.object(core, "load_wishlist", return_value=wishlist), \\
+                 patch("builtins.input", return_value="y"):
+                core.process_downloads({
+                    "library_dir": str(library),
+                    "max_download_mb": 4,
+                    "max_unpacked_mb": 4,
+                    "max_archive_ratio": 120,
+                    "auto_import_structurally_valid": True,
+                    "request_delay_ms": 0,
+                })
+
+            imported = library / "GameBoyAdvance" / "Fixture Homebrew.gba"
+            self.assertTrue(imported.is_file())
+            self.assertEqual(imported.read_bytes(), bytes(rom))
+            saved = json.loads(discoveries.read_text(encoding="utf-8"))
+            self.assertEqual(saved["candidates"][0]["status"], "imported")
+            self.assertFalse(list(stage.glob("*.part.zip")))
+
 
 class SafeZipTests(unittest.TestCase):
     def setUp(self):
