@@ -318,7 +318,7 @@ class SitemapCrawlerTests(unittest.TestCase):
                 path = core.urllib.parse.urlsplit(url).path
                 if path == "/robots.txt":
                     return SitemapCrawlerTests.result(
-                        url, "text/plain", b"Sitemap: https://example.test/\\n"
+                        url, "text/plain", b"Sitemap: https://example.test/\n"
                     )
                 if path == "/":
                     root_requests.append(url)
