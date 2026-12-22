@@ -1,6 +1,6 @@
 NUGE COLLECTION TOOL — LIGHTWEIGHT EDITION
 =========================================
-Version: 1.4.3
+Version: 1.4.4
 Build date: 2026-12-22
 Runtime: Python 3.11+ standard library only
 Interface: Interactive Windows terminal menu
@@ -256,3 +256,20 @@ V1.4.3 — CATALOG IDENTITY AND PAGE-TYPE REPAIR
 Validation target:
 - Python 3.12 compilation and the complete unittest suite must pass in CI.
 - Synthetic fixtures do not establish live-site coverage or game-file identity.
+
+V1.4.4 — DEEPER FREE CATALOG DISCOVERY
+---------------------------------------
+- Increase default WordPress pagination to 15 pages (configurable up to 100).
+- Increase default HTML catalog-index traversal to 30 pages (configurable up
+  to 100) and expand through nested same-host category indexes.
+- Prioritize likely catalog/category URLs and deduplicate queued/visited pages.
+- Raise the default per-source network request budget to 40 (configurable up
+  to 150); the request budget remains the hard stop for the adapter sequence.
+- Preserve metadata-only behavior: same-host catalog references only; direct
+  commercial game-file and patch URLs are never collected or downloaded.
+- Preserve schema 2, cache compatibility, and existing user data.
+
+Validation target:
+- Python 3.12 compilation and the complete unittest suite must pass in CI.
+- Synthetic fixtures verify nested category discovery and configured limits.
+- CI fixtures do not establish live-site coverage or game-file identity.
