@@ -207,8 +207,8 @@ class SitemapCrawlerTests(unittest.TestCase):
                 if path == "/robots.txt":
                     return SitemapCrawlerTests.result(
                         url, "text/plain",
-                        b"User-agent: *\\nSitemap: https://example.test/catalog-sitemap.xml\\n"
-                        b"Sitemap: https://cdn.example.test/external.xml\\n",
+                        b"User-agent: *\nSitemap: https://example.test/catalog-sitemap.xml\n"
+                        b"Sitemap: https://cdn.example.test/external.xml\n",
                     )
                 if path == "/catalog-sitemap.xml":
                     return SitemapCrawlerTests.result(
@@ -249,7 +249,7 @@ class SitemapCrawlerTests(unittest.TestCase):
                 requested.append(url)
                 path = core.urllib.parse.urlsplit(url).path
                 if path == "/robots.txt":
-                    return SitemapCrawlerTests.result(url, "text/plain", b"User-agent: *\\n")
+                    return SitemapCrawlerTests.result(url, "text/plain", b"User-agent: *\n")
                 if path == "/sitemap.xml":
                     return SitemapCrawlerTests.result(
                         url, "application/xml",
@@ -278,7 +278,7 @@ class SitemapCrawlerTests(unittest.TestCase):
                 requested.append(url)
                 path = core.urllib.parse.urlsplit(url).path
                 if path == "/robots.txt":
-                    return SitemapCrawlerTests.result(url, "text/plain", b"User-agent: *\\n")
+                    return SitemapCrawlerTests.result(url, "text/plain", b"User-agent: *\n")
                 if path == "/sitemap.xml":
                     return SitemapCrawlerTests.result(url, "application/xml", b"<urlset/>")
                 if path == "/":
@@ -308,7 +308,7 @@ class SitemapCrawlerTests(unittest.TestCase):
                 requested.append(url)
                 path = core.urllib.parse.urlsplit(url).path
                 if path == "/robots.txt":
-                    return SitemapCrawlerTests.result(url, "text/plain", b"User-agent: *\\n")
+                    return SitemapCrawlerTests.result(url, "text/plain", b"User-agent: *\n")
                 if path == "/sitemap.xml":
                     return SitemapCrawlerTests.result(url, "application/xml", b"<urlset/>")
                 if path.startswith("/p"):
