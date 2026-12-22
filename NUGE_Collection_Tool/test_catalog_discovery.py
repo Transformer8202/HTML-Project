@@ -674,3 +674,59 @@ class CatalogDiscoveryTests(unittest.TestCase):
         cache = json.loads((self.data / "catalog_cache.json").read_text(encoding="utf-8"))
         self.assertNotIn("pokemon-red.zip", json.dumps(cache).casefold())
 
+
+    def test_html_discovery_recurses_into_nested_catalog_indexes(self):
+        requested = []
+
+        class FakeFetcher:
+            def __init__(self, *args, **kwargs):
+                pass
+
+            def fetch_bytes(self, url, limit, accept_html=False):
+                requested.append(url)
+                path = core.urllib.parse.urlsplit(url).path
+                if path.startswith("/wp-json/") or path in {"/sitemap.xml", "/feed/", "/rss.xml", "/feed.xml"}:
+                    raise core.SafeNetworkError("unsupported")
+                if path == "/robots.txt":
+                    return CatalogDiscoveryTests.result(url, "text/plain", b"")
+                if path == "/":
+                    body = b'<a href="/games/">Games</a>'
+                    return CatalogDiscoveryTests.result(url, "text/html", body)
+                if path == "/games/":
+                    body = (
+                        b'<a href="/games/nintendo/">Nintendo games</a>'
+                        b'<a href="/pokemon-red/">Pokemon Red</a>'
+                    )
+                    return CatalogDiscoveryTests.result(url, "text/html", body)
+                if path == "/games/nintendo/":
+                    body = b'<a href="/pokemon-blue/">Pokemon Blue</a>'
+                    return CatalogDiscoveryTests.result(url, "text/html", body)
+                raise core.SafeNetworkError("fixture miss")
+
+        _, summaries = self.run_scan(FakeFetcher, {
+            "catalog_cache_ttl_hours": 0,
+            "catalog_max_wp_pages": 1,
+            "catalog_max_sitemap_files": 1,
+            "catalog_max_index_pages": 2,
+            "catalog_max_requests_per_source": 20,
+            "catalog_request_delay_ms": 0,
+            "catalog_request_timeout_seconds": 5,
+        })
+        index = json.loads((self.data / "catalog_index.json").read_text(encoding="utf-8"))
+        self.assertEqual({item["game_title"] for item in index["entries"]}, {"Pokemon Red", "Pokemon Blue"})
+        self.assertIn("https://example.test/games/", requested)
+        self.assertIn("https://example.test/games/nintendo/", requested)
+        self.assertNotIn("https://example.test/pokemon-red/", requested)
+        self.assertNotIn("https://example.test/pokemon-blue/", requested)
+        self.assertEqual(summaries[0]["html_index_pages_examined"], 3)
+        self.assertLessEqual(summaries[0]["requests"], 20)
+
+    def test_catalog_discovery_defaults_expand_beyond_the_old_small_page_limits(self):
+        scanner = catalog.CatalogScanner(core, {
+            "catalog_cache_ttl_hours": 24,
+            "catalog_request_delay_ms": 0,
+            "catalog_request_timeout_seconds": 5,
+        })
+        self.assertEqual(scanner.max_wp_pages, 15)
+        self.assertEqual(scanner.max_index_pages, 30)
+        self.assertEqual(scanner.max_requests, 40)
