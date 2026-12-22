@@ -756,6 +756,12 @@ class CatalogScanner:
         if summary["requests"] and self.delay_seconds:
             time.sleep(self.delay_seconds)
         summary["requests"] += 1
+        parsed_url = urllib.parse.urlsplit(url)
+        print(
+            f"    [request {summary['requests']}/{self.max_requests}] "
+            f"{parsed_url.netloc}{parsed_url.path}",
+            flush=True,
+        )
         try:
             result = self.fetcher.fetch_bytes(url, self.core.MAX_PAGE_BYTES, accept_html=True)
             if not _same_host_url(result.final_url, root_host, self.core):
@@ -1163,7 +1169,7 @@ class CatalogScanner:
         run_leads = []
         started = datetime.now(timezone.utc).strftime("%Y%m%d_%H%M%S")
         report_path = Path(self.core.REPORT_DIR) / f"catalog_discovery_{started}.json"
-        for source in sources:
+        for source_number, source in enumerate(sources, 1):
             source_url = str(source.get("url", "")).strip()
             parsed = urllib.parse.urlsplit(source_url)
             root_host = parsed.hostname or ""
@@ -1212,7 +1218,14 @@ class CatalogScanner:
             summary["root_host"] = root_host
             origin = _origin(source_url)
             self.fetcher = self._make_fetcher(root_host)
+            print(
+                f"\n[SOURCE {source_number}/{len(sources)}] {summary['source_label']} "
+                f"({root_host}) | request budget: {self.max_requests} | "
+                f"cache TTL: {self.cache_ttl_seconds // 3600}h",
+                flush=True,
+            )
             try:
+                print("  [adapter] WordPress REST", flush=True)
                 wp_ok = self._wordpress(source, wishlist, origin, summary)
                 if wp_ok:
                     summary["adapters_used"].append("wordpress_rest")
@@ -1225,12 +1238,15 @@ class CatalogScanner:
                     or summary["wordpress_pages_truncated"]
                 )
                 if need_fallback_indexes:
+                    print("  [adapter] robots.txt and sitemap indexes", flush=True)
                     sitemap_ok = self._sitemaps(source, wishlist, origin, summary)
                     if sitemap_ok or summary["sitemap_files_examined"]:
                         summary["adapters_used"].append("robots_sitemap")
+                    print("  [adapter] RSS / Atom feeds", flush=True)
                     feed_ok = self._feed(source, wishlist, origin, summary)
                     if feed_ok or summary["feed_status"] == "available":
                         summary["adapters_used"].append("rss_atom")
+                    print("  [adapter] recursive HTML catalog indexes", flush=True)
                     html_ok = self._html_indexes(source, wishlist, source_url, summary)
                     if html_ok or summary["html_index_pages_examined"]:
                         summary["adapters_used"].append("html_indexes")
