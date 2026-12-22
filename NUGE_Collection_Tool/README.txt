@@ -8,10 +8,14 @@ not call the OpenAI API, read OPENAI_API_KEY, or require paid credits. Existing
 AI-discovery code is retained only as optional research code; the normal
 launcher does not activate it.
 
-Free discovery defaults to up to 100 pages per source and crawl depth 4 (the
-existing static crawler's supported maximums). These are safety/coverage bounds,
-not a promise that every site can be completely crawled. JavaScript-rendered
-pages and external intermediate download pages may remain inaccessible.
+Free discovery defaults to up to 500 pages per source and crawl depth 8. The
+crawler supports configurable limits up to 5,000 pages and depth 12 per source.
+It seeds discovery from robots.txt sitemap declarations and the conventional
+/sitemap.xml path when needed, including sitemap indexes and Atom-style link
+elements. Only sitemap hosts within the saved source's own host/subdomains are
+followed. These are still safety bounds, not a promise that every site can be
+completely crawled. JavaScript-rendered pages and external intermediate download
+pages may remain inaccessible.
 
 
 A minimalist Windows command-line utility. No desktop app, local web server,
@@ -20,8 +24,8 @@ Edge window, browser automation, or third-party Python packages.
 WHAT IT DOES
 ------------
 - Keeps a persistent wishlist, source list, discovery queue, and library manifest.
-- Scans supported static HTML and XML/sitemap pages and reports exactly what
-  it found, what it skipped, and why it found no candidates.
+- Scans supported static HTML, XML/RSS/Atom, and robots.txt-declared sitemaps;
+  reports exactly what it found, what it skipped, and why it found no candidates.
 - Keeps same-title releases on different consoles as separate wishlist entries.
 - Reconciles an older 242-entry import with the canonical 246-entry wishlist
   without removing or overwriting any existing entries.
@@ -336,9 +340,17 @@ The normal Windows launcher now starts through nuge_free_runner.py:
 - Uses the free static scanner directly. It does not inspect OPENAI_API_KEY or
   call the paid Responses API, so an old environment variable cannot create
   accidental API usage.
-- Defaults to up to 100 pages per source and crawl depth 4. You can adjust
-  free_max_pages_per_source (1–100) and free_max_crawl_depth (0–4) in config.json.
+- Defaults to up to 500 pages per source and crawl depth 8. You can adjust
+  free_max_pages_per_source (1–5000) and free_max_crawl_depth (0–12) in config.json.
   Existing max_pages_per_source and max_crawl_depth values are left intact.
+- Seeds each source crawl from robots.txt Sitemap declarations, falling back to
+  /sitemap.xml when no same-host sitemap is declared or a declared sitemap fails.
+  It supports sitemap indexes, RSS/Atom XML, and Atom link href attributes.
+- Uses a queue plus visited/queued sets to avoid repeated URL checks and the
+  quadratic duplicate-queue scan from the old crawler. It respects the configured
+  request delay during sitemap bootstrap and normal page crawling.
+- Rejects external sitemap hosts and sitemap redirects outside the saved source
+  host/subdomains; it never uses sitemaps to expand the host allowlist.
 - Reports the current limits and reminds you to inspect partial-scan diagnostics.
 - Keeps the previous core menu, wishlist, source list, discovery queue, and
   library paths. No existing user data is migrated or deleted by the launcher.
