@@ -913,7 +913,7 @@ class CatalogScanner:
             })
             url = endpoint + "?" + query
             payload, outcome = self._fetch_parsed(
-                url, "wordpress_posts_v1",
+                url, "wordpress_posts_v2",
                 lambda result: _parse_wordpress(result, self.core),
                 summary, summary["root_host"],
             )
@@ -950,7 +950,7 @@ class CatalogScanner:
         summary: dict[str, Any],
     ) -> bool:
         robots_url = urllib.parse.urljoin(origin, "robots.txt")
-        robots, _ = self._fetch_parsed(robots_url, "robots_sitemaps_v1", _parse_robots, summary, summary["root_host"])
+        robots, _ = self._fetch_parsed(robots_url, "robots_sitemaps_v2", _parse_robots, summary, summary["root_host"])
         sitemap_urls = []
         if robots:
             for raw in robots.get("sitemaps", []):
@@ -970,7 +970,7 @@ class CatalogScanner:
                 continue
             visited_maps.add(sitemap_url)
             payload, outcome = self._fetch_parsed(
-                sitemap_url, "sitemap_xml_v1",
+                sitemap_url, "sitemap_xml_v2",
                 lambda result: _parse_sitemap(result, self.core),
                 summary, summary["root_host"],
             )
@@ -1032,7 +1032,7 @@ class CatalogScanner:
         matched = False
         for suffix in ("feed/", "rss.xml", "feed.xml"):
             url = urllib.parse.urljoin(origin, suffix)
-            payload, _ = self._fetch_parsed(url, "rss_atom_v1", lambda result: _parse_feed(result, self.core), summary, summary["root_host"])
+            payload, _ = self._fetch_parsed(url, "rss_atom_v2", lambda result: _parse_feed(result, self.core), summary, summary["root_host"])
             if payload is None:
                 continue
             summary["feed_status"] = "available"
@@ -1054,7 +1054,7 @@ class CatalogScanner:
         root: str,
         summary: dict[str, Any],
     ) -> bool:
-        root_payload, _ = self._fetch_parsed(root, "html_index_v1", lambda result: _parse_html_index(result, self.core), summary, summary["root_host"])
+        root_payload, _ = self._fetch_parsed(root, "html_index_v2", lambda result: _parse_html_index(result, self.core), summary, summary["root_host"])
         if not root_payload:
             return False
 
@@ -1115,7 +1115,7 @@ class CatalogScanner:
                 continue
             visited_pages.add(page_url)
             payload, outcome = self._fetch_parsed(
-                page_url, "html_index_v1",
+                page_url, "html_index_v2",
                 lambda result: _parse_html_index(result, self.core),
                 summary, summary["root_host"],
             )
