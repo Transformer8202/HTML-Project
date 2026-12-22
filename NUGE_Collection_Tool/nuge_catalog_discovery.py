@@ -21,7 +21,7 @@ from pathlib import Path
 from typing import Any, Callable
 
 CACHE_SCHEMA = 1
-INDEX_SCHEMA = 1
+INDEX_SCHEMA = 2
 CATALOG_PATH_TERMS = {
     "game", "games", "rom", "roms", "catalog", "library", "nintendo",
     "pokemon", "playstation", "xbox", "gba", "gbc", "nds", "3ds",
@@ -84,6 +84,309 @@ def _plain_text(value: Any) -> str:
     text = html.unescape(text)
     text = re.sub(r"https?://\S+", " ", text, flags=re.IGNORECASE)
     return " ".join(text.split())[:1200]
+
+
+
+
+# Catalog identity classification is deliberately separate from download matching.
+# Textual similarity is not proof that a page represents the exact requested edition.
+HACK_PATH_MARKERS = {"hack", "hacks", "romhack", "romhacks"}
+
+VARIANT_MARKERS = {
+    "hack", "hacks", "romhack", "romhacks", "kaizo", "redux",
+    "randomizer", "randomized", "randomised", "randomiser",
+    "inheritance", "awakening", "seaglass", "legacy", "blaze", "volt",
+    "renegade", "perfect", "distorted", "bloody", "omega", "azure",
+    "imperium", "mini", "johto", "crest", "theta", "saiph", "fuligin",
+    "yellow", "ruby", "rogue", "glazed", "gaia", "unbound", "radical",
+    "poketale", "reloaded", "reignited", "regrown", "extended", "extreme",
+    "silly", "essence", "multiverse", "celebrations", "clear", "fools",
+    "gold", "spaceworld", "bit",
+}
+SAFE_PREFIX_TOKENS = {
+    "download", "get", "play", "nintendo", "game", "games", "rom", "roms",
+    "version", "the", "usa", "us", "europe", "eur", "eu", "japan", "jpn",
+    "world", "region", "gba", "gbc", "gb", "nds", "dsi", "3ds", "n64",
+    "snes", "nes", "wii", "wiiu", "switch", "gameboy", "advance", "color",
+    "cube", "super", "entertainment", "system", "famicom", "sfc",
+}
+SAFE_SUFFIX_TOKENS = {
+    "download", "game", "games", "rom", "roms", "version", "ver", "usa",
+    "us", "europe", "eur", "eu", "japan", "jpn", "world", "region",
+    "rev", "revision", "cheat", "cheats", "code", "codes", "guide",
+    "guides", "walkthrough", "walkthroughs", "tips", "gba", "gbc", "gb",
+    "nds", "dsi", "3ds", "n64", "snes", "nes", "wii", "wiiu", "switch",
+    "gameboy", "advance", "color", "cube", "nintendo",
+}
+SUPPORTING_PAGE_TERMS = {
+    "cheat", "cheats", "code", "codes", "guide", "guides",
+    "walkthrough", "walkthroughs", "tips", "strategy",
+}
+ADDON_PAGE_TERMS = {"addon", "addons", "dlc", "expansion", "expansions"}
+REMAKE_TERMS = {"remake", "remastered", "remaster", "hd"}
+
+
+def _normalized_tokens(core: Any, value: str) -> list[str]:
+    decoded = urllib.parse.unquote(str(value or ""))
+    return core.normalize_text(decoded).split()
+
+
+def _phrase_positions(tokens: list[str], phrase: list[str]) -> list[int]:
+    if not phrase or len(phrase) > len(tokens):
+        return []
+    return [
+        start for start in range(len(tokens) - len(phrase) + 1)
+        if tokens[start:start + len(phrase)] == phrase
+    ]
+
+
+def _field_identity(
+    core: Any,
+    value: str,
+    alias: str,
+    *,
+    is_url: bool,
+    has_hack_path: bool,
+) -> dict[str, Any] | None:
+    tokens = _normalized_tokens(core, value)
+    if is_url:
+        # Category path segments describe the page section, not the game title.
+        tokens = [token for token in tokens if token not in HACK_PATH_MARKERS]
+    alias_tokens = _normalized_tokens(core, alias)
+    positions = _phrase_positions(tokens, alias_tokens)
+    if not positions:
+        return None
+    assessments = []
+    for start in positions:
+        before = tokens[:start]
+        after = tokens[start + len(alias_tokens):]
+        if is_url:
+            before = [
+                token for token in before
+                if token not in SAFE_PREFIX_TOKENS and not token.isdigit()
+            ]
+        else:
+            before = [token for token in before if token not in SAFE_PREFIX_TOKENS]
+        after = [token for token in after if token not in SAFE_SUFFIX_TOKENS]
+        extras = set(before + after)
+        markers = sorted(extras & VARIANT_MARKERS)
+        relation = "exact" if not extras else ("variant" if markers or has_hack_path else "related")
+        assessments.append({
+            "relation": relation,
+            "markers": markers,
+            "extras": sorted(extras),
+            "alias_length": len(alias_tokens),
+        })
+    assessments.sort(
+        key=lambda item: (
+            item["alias_length"],
+            {"exact": 3, "variant": 2, "related": 1}[item["relation"]],
+        ),
+        reverse=True,
+    )
+    return assessments[0]
+
+
+def _classify_page_type(
+    core: Any, page_url: str, label: str, variant_markers: list[str],
+) -> str:
+    path_tokens = set(_normalized_tokens(core, urllib.parse.urlsplit(page_url).path))
+    label_tokens = set(_normalized_tokens(core, label))
+    combined = path_tokens | label_tokens
+    if combined & SUPPORTING_PAGE_TERMS:
+        return "cheats_or_guide"
+    if combined & ADDON_PAGE_TERMS or {"add", "on"} <= combined:
+        return "add_on_or_dlc"
+    path_segments = {
+        token
+        for segment in urllib.parse.urlsplit(page_url).path.split("/")
+        for token in _normalized_tokens(core, segment)
+    }
+    if path_segments & {"hack", "hacks", "romhack", "romhacks"} or variant_markers:
+        return "rom_hack_or_fan_game"
+    if combined & REMAKE_TERMS:
+        return "remake_or_remaster"
+    return "game_listing"
+
+
+def classify_catalog_page(
+    core: Any,
+    wishlist: list[dict[str, Any]],
+    label: str,
+    page_url: str,
+    context: str = "",
+) -> dict[str, Any]:
+    """Classify one page without conflating original releases, variants, or platforms."""
+    path = urllib.parse.unquote(urllib.parse.urlsplit(page_url).path)
+    path_tokens = set(_normalized_tokens(core, path))
+    label_tokens = set(_normalized_tokens(core, label))
+    hack_segments = {
+        token
+        for segment in urllib.parse.urlsplit(page_url).path.split("/")
+        for token in _normalized_tokens(core, segment)
+    }
+    has_hack_path = bool(hack_segments & HACK_PATH_MARKERS)
+    global_markers = sorted((path_tokens | label_tokens) & VARIANT_MARKERS)
+    candidate_platform = (
+        core.detect_platform_hint(path)
+        or core.detect_platform_hint(label)
+        or core.detect_platform_hint(context)
+    )
+    matches = []
+
+    for game in wishlist:
+        aliases = [str(game.get("title", "")), *[str(x) for x in game.get("aliases", [])]]
+        field_results = []
+        for alias in [x for x in aliases if x.strip()]:
+            slug_result = _field_identity(
+                core, path, alias, is_url=True, has_hack_path=has_hack_path,
+            )
+            if slug_result:
+                field_results.append(("url_slug", slug_result, alias))
+            label_result = _field_identity(
+                core, label, alias, is_url=False, has_hack_path=has_hack_path,
+            )
+            if label_result:
+                field_results.append(("page_title_or_link_text", label_result, alias))
+        if not field_results:
+            continue
+
+        # If a permalink contains the requested title plus extra edition words,
+        # it overrides an overly broad anchor/page-title substring.
+        url_results = [item for item in field_results if item[0] == "url_slug"]
+        chosen_fields = url_results or field_results
+        chosen_fields.sort(
+            key=lambda item: (
+                item[1]["alias_length"],
+                {"exact": 3, "variant": 2, "related": 1}[item[1]["relation"]],
+            ),
+            reverse=True,
+        )
+        field_name, assessment, alias = chosen_fields[0]
+        relation = assessment["relation"]
+        markers = set(assessment["markers"])
+        alias_tokens = set(_normalized_tokens(core, alias))
+        extras_global_markers = set(global_markers) - alias_tokens - HACK_PATH_MARKERS
+        if relation == "exact" and extras_global_markers:
+            # A page title that adds a variant name overrides an exact-looking
+            # slug; the slug must not hide contradictory title evidence.
+            relation = "variant"
+            markers.update(extras_global_markers)
+        elif relation == "exact" and has_hack_path:
+            # A bare base-game title under a hacks category is not the original
+            # release. Distinct named fan-game titles remain exact when their
+            # identifying name is part of the wishlist entry.
+            named_fan_game = bool(alias_tokens & (VARIANT_MARKERS - HACK_PATH_MARKERS))
+            declared_fan_game = (
+                str(game.get("distribution_type", "")).casefold().strip()
+                == "authorized_fan_game"
+            )
+            if not (named_fan_game or declared_fan_game):
+                relation = "variant"
+                markers.update(HACK_PATH_MARKERS)
+
+        expected_platform = core.platform_group(str(game.get("platform", "")))
+        actual_platform = core.platform_group(candidate_platform)
+        platform_status = (
+            "mismatch" if expected_platform and actual_platform and expected_platform != actual_platform
+            else "match" if expected_platform and actual_platform
+            else "unspecified"
+        )
+        matches.append({
+            "game": game,
+            "relation": relation,
+            "field": field_name,
+            "alias": alias,
+            "markers": sorted(markers),
+            "platform": candidate_platform,
+            "platform_status": platform_status,
+            "expected_platform": expected_platform,
+            "actual_platform": actual_platform,
+        })
+
+    if not matches:
+        return {"classification": "no_match"}
+
+    exact_candidates = [item for item in matches if item["relation"] == "exact"]
+    candidate_pool = exact_candidates or matches
+    if candidate_platform:
+        platform_candidates = [
+            item for item in candidate_pool
+            if item["expected_platform"] == core.platform_group(candidate_platform)
+        ]
+        if platform_candidates:
+            candidate_pool = platform_candidates
+
+    by_key: dict[str, dict[str, Any]] = {}
+    for item in candidate_pool:
+        key = core.wishlist_entry_key(item["game"])
+        previous = by_key.get(key)
+        rank = (
+            item["relation"] == "exact",
+            len(_normalized_tokens(core, item["alias"])),
+            item["platform_status"] == "match",
+        )
+        old_rank = (
+            previous["relation"] == "exact",
+            len(_normalized_tokens(core, previous["alias"])),
+            previous["platform_status"] == "match",
+        ) if previous else None
+        if previous is None or rank > old_rank:
+            by_key[key] = item
+    unique = list(by_key.values())
+
+    if len(unique) > 1:
+        ranked = sorted(
+            unique,
+            key=lambda item: len(_normalized_tokens(core, item["game"].get("title", ""))),
+            reverse=True,
+        )
+        first_len = len(_normalized_tokens(core, ranked[0]["game"].get("title", "")))
+        second_len = len(_normalized_tokens(core, ranked[1]["game"].get("title", "")))
+        first_title = " ".join(_normalized_tokens(core, ranked[0]["game"].get("title", "")))
+        second_title = " ".join(_normalized_tokens(core, ranked[1]["game"].get("title", "")))
+        if first_len > second_len and first_title.startswith(second_title + " "):
+            unique = [ranked[0]]
+        else:
+            return {
+                "classification": "ambiguous",
+                "candidates": [item["game"].get("title", "") for item in unique[:5]],
+            }
+
+    chosen = unique[0]
+    page_type = _classify_page_type(core, page_url, label, global_markers)
+    relation = chosen["relation"]
+    if chosen["platform_status"] == "mismatch":
+        relation = "platform_mismatch"
+    elif relation == "exact" and page_type in {"cheats_or_guide", "add_on_or_dlc"}:
+        relation = "supporting"
+
+    confidence = {
+        "exact": 96 if chosen["field"] == "page_title_or_link_text" else 92,
+        "supporting": 82,
+        "variant": 70,
+        "related": 55,
+        "platform_mismatch": 45,
+    }[relation]
+    evidence = {
+        "exact": "Exact wishlist title in page title/link text or URL slug.",
+        "supporting": "Exact wishlist title on a cheats/guide or add-on page; supporting reference only.",
+        "variant": "Page title/URL indicates a modified variant or fan-game relationship, not the original release.",
+        "related": "Wishlist title appears inside a longer, different game/edition title; not an exact match.",
+        "platform_mismatch": "Title text matches, but the page's explicit platform differs from the wishlist platform.",
+    }[relation]
+    return {
+        "classification": relation,
+        "game": chosen["game"],
+        "page_type": page_type,
+        "candidate_platform": candidate_platform,
+        "platform_status": chosen["platform_status"],
+        "expected_platform": chosen["expected_platform"],
+        "actual_platform": chosen["actual_platform"],
+        "variant_markers": sorted(set(global_markers) | set(chosen["markers"])),
+        "confidence": confidence,
+        "evidence": evidence,
+    }
 
 
 def _local_name(tag: str) -> str:
@@ -244,10 +547,34 @@ class CatalogScanner:
         self.index_state = core.load_json(self.index_path, {"schema": INDEX_SCHEMA, "entries": []})
         if not isinstance(self.index_state, dict) or not isinstance(self.index_state.get("entries"), list):
             self.index_state = {"schema": INDEX_SCHEMA, "entries": []}
+        try:
+            raw_schema = int(self.index_state.get("schema", 1) or 1)
+        except (TypeError, ValueError, OverflowError):
+            # Unknown legacy schemas are preserved as unverified v1-style history.
+            raw_schema = 1
+        self.legacy_entries: list[dict[str, Any]] = [
+            dict(item) for item in self.index_state.get("legacy_entries", [])
+            if isinstance(item, dict)
+        ]
+        if raw_schema < INDEX_SCHEMA:
+            # Preserve v1 merged records as explicitly unverified history. New
+            # page-level records are rebuilt independently without deleting URLs.
+            for item in self.index_state["entries"]:
+                if not isinstance(item, dict):
+                    continue
+                legacy = dict(item)
+                legacy["legacy_original_status"] = legacy.get("status", "catalog_only")
+                legacy["status"] = "legacy_unverified"
+                legacy["identity_status"] = "legacy_aggregate_requires_page_level_revalidation"
+                legacy["legacy_note"] = (
+                    "Migrated from the pre-v1.4.1 aggregate catalog index. "
+                    "Its multiple page URLs were not individually classified."
+                )
+                self.legacy_entries.append(legacy)
         self.index_entries: dict[str, dict[str, Any]] = {
             str(item.get("id")): item
             for item in self.index_state["entries"]
-            if isinstance(item, dict) and item.get("id")
+            if isinstance(item, dict) and item.get("id") and raw_schema >= INDEX_SCHEMA
         }
         self.cache_ttl_seconds = self._setting("catalog_cache_ttl_hours", 24, 0, 720) * 3600
         self.max_wp_pages = self._setting("catalog_max_wp_pages", 5, 1, 20)
@@ -302,6 +629,7 @@ class CatalogScanner:
             "schema": INDEX_SCHEMA,
             "updated_at": self.core.now_iso(),
             "entries": list(self.index_entries.values()),
+            "legacy_entries": self.legacy_entries,
         })
 
     def _fetch_parsed(
@@ -360,21 +688,45 @@ class CatalogScanner:
         adapter: str,
         summary: dict[str, Any],
     ) -> bool:
-        if summary["matches"] >= self.max_leads:
+        if len(summary["catalog_record_ids"]) >= self.max_leads * 3:
             summary["lead_limit_reached"] = True
             return False
-        if not title or not _same_host_url(page_url, summary["root_host"], self.core):
+        if not page_url or not _same_host_url(page_url, summary["root_host"], self.core):
             return False
         page_url = _canonical_page_url(page_url)
-        game, score, evidence = self.core.match_game(title, page_url, context, wishlist)
-        if not game or score < 85:
-            if "Ambiguous" in evidence:
-                summary["ambiguous_records"] += 1
+        classification = classify_catalog_page(
+            self.core, wishlist, title, page_url, context,
+        )
+        category = classification.get("classification", "no_match")
+        if category == "no_match":
             return False
+        if category == "ambiguous":
+            summary["ambiguous_records"] += 1
+            return False
+        game = classification.get("game")
+        if not isinstance(game, dict):
+            return False
+
         key = self.core.wishlist_entry_key(game)
-        record_id = hashlib.sha256(f"{source.get('id', '')}\0{key}".encode("utf-8")).hexdigest()[:20]
+        record_id = hashlib.sha256(
+            f"{source.get('id', '')}\0{key}\0{page_url}".encode("utf-8")
+        ).hexdigest()[:20]
         existing = self.index_entries.get(record_id)
         now_iso = self.core.now_iso()
+        status_by_category = {
+            "exact": "catalog_only",
+            "supporting": "supporting_reference_only",
+            "variant": "variant_reference_only",
+            "related": "related_reference_only",
+            "platform_mismatch": "platform_mismatch_only",
+        }
+        identity_by_category = {
+            "exact": "catalog_title_match_not_file_verification",
+            "supporting": "supporting_reference_not_a_game_listing",
+            "variant": "possible_modified_variant_of_wishlist_title",
+            "related": "related_title_reference_not_an_exact_match",
+            "platform_mismatch": "platform_mismatch_reference_not_an_exact_match",
+        }
         record = dict(existing) if isinstance(existing, dict) else {
             "id": record_id,
             "source_id": source.get("id", ""),
@@ -385,26 +737,52 @@ class CatalogScanner:
             "platform_hint": game.get("platform", ""),
             "distribution_type": str(game.get("distribution_type", "unspecified")).casefold().strip(),
             "first_seen": now_iso,
-            "page_urls": [],
-            "adapters": [],
-            "evidence": [],
-            "status": "catalog_only",
         }
-        if page_url not in record["page_urls"]:
-            record["page_urls"].append(page_url)
-        if adapter not in record["adapters"]:
-            record["adapters"].append(adapter)
-        item_evidence = f"{adapter}: {evidence}"
-        if item_evidence not in record["evidence"]:
-            record["evidence"].append(item_evidence)
-        record["confidence"] = max(int(record.get("confidence", 0)), int(score))
-        record["identity_status"] = "catalog_metadata_match_not_file_verification"
-        record["last_seen"] = now_iso
-        record["status"] = "catalog_only"
+        record.update({
+            "page_url": page_url,
+            "page_urls": [page_url],
+            "page_title": str(title or "")[:240],
+            "page_type": classification.get("page_type", "unknown"),
+            "match_classification": category,
+            "match_relationship": {
+                "exact": "exact_wishlist_title",
+                "supporting": "supporting_reference",
+                "variant": "modified_variant_of_wishlist_title",
+                "related": "related_title_reference",
+                "platform_mismatch": "platform_mismatch_reference",
+            }[category],
+            "candidate_platform": classification.get("candidate_platform", ""),
+            "platform_status": classification.get("platform_status", "unspecified"),
+            "variant_markers": classification.get("variant_markers", []),
+            "confidence": int(classification.get("confidence", 0)),
+            "confidence_basis": "catalog_text_identity_only_not_file_verification",
+            "evidence": [f"{adapter}: {classification.get('evidence', '')}"],
+            "adapters": [adapter],
+            "identity_status": identity_by_category[category],
+            "status": status_by_category[category],
+            "last_seen": now_iso,
+        })
+        if isinstance(existing, dict):
+            record["adapters"] = sorted(set(existing.get("adapters", [])) | {adapter})
+            previous_evidence = list(existing.get("evidence", []))
+            item_evidence = f"{adapter}: {classification.get('evidence', '')}"
+            record["evidence"] = sorted(set(previous_evidence) | {item_evidence})
         self.index_entries[record_id] = record
-        if key not in summary["matched_wishlist_keys"]:
-            summary["matches"] += 1
-        summary["matched_wishlist_keys"].add(key)
+
+        if record_id not in summary["catalog_record_ids"]:
+            summary["catalog_record_ids"].add(record_id)
+            if category == "exact":
+                if key not in summary["matched_wishlist_keys"]:
+                    summary["matches"] += 1
+                summary["matched_wishlist_keys"].add(key)
+            elif category == "variant":
+                summary["variant_references"] += 1
+            elif category == "related":
+                summary["related_title_references"] += 1
+            elif category == "supporting":
+                summary["supporting_references"] += 1
+            elif category == "platform_mismatch":
+                summary["platform_mismatch_references"] += 1
         self._save_index()
         return True
 
@@ -513,12 +891,10 @@ class CatalogScanner:
             suffix = Path(path).suffix.casefold()
             if suffix in self.core.DOWNLOAD_EXTENSIONS or suffix in self.core.PATCH_EXTENSIONS:
                 continue
-            game, score, evidence = self.core.match_game("", path, "", wishlist)
-            if game and score >= 85:
-                matched = self._match_record(
-                    source, wishlist, path, page_url,
-                    "URL slug extracted from a same-host sitemap.", "sitemap_slug", summary,
-                ) or matched
+            matched = self._match_record(
+                source, wishlist, path, page_url,
+                "URL slug extracted from a same-host sitemap.", "sitemap_slug", summary,
+            ) or matched
             if summary["matches"] >= self.max_leads or summary["requests"] >= self.max_requests:
                 break
         return matched
@@ -575,9 +951,7 @@ class CatalogScanner:
                 continue
             label = " ".join((str(link.get("text", "")), str(link.get("title", ""))))
             context = str(link.get("context", ""))
-            game, score, evidence = self.core.match_game(label, path, context, wishlist)
-            if game and score >= 85:
-                self._match_record(source, wishlist, label or path, absolute, context, "html_listing", summary)
+            if self._match_record(source, wishlist, label or path, absolute, context, "html_listing", summary):
                 continue
             path_tokens = set(self.core.normalize_text(urllib.parse.unquote(path)).split())
             label_tokens = set(self.core.normalize_text(label).split())
@@ -612,12 +986,10 @@ class CatalogScanner:
                     continue
                 label = " ".join((str(link.get("text", "")), str(link.get("title", ""))))
                 context = str(link.get("context", ""))
-                game, score, evidence = self.core.match_game(label, path, context, wishlist)
-                if game and score >= 85:
-                    matched = self._match_record(
-                        source, wishlist, label or path, absolute, context,
-                        "html_listing", summary,
-                    ) or matched
+                matched = self._match_record(
+                    source, wishlist, label or path, absolute, context,
+                    "html_listing", summary,
+                ) or matched
             if summary["matches"] >= self.max_leads:
                 summary["lead_limit_reached"] = True
                 break
@@ -675,6 +1047,11 @@ class CatalogScanner:
                 "external_urls_skipped": 0,
                 "ambiguous_records": 0,
                 "matches": 0,
+                "variant_references": 0,
+                "related_title_references": 0,
+                "supporting_references": 0,
+                "platform_mismatch_references": 0,
+                "catalog_record_ids": set(),
                 "matched_wishlist_keys": set(),
                 "errors": [],
                 "request_budget_reached": False,
@@ -718,10 +1095,15 @@ class CatalogScanner:
                     html_ok = self._html_indexes(source, wishlist, source_url, summary)
                     if html_ok or summary["html_index_pages_examined"]:
                         summary["adapters_used"].append("html_indexes")
-                summary["status"] = "catalog_matches_found" if summary["matches"] else "no_catalog_matches"
+                summary["status"] = (
+                    "catalog_matches_found" if summary["matches"]
+                    else "catalog_references_found" if summary["catalog_record_ids"]
+                    else "no_catalog_matches"
+                )
                 summary["diagnosis"] = (
-                    "Exact wishlist-title metadata was found in public catalog indexes. "
-                    "These are catalog page references, not verified files."
+                    "Exact wishlist-title page metadata was found. Modified variants, "
+                    "related editions, and supporting pages are classified separately; "
+                    "none of these references verifies a game file."
                     if summary["matches"] else
                     "No exact wishlist-title metadata was found through the supported public catalog indexes. "
                     "The site may require JavaScript, an unsupported custom API, or manual inspection."
@@ -733,15 +1115,19 @@ class CatalogScanner:
                 summary["reason"] = f"{type(exc).__name__}: {exc}"
             keys = summary["matched_wishlist_keys"]
             scan_keys.update(keys)
-            for item in self.index_entries.values():
-                if item.get("source_id") == source.get("id") and item.get("wishlist_key") in keys:
+            for record_id in summary["catalog_record_ids"]:
+                item = self.index_entries.get(record_id)
+                if item:
                     run_leads.append(item)
             summary["matched_wishlist_keys"] = sorted(keys)
+            summary["catalog_record_ids"] = sorted(summary["catalog_record_ids"])
             del summary["root_host"]
             print(
                 f"  {summary['source_label']}: {summary['status']} | "
-                f"{summary['matches']} title matches | {summary['requests']} requests | "
-                f"{summary['cache_hits']} cache hits",
+                f"{summary['matches']} exact title matches | "
+                f"{summary['variant_references']} variants | "
+                f"{summary['supporting_references']} supporting pages | "
+                f"{summary['requests']} requests | {summary['cache_hits']} cache hits",
                 flush=True,
             )
             self._save_cache()
@@ -751,7 +1137,13 @@ class CatalogScanner:
             self.core.atomic_json(report_path, {
                 "mode": "catalog_metadata_only",
                 "summaries": summaries,
-                "catalog_matches_this_scan": len({item.get("id") for item in run_leads}),
+                "catalog_matches_this_scan": sum(item.get("match_classification") == "exact" for item in run_leads),
+                "catalog_references_this_scan": len({item.get("id") for item in run_leads}),
+                "catalog_variant_references_this_scan": sum(item.get("match_classification") == "variant" for item in run_leads),
+                "catalog_related_title_references_this_scan": sum(item.get("match_classification") == "related" for item in run_leads),
+                "catalog_supporting_references_this_scan": sum(item.get("match_classification") == "supporting" for item in run_leads),
+                "catalog_platform_mismatch_references_this_scan": sum(item.get("match_classification") == "platform_mismatch" for item in run_leads),
+                "legacy_unverified_records_preserved": len(self.legacy_entries),
                 "wishlist_total": len(wishlist),
                 "wishlist_matched": len(scan_keys),
                 "wishlist_unmatched_this_scan": [

@@ -89,6 +89,10 @@ def run_free_scan(core: Any, config: dict[str, Any]) -> tuple[int, list[dict[str
         "each source, and does not recursively crawl the site's entire link graph."
     )
     print(
+        "Each page is classified separately: exact title, variant, related edition, "
+        "platform mismatch, or supporting guide. Catalog identity is not file verification."
+    )
+    print(
         "Catalog results are page references only. No commercial game-file URLs are "
         "collected or downloaded; use local-folder import for files you already possess."
     )
@@ -275,6 +279,6 @@ def install(core: Any) -> None:
         return
     core.scan_sources = lambda config: run_free_scan(core, config)
     core.extract_zip_safely = extract_zip_safely
-    core.VERSION = "1.4.0"
-    core.USER_AGENT = "NUGE-Collection-Tool/1.4.0 (+local library manager)"
+    core.VERSION = "1.4.1"
+    core.USER_AGENT = "NUGE-Collection-Tool/1.4.1 (+local library manager)"
     core._nuge_free_mode_installed = True

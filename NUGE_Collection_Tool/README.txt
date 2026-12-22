@@ -1,7 +1,7 @@
 NUGE COLLECTION TOOL — LIGHTWEIGHT EDITION
 =========================================
 
-CURRENT DEFAULT: FREE CATALOG MODE (V1.4.0)
+CURRENT DEFAULT: FREE CATALOG MODE (V1.4.1)
 ---------------------------------------------
 The normal Windows launcher uses a local, standard-library catalog indexer. It
 does not call the OpenAI API, read OPENAI_API_KEY, or require paid credits.
@@ -58,6 +58,17 @@ Menu option 2 now uses the deterministic catalog indexer by default:
   data/discoveries.json, which remains the download-candidate workflow store.
 - A report and index checkpoint are written as each source completes. Stopping
   a run does not discard catalog entries already saved.
+- V1.4.1 stores one record per catalog page instead of merging every page for
+  a wishlist title into one record.
+- Page records are classified as exact title matches, modified variants/fan
+  games, related titles/editions, platform mismatches, or supporting guide/DLC
+  pages. Only exact title + compatible-platform primary pages count as wishlist
+  matches. Variants and other references remain visible but are not counted as
+  the original requested release.
+- Match confidence describes textual catalog identity only; it does not verify
+  a game file, region, completeness, playability, or distribution authorization.
+- Existing v1 aggregate catalog entries are preserved under
+  data/catalog_index.json -> legacy_entries with status legacy_unverified.
 
 The catalog index stores metadata/page references only. It does not store direct
 ROM/archive URLs, validate a game file, or make commercial titles eligible for
@@ -124,9 +135,11 @@ Each source report distinguishes:
 - Public WordPress posts/pages examined and whether API pagination was truncated.
 - Sitemap files and page URLs indexed, plus external-host URLs skipped.
 - RSS/Atom records and bounded HTML index pages examined.
-- Unique wishlist title matches, ambiguous metadata, network request counts,
-  cache hits, request-budget exhaustion, and per-adapter errors.
-- Whether the source produced catalog page references or no exact title matches.
+- Exact wishlist title matches, modified-variant references, related-title
+  references, platform mismatches, supporting pages, and ambiguous metadata.
+- Network request counts, cache hits, request-budget exhaustion, and adapter errors.
+- Page-level references are separate from legacy aggregate records migrated from
+  earlier catalog-index versions.
 
 The persistent catalog index is metadata, not verified game content. A title
 match does not prove that a page contains the correct regional/console release,

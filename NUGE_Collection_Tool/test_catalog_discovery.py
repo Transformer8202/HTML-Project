@@ -73,6 +73,119 @@ class CatalogDiscoveryTests(unittest.TestCase):
                     "catalog_request_timeout_seconds": 5,
                 })
 
+    def test_catalog_identity_separates_variants_related_titles_platforms_and_guides(self):
+        wishlist = [
+            {"id": "crystal", "title": "Pokemon Crystal", "aliases": [], "platform": "GameBoyColor", "distribution_type": "unspecified"},
+            {"id": "unbound", "title": "Pokemon Unbound", "aliases": [], "platform": "GameBoyAdvance", "distribution_type": "unspecified"},
+            {"id": "fire-emblem", "title": "Fire Emblem", "aliases": [], "platform": "GameBoyAdvance", "distribution_type": "unspecified"},
+            {"id": "ocarina", "title": "The Legend of Zelda Ocarina of Time", "aliases": [], "platform": "Nintendo64", "distribution_type": "unspecified"},
+        ]
+
+        variant = catalog.classify_catalog_page(
+            core, wishlist, "Pokemon Crystal",
+            "https://example.test/2026/06/pokemon-crystal-inheritance/",
+        )
+        self.assertEqual(variant["classification"], "variant")
+        self.assertEqual(variant["page_type"], "rom_hack_or_fan_game")
+        self.assertLess(variant["confidence"], 85)
+
+        # A bare base-game URL under a hacks category is never an original match.
+        base_game_hack = catalog.classify_catalog_page(
+            core, wishlist, "Pokemon Crystal",
+            "https://example.test/hacks/pokemon-crystal/",
+        )
+        self.assertEqual(base_game_hack["classification"], "variant")
+
+        # A page title that contradicts a shorter exact-looking slug is still a variant.
+        conflicting_title = catalog.classify_catalog_page(
+            core, wishlist, "Pokemon Crystal Inheritance",
+            "https://example.test/pokemon-crystal/",
+        )
+        self.assertEqual(conflicting_title["classification"], "variant")
+
+        # Distinct named fan-game titles remain exact wishlist identities.
+        exact_fan_game = catalog.classify_catalog_page(
+            core, wishlist, "Pokemon Unbound",
+            "https://example.test/hacks/pokemon-unbound/",
+        )
+        self.assertEqual(exact_fan_game["classification"], "exact")
+        self.assertEqual(exact_fan_game["page_type"], "rom_hack_or_fan_game")
+
+        related_title = catalog.classify_catalog_page(
+            core, wishlist, "Fire Emblem Warriors Three Hopes",
+            "https://example.test/roms/nintendo-switch/fire-emblem-warriors-three-hopes/",
+        )
+        self.assertNotEqual(related_title["classification"], "exact")
+        self.assertIn(related_title["classification"], {"related", "platform_mismatch"})
+
+        platform_mismatch = catalog.classify_catalog_page(
+            core, wishlist, "The Legend of Zelda Ocarina of Time",
+            "https://example.test/roms/nintendo-3ds/the-legend-of-zelda-ocarina-of-time/",
+        )
+        self.assertEqual(platform_mismatch["classification"], "platform_mismatch")
+        self.assertEqual(platform_mismatch["candidate_platform"], "Nintendo3DS")
+
+        guide = catalog.classify_catalog_page(
+            core, wishlist, "Pokemon Crystal Cheats",
+            "https://example.test/pokemon-crystal-cheats/",
+        )
+        self.assertEqual(guide["classification"], "supporting")
+        self.assertEqual(guide["page_type"], "cheats_or_guide")
+
+    def test_catalog_index_keeps_each_page_separate_and_migrates_legacy_aggregates(self):
+        legacy = {
+            "schema": 1,
+            "entries": [{
+                "id": "old-aggregate",
+                "source_id": "fixture-source",
+                "game_title": "Pokemon Red",
+                "page_urls": [
+                    "https://example.test/pokemon-red/",
+                    "https://example.test/pokemon-red-usa/",
+                ],
+                "status": "catalog_only",
+                "identity_status": "catalog_metadata_match_not_file_verification",
+            }],
+        }
+        (self.data / "catalog_index.json").write_text(json.dumps(legacy), encoding="utf-8")
+
+        class FakeFetcher:
+            def __init__(self, *args, **kwargs):
+                pass
+
+            def fetch_bytes(self, url, limit, accept_html=False):
+                parsed = core.urllib.parse.urlsplit(url)
+                if parsed.path == "/wp-json/wp/v2/posts":
+                    items = [
+                        {
+                            "title": {"rendered": "Pokemon Red"},
+                            "link": "https://example.test/pokemon-red/",
+                            "slug": "pokemon-red",
+                            "excerpt": {"rendered": "Original listing"},
+                        },
+                        {
+                            "title": {"rendered": "Pokemon Blue"},
+                            "link": "https://example.test/pokemon-blue/",
+                            "slug": "pokemon-blue",
+                            "excerpt": {"rendered": "Second listing"},
+                        },
+                    ]
+                    return CatalogDiscoveryTests.result(url, "application/json", json.dumps(items).encode())
+                raise core.SafeNetworkError("not available")
+
+        self.run_scan(FakeFetcher)
+        index = json.loads((self.data / "catalog_index.json").read_text(encoding="utf-8"))
+        self.assertEqual(index["schema"], 2)
+        self.assertEqual(len(index["entries"]), 2)
+        self.assertEqual({item["page_url"] for item in index["entries"]}, {
+            "https://example.test/pokemon-red/",
+            "https://example.test/pokemon-blue/",
+        })
+        self.assertTrue(all(len(item["page_urls"]) == 1 for item in index["entries"]))
+        self.assertEqual(len(index["legacy_entries"]), 1)
+        self.assertEqual(index["legacy_entries"][0]["status"], "legacy_unverified")
+        self.assertIn("pokemon-red-usa", json.dumps(index["legacy_entries"]).casefold())
+
     def test_wordpress_rest_indexes_posts_without_following_game_files(self):
         requests = []
 
@@ -242,7 +355,7 @@ class CatalogDiscoveryTests(unittest.TestCase):
         self.assertTrue(list(self.reports.glob("catalog_discovery_*.json")))
         self.assertFalse((self.data / "discoveries.json").exists())
         self.assertEqual(index["entries"][0]["status"], "catalog_only")
-        self.assertIn("catalog_metadata_match", index["entries"][0]["identity_status"])
+        self.assertEqual(index["entries"][0]["identity_status"], "catalog_title_match_not_file_verification")
 
     def test_html_index_parser_is_bounded_and_does_not_use_legacy_link_parser(self):
         class NeverUseLegacyParser:
