@@ -8,7 +8,7 @@ bypass access controls, or treat a filename/extension as proof of validity.
 from __future__ import annotations
 
 import csv
-from collections import deque
+import heapq
 import hashlib
 import ipaddress
 import json
@@ -31,7 +31,7 @@ from pathlib import Path, PurePosixPath
 from typing import Any
 import http.client
 
-VERSION = "1.3.1"
+VERSION = "1.3.2"
 APP_DIR = Path(__file__).resolve().parent
 DATA_DIR = APP_DIR / "data"
 REPORT_DIR = APP_DIR / "reports"
@@ -41,7 +41,7 @@ SOURCES_PATH = DATA_DIR / "sources.json"
 WISHLIST_PATH = DATA_DIR / "wishlist.json"
 DISCOVERIES_PATH = DATA_DIR / "discoveries.json"
 MANIFEST_NAME = "nuge-lite-manifest.json"
-USER_AGENT = "NUGE-Collection-Tool/1.3.1 (+local library manager)"
+USER_AGENT = "NUGE-Collection-Tool/1.3.2 (+local library manager)"
 
 ROM_PLATFORM: dict[str, str] = {
     ".gba": "GameBoyAdvance",
@@ -723,6 +723,8 @@ def looks_like_web_response(data: bytes) -> bool:
 
 class LinkParser(HTMLParser):
     CONTAINERS = {"article", "li", "section", "div", "td", "tr", "main"}
+    MAX_CONTAINER_TEXT = 1600
+    MAX_ANCHOR_TEXT = 2000
 
     def __init__(self) -> None:
         super().__init__(convert_charrefs=True)
@@ -732,10 +734,22 @@ class LinkParser(HTMLParser):
         self.page_title: list[str] = []
         self.in_title = False
 
+    @staticmethod
+    def _append_bounded(target: dict[str, Any], key: str, value: str, limit: int) -> None:
+        current = target.get(key, "")
+        remaining = limit - len(current)
+        if remaining > 0:
+            target[key] = current + value[:remaining]
+
     def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
         values = {k: (v or "") for k, v in attrs}
         if tag in self.CONTAINERS:
-            self.stack.append({"tag": tag, "text": "", "class": values.get("class", "")})
+            class_value = values.get("class", "")
+            class_tokens = set(normalize_text(class_value).split())
+            wrapper_tokens = {"grid", "list", "container", "wrapper", "layout", "row", "column", "columns"}
+            card_tokens = {"card", "game", "item", "entry", "product", "result", "listing", "rom"}
+            is_card = bool(class_tokens & card_tokens) and not bool(class_tokens & wrapper_tokens)
+            self.stack.append({"tag": tag, "text": "", "is_card": is_card})
         if tag == "title":
             self.in_title = True
         if tag == "a":
@@ -750,9 +764,9 @@ class LinkParser(HTMLParser):
             alt = values.get("alt", "").strip()
             if alt:
                 for item in self.stack:
-                    item["text"] += alt + " "
+                    self._append_bounded(item, "text", alt + " ", self.MAX_CONTAINER_TEXT)
                 if self.current_anchor is not None:
-                    self.current_anchor["text"] += alt + " "
+                    self._append_bounded(self.current_anchor, "text", alt + " ", self.MAX_ANCHOR_TEXT)
 
     def handle_startendtag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
         self.handle_starttag(tag, attrs)
@@ -762,9 +776,9 @@ class LinkParser(HTMLParser):
         if self.in_title:
             self.page_title.append(data)
         for item in self.stack:
-            item["text"] += data + " "
+            self._append_bounded(item, "text", data + " ", self.MAX_CONTAINER_TEXT)
         if self.current_anchor is not None:
-            self.current_anchor["text"] += data + " "
+            self._append_bounded(self.current_anchor, "text", data + " ", self.MAX_ANCHOR_TEXT)
 
     def handle_endtag(self, tag: str) -> None:
         if tag == "title":
@@ -772,24 +786,22 @@ class LinkParser(HTMLParser):
         closes_link = self.current_anchor is not None and self.current_anchor.get("element") == tag
         if closes_link:
             context = ""
-            anchor_norm = normalize_text(self.current_anchor.get("text", ""))
+            anchor_text = " ".join(self.current_anchor.get("text", "").split())
+            anchor_norm = normalize_text(anchor_text)
             candidates = []
             for item in reversed(self.stack):
                 candidate = " ".join(item["text"].split())
-                if candidate and normalize_text(candidate) != anchor_norm:
-                    class_tokens = normalize_text(item.get("class", "")).split()
-                    wrapper_tokens = {"grid", "list", "container", "wrapper", "layout", "row", "column", "columns"}
-                    is_card = (any(token in {"card", "game", "item", "entry", "product", "result", "listing", "rom"} for token in class_tokens)
-                               and not any(token in wrapper_tokens for token in class_tokens))
-                    candidates.append((is_card, len(candidate), candidate))
+                if candidate and len(candidate) <= 1200 and normalize_text(candidate) != anchor_norm:
+                    candidates.append((bool(item.get("is_card")), len(candidate), candidate))
             if candidates:
-                card_candidates = [x for x in candidates if x[0] and len(x[2]) <= 1200]
+                card_candidates = [x for x in candidates if x[0]]
                 if card_candidates:
                     context = min(card_candidates, key=lambda x: x[1])[2]
                 else:
                     local_candidates = [x for x in candidates if len(x[2]) <= 800]
                     if local_candidates:
                         context = min(local_candidates, key=lambda x: x[1])[2]
+            self.current_anchor["text"] = anchor_text
             self.current_anchor["context"] = context[:1200]
             self.links.append(self.current_anchor)
             self.current_anchor = None
@@ -917,6 +929,51 @@ def is_same_site_or_subdomain(url: str, root_host: str) -> bool:
     return host == root or host.endswith("." + root)
 
 
+CRAWL_CONTENT_TERMS = {
+    "game", "games", "rom", "roms", "download", "downloads", "pokemon",
+    "gba", "gbc", "nds", "n64", "snes", "nes", "wii", "3ds", "switch",
+    "gameboy", "nintendo", "ps1", "ps2", "psp", "psvita",
+}
+CRAWL_INDEX_TERMS = {
+    "category", "categories", "tag", "tags", "archive", "author", "genre",
+    "genres", "platform", "platforms", "page", "pages", "blog", "news",
+    "forum", "forums", "collection",
+}
+CRAWL_LOW_VALUE_TERMS = {
+    "about", "contact", "privacy", "terms", "login", "register", "logout",
+    "account", "cart", "checkout", "admin", "feed", "comments", "search", "faq",
+}
+
+
+def crawl_url_priority(url: str, link_label: str = "") -> int:
+    """Prefer likely game/listing pages over generic site navigation and archives.
+
+    Lower scores are visited first. This is only an ordering heuristic: it does
+    not exclude pages or change the same-host/depth/page safety boundaries.
+    """
+    parsed = urllib.parse.urlsplit(url)
+    path_text = normalize_text(urllib.parse.unquote(parsed.path))
+    path_tokens = set(path_text.split())
+    label_tokens = set(normalize_text(link_label).split())
+    segments = [part for part in parsed.path.split("/") if part]
+    priority = 100 - min(20, max(0, len(segments) - 1) * 4)
+    if path_tokens & CRAWL_CONTENT_TERMS:
+        priority -= 25
+    if label_tokens & CRAWL_CONTENT_TERMS:
+        priority -= 15
+    if path_tokens & CRAWL_INDEX_TERMS:
+        priority += 22
+    if path_tokens & CRAWL_LOW_VALUE_TERMS:
+        priority += 60
+    if parsed.query:
+        query_tokens = set(normalize_text(parsed.query).split())
+        if query_tokens & {"page", "paged", "offset", "sort", "filter", "orderby", "year", "month"}:
+            priority += 22
+        else:
+            priority += 5
+    return priority
+
+
 PLATFORM_TEXT_HINTS: list[tuple[str, tuple[str, ...]]] = [
     ("GameBoyAdvance", ("game boy advance", "gameboy advance", "gba")),
     ("GameBoyColor", ("game boy color", "gameboy color", "gbc")),
@@ -948,19 +1005,23 @@ def discover_source(source: dict[str, Any], wishlist: list[dict[str, Any]], conf
     root_host = urllib.parse.urlsplit(root).hostname or ""
     max_pages = max(1, min(int(config.get("max_pages_per_source", 25)), 5000))
     max_depth = max(0, min(int(config.get("max_crawl_depth", 2)), 12))
-    queue: deque[tuple[str, int]] = deque([(root, 0)])
+    queue: list[tuple[int, int, str, int]] = [(-100, 0, root, 0)]
+    queue_sequence = 1
     seen: set[str] = set()
     queued: set[str] = {root.split("#", 1)[0]}
     queue_url_limit = min(50000, max(1000, max_pages * 10))
 
-    def queue_page(url: str, page_depth: int) -> bool:
+    def queue_page(url: str, page_depth: int, link_label: str = "", priority: int | None = None) -> bool:
+        nonlocal queue_sequence
         page_key = url.split("#", 1)[0]
         if page_key in seen or page_key in queued:
             return False
         if len(queue) >= queue_url_limit:
             stats["queued_url_limit_skipped"] += 1
             return False
-        queue.append((url, page_depth))
+        rank = crawl_url_priority(url, link_label) if priority is None else priority
+        heapq.heappush(queue, (rank, queue_sequence, url, page_depth))
+        queue_sequence += 1
         queued.add(page_key)
         return True
 
@@ -1094,7 +1155,7 @@ def discover_source(source: dict[str, Any], wishlist: list[dict[str, Any]], conf
                 return False
             page_key = sitemap_url.split("#", 1)[0]
             already_known = page_key in seen or page_key in queued
-            added_to_queue = queue_page(sitemap_url, 0)
+            added_to_queue = queue_page(sitemap_url, 0, "sitemap", priority=-10)
             if added_to_queue:
                 prefetched_pages[page_key] = sitemap_result
                 stats["sitemap_pages_queued"] += 1
@@ -1126,7 +1187,7 @@ def discover_source(source: dict[str, Any], wishlist: list[dict[str, Any]], conf
             prefetch_sitemap(fallback_sitemap_url, fallback_index, fallback_index)
 
     while queue and stats["pages_attempted"] < max_pages:
-        page_url, depth = queue.popleft()
+        _, _, page_url, depth = heapq.heappop(queue)
         page_key = page_url.split("#", 1)[0]
         queued.discard(page_key)
         if page_key in seen:
@@ -1181,7 +1242,7 @@ def discover_source(source: dict[str, Any], wishlist: list[dict[str, Any]], conf
                     for loc in locs:
                         absolute = urllib.parse.urljoin(result.final_url, loc)
                         if is_approved_sitemap_url(absolute) and depth < max_depth:
-                            if queue_page(absolute, depth + 1):
+                            if queue_page(absolute, depth + 1, "sitemap", priority=-5):
                                 stats["same_site_links_queued"] += 1
                         elif not is_approved_sitemap_url(absolute):
                             stats["external_links_not_followed"] += 1
@@ -1323,7 +1384,8 @@ def discover_source(source: dict[str, Any], wishlist: list[dict[str, Any]], conf
                     if parsed.query and len(parsed.query) > 160:
                         continue
                     if depth < max_depth:
-                        if queue_page(absolute, depth + 1):
+                        priority_label = " ".join((link.get("text", ""), link.get("title", "")))
+                        if queue_page(absolute, depth + 1, priority_label):
                             stats["same_site_links_queued"] += 1
                     else:
                         stats["same_site_links_skipped_depth"] += 1
