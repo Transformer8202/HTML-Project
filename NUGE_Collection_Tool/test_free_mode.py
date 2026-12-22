@@ -150,14 +150,16 @@ class FreeModeTests(unittest.TestCase):
                 "platform": "GameBoyAdvance",
                 "distribution_type": "homebrew",
             }]
-            with patch.object(core, "STAGING_DIR", stage), \\
-                 patch.object(core, "REPORT_DIR", reports), \\
-                 patch.object(core, "DISCOVERIES_PATH", discoveries), \\
-                 patch.object(core, "SOURCES_PATH", sources), \\
-                 patch.object(core, "SafeFetcher", FixtureFetcher), \\
-                 patch.object(core, "extract_zip_safely", free_mode.extract_zip_safely), \\
-                 patch.object(core, "load_wishlist", return_value=wishlist), \\
-                 patch("builtins.input", return_value="y"):
+            from contextlib import ExitStack
+            with ExitStack() as stack:
+                stack.enter_context(patch.object(core, "STAGING_DIR", stage))
+                stack.enter_context(patch.object(core, "REPORT_DIR", reports))
+                stack.enter_context(patch.object(core, "DISCOVERIES_PATH", discoveries))
+                stack.enter_context(patch.object(core, "SOURCES_PATH", sources))
+                stack.enter_context(patch.object(core, "SafeFetcher", FixtureFetcher))
+                stack.enter_context(patch.object(core, "extract_zip_safely", free_mode.extract_zip_safely))
+                stack.enter_context(patch.object(core, "load_wishlist", return_value=wishlist))
+                stack.enter_context(patch("builtins.input", return_value="y"))
                 core.process_downloads({
                     "library_dir": str(library),
                     "max_download_mb": 4,
