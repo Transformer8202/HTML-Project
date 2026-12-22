@@ -35,11 +35,15 @@ class FreeModeTests(unittest.TestCase):
             self.assertEqual(config["max_crawl_depth"], 2)
             self.assertTrue(config_path.is_file())
 
-    def test_core_scan_sources_is_free_even_when_api_key_is_present(self):
-        with patch.object(free_mode, "scan_catalog_sources", return_value=(0, [])) as catalog_scan, \
-             patch.dict(os.environ, {"OPENAI_API_KEY": "must-not-trigger-an-api-call"}):
-            self.assertEqual(core.scan_sources({}), (0, []))
-        catalog_scan.assert_called_once_with(core, {})
+    def test_free_scan_ignores_api_key_and_does_not_call_legacy_crawler(self):
+        with tempfile.TemporaryDirectory() as directory:
+            with patch.object(core, "CONFIG_PATH", Path(directory) / "config.json"), \
+                 patch.object(free_mode, "scan_catalog_sources", return_value=(0, [])) as catalog_scan, \
+                 patch.object(core, "scan_sources_static") as static_scan, \
+                 patch.dict(os.environ, {"OPENAI_API_KEY": "must-not-trigger-an-api-call"}):
+                self.assertEqual(free_mode.run_free_scan(core, {}), (0, []))
+            catalog_scan.assert_called_once()
+            static_scan.assert_not_called()
 
     def test_legacy_static_mode_is_explicit_and_preserves_old_limits(self):
         with tempfile.TemporaryDirectory() as directory:
