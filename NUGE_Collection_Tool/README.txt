@@ -330,8 +330,10 @@ Recommended folder:
    test_nuge_tool.py, test_free_mode.py, and test_catalog_discovery.py.
 2. Do NOT delete or replace the existing config.json or data folder. They contain
    your library path, saved sources, wishlist, and discovery history.
-3. Keep E:\ROM_Downloader\NUGE_Game_Wishlist.json in place. V1.1 reconciles
-   the existing 242-entry wishlist to the canonical 246 entries on launch.
+3. Keep E:\ROM_Downloader\NUGE_Game_Wishlist.json in place as the one-time
+   import source. The managed data/wishlist.json is authoritative after its
+   first initialization; later edits and removals are not re-merged from the
+   external legacy file.
 4. Double-click Run_NUGE_Collection_Tool.bat.
 5. Confirm the header now says 246 games.
 6. Run option 2 again. Read each source's diagnosis before processing anything.
@@ -353,7 +355,7 @@ Run_NUGE_Collection_Tool.bat    Windows launcher
 README.txt                      This guide
 BUILD_INFO.txt                  Build and test record
 AI_DEVELOPMENT_GUIDELINES.md    Neon implementation/review process
-NUGE_Game_Wishlist.json         Canonical 246-entry wishlist fallback
+NUGE_Game_Wishlist.json         First-initialization legacy wishlist import source
 test_nuge_tool.py               Core regression tests
 test_free_mode.py               Free-mode/archive regression tests
 
