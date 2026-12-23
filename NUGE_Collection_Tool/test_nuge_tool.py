@@ -300,6 +300,74 @@ class PersistenceHardeningTests(unittest.TestCase):
             self.assertIn(value["iteration"], range(10))
             self.assertEqual(list(Path(d).glob("*.tmp")), [])
 
+class NetworkTransferIntegrityTests(unittest.TestCase):
+    def test_fetchers_reject_short_fixed_length_and_truncated_chunked_bodies(self):
+        expected = b"complete"
+        short = b"partial"
+
+        class Handler(BaseHTTPRequestHandler):
+            protocol_version = "HTTP/1.1"
+
+            def do_GET(self):
+                if self.path == "/short":
+                    self.send_response(200)
+                    self.send_header("Content-Type", "application/octet-stream")
+                    self.send_header("Content-Length", "100")
+                    self.end_headers()
+                    self.wfile.write(short)
+                    self.wfile.flush()
+                    self.close_connection = True
+                elif self.path == "/chunk-short":
+                    self.send_response(200)
+                    self.send_header("Content-Type", "application/octet-stream")
+                    self.send_header("Transfer-Encoding", "chunked")
+                    self.end_headers()
+                    self.wfile.write(b"8\\r\\npartial\\r\\n")
+                    self.wfile.flush()
+                    self.close_connection = True
+                elif self.path == "/exact":
+                    self.send_response(200)
+                    self.send_header("Content-Type", "application/octet-stream")
+                    self.send_header("Content-Length", str(len(expected)))
+                    self.end_headers()
+                    self.wfile.write(expected)
+                else:
+                    self.send_error(404)
+
+            def log_message(self, *_args):
+                pass
+
+        server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            base = f"http://127.0.0.1:{server.server_port}"
+            fetcher = tool.SafeFetcher(allow_nonstandard_ports=True)
+            with patch("nuge_tool.resolve_public_ips", return_value=["127.0.0.1"]):
+                for endpoint in ("/short", "/chunk-short"):
+                    with self.subTest(endpoint=endpoint, method="fetch_bytes"):
+                        with self.assertRaises(tool.SafeNetworkError):
+                            fetcher.fetch_bytes(base + endpoint, 1024)
+                    with self.subTest(endpoint=endpoint, method="fetch_to_path"):
+                        with tempfile.TemporaryDirectory() as d:
+                            target = Path(d) / "partial.bin"
+                            with self.assertRaises(tool.SafeNetworkError):
+                                fetcher.fetch_to_path(base + endpoint, target, 1024)
+                            self.assertFalse(target.exists())
+
+                exact_result = fetcher.fetch_bytes(base + "/exact", 1024)
+                self.assertEqual(exact_result.data, expected)
+                with tempfile.TemporaryDirectory() as d:
+                    target = Path(d) / "exact.bin"
+                    exact_result = fetcher.fetch_to_path(base + "/exact", target, 1024)
+                    self.assertEqual(exact_result.size, len(expected))
+                    self.assertEqual(target.read_bytes(), expected)
+        finally:
+            server.shutdown()
+            server.server_close()
+            thread.join(timeout=2)
+
+
 class ArchiveTests(unittest.TestCase):
     def test_valid_zip_member_is_extracted_for_validation(self):
         with tempfile.TemporaryDirectory() as d:
