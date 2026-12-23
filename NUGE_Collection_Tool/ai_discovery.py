@@ -414,7 +414,7 @@ def _openai_request(api_key: str, payload: dict[str, Any], timeout: int) -> dict
         OPENAI_RESPONSES_URL,
         data=json.dumps(payload, ensure_ascii=False).encode("utf-8"),
         headers={"Authorization": f"Bearer {api_key}", "Content-Type": "application/json",
-                 "Accept": "application/json", "User-Agent": "NUGE-Collection-Tool/1.4.16"},
+                 "Accept": "application/json", "User-Agent": "NUGE-Collection-Tool/1.4.17"},
         method="POST",
     )
     try:

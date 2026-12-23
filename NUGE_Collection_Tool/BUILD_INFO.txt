@@ -1,9 +1,31 @@
 NUGE COLLECTION TOOL — LIGHTWEIGHT EDITION
 =========================================
-Version: 1.4.16
+Version: 1.4.17
 Build date: 2026-12-23
 Runtime: Python 3.11+ standard library only
 Interface: Interactive Windows terminal menu
+
+V1.4.17 — FULL AUDIT RELIABILITY AND DATA-SAFETY FIXES
+-------------------------------------------------------
+- Fix sequel-number and meaningful-prefix identity collisions; remove wishlist
+  iteration-order dependence from classification.
+- Revalidate saved catalog identity under the current classifier while keeping
+  historical records; report current-run/cache coverage separately.
+- Distinguish failed/partial scans from completed no-match scans; stop on 429,
+  honor Retry-After seconds and HTTP dates, and negatively cache failed endpoints.
+- Honor robots.txt groups, Allow/Disallow paths, and sitemap declarations.
+- Continue through cached category/sitemap pages after the request budget is used.
+- Raise the default successful metadata cache TTL from 24 to 72 hours once;
+  preserve custom settings and retain the configured 60-request source budget.
+- Fail closed on malformed JSON, preserve corrupt originals, support UTF-8 BOM,
+  and protect valid backups from rotation by damaged files.
+- Reject incomplete HTTP bodies and responses exceeding the total body deadline.
+- Hold N64 signature-only files from automatic import; verify manifest-backed
+  library files before treating hashes as duplicates.
+- Make wishlist reconciliation one-time and add explicit removal; protect CSV
+  exports from formula injection; distinguish duplicate-only archives.
+- Add menu action error boundaries and a cross-platform single-instance lock.
+- No new dependencies, paid APIs, broader source access, or permission bypasses.
 
 V1.4.16 — ALPHABETICAL CATALOGS AND STABLE COVERAGE REPORTING
 --------------------------------------------------------------

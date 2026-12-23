@@ -1,170 +1,69 @@
-NUGE COLLECTION TOOL v1.4.16 UPDATE
+NUGE COLLECTION TOOL v1.4.17 UPDATE
 ====================================
 
-1. Close the running NUGE Collection Tool.
-2. Replace these program files in E:\ROM_Downloader\NUGE_Collection_Tool:
-   - nuge_tool.py
-   - nuge_free_mode.py
-   - nuge_catalog_discovery.py
-   - ai_discovery.py (only needed when using optional paid AI mode)
-3. Optional documentation/test files to update:
-   - README.txt
-   - BUILD_INFO.txt
-   - UPDATE_INSTRUCTIONS.txt
-   - test_catalog_discovery.py
-   - test_free_mode.py
-4. Do NOT delete, replace, or reset config.json or the data folder. Keep your
-   saved sources, wishlist, discovery history, catalog index/cache, reports,
-   and library settings.
-5. Keep E:\ROM_Downloader\NUGE_Game_Wishlist.json in place.
-6. Launch Run_NUGE_Collection_Tool.bat and confirm the header reports v1.4.16.
-7. Run option 2 to rebuild catalog classifications. No cache reset is needed.
+BACK UP FIRST
+-------------
+Close NUGE. Make an independent backup outside the installation directory of:
+- The full data folder (wishlist, sources, discoveries, catalog index/cache, reports).
+- config.json.
+- Library manifest and existing library files.
+- E:\ROM_Downloader\NUGE_Game_Wishlist.json.
 
-WHAT CHANGED
+FILES TO REPLACE
+----------------
+Replace these application files:
+- nuge_tool.py
+- nuge_free_mode.py
+- nuge_catalog_discovery.py
+- nuge_free_runner.py
+
+Replace ai_discovery.py only if you intentionally maintain that disconnected
+legacy module. It is not used by the normal launcher or free scan path.
+
+Do not replace Run_NUGE_Collection_Tool.bat.
+
+NEVER RESET USER DATA
+--------------------
+Keep the full data folder, config.json, catalog_index.json, catalog_cache.json,
+reports, wishlist, saved sources, discoveries, library manifest, and library
+files. Do not clear the cache or index to "start fresh". Existing catalog
+records are preserved; the current scanner reclassifies historical identity
+under the corrected classifier and reports historical exact references
+separately from metadata reprocessed in the current scan.
+
+FIRST LAUNCH
 ------------
-- Optional public catalog source: add
-  `https://www.nintendolife.com/games/browse` through the normal source menu
-  and explicitly confirm authorization; no source is auto-authorized.
-- Follow explicit one-letter catalog indexes such as `/letter/p` on the same
-  host, while keeping the full title/edition/platform classifier in place.
-- Display current-scan exact matches separately from exact-title page references
-  retained in the persistent catalog index. No cache or index reset is needed.
-- The application version and User-Agent now report v1.4.16.
+1. Confirm the program reports v1.4.17.
+2. Do not run a scan until the backup is complete.
+3. The request budget remains 60 per source.
+4. The old successful metadata cache default of 24 hours migrates once to
+   72 hours. Existing custom cache settings are preserved.
+5. Failed catalog endpoints are cached separately. HTTP 429 respects
+   Retry-After; HTTP 401/403 are not bypassed.
+6. Menu option 12 intentionally removes a wishlist entry. The canonical
+   legacy wishlist migration is one-time and no longer restores deleted entries.
 
-- Revalidate queued downloads against the canonical wishlist and currently
-  enabled/authorized source list. Candidate-supplied rights fields cannot grant
-  download permission.
-- Require direct-file hosts and every redirect to be covered by an authorized
-  source. External links require separate authorization.
-- Use private unique download staging directories; queue IDs are never paths.
-  Query strings are redacted from manifests and reports.
-- Stream Game Boy checksum calculation; strengthen Nintendo DS structural
-  identity and executable-section checks.
-- Treat malformed cache timestamps as stale, and avoid concurrent temp-file and
-  rapid report-name collisions.
-- The application version and User-Agent now report v1.4.15.
+DATA RECOVERY
+-------------
+If NUGE reports malformed JSON, close the tool. Preserve the original
+timestamped *.corrupt-* file and the .bak file. The program intentionally stops
+rather than guessing which version is valid. Make another backup before
+manually restoring a verified good copy. Do not delete data, config, catalog
+cache/index, reports, wishlist, manifest, or library files to work around it.
 
-- Explicit HTTP 401/403 responses now stop further catalog adapter requests
-  for that source. The report shows access_blocked (or partial_scan if earlier
-  records were found), preserves the HTTP status, and does not mislabel a
-  blocked source as no_catalog_matches. Ordinary unsupported/not-found
-  endpoints still fall through to other adapters.
-- The free-mode application version and User-Agent now report v1.4.14.
-
-- New audited Pokémon rules cover Boundless/Infinite Black 2, Aether/Volt White
-  2, Volt White 2 Redux, Blaze Black 2 Redux, Origin Heart Gold, Polished
-  Crystal, more Emerald/Platinum hacks, Dark Diamond, and Super Glazed.
-- Complete named hack titles map to documented bases: Volt Yellow Anime Version
-  and Shiny Gold to FireRed; Fool's Gold to Crystal; Sacred Gold to HeartGold;
-  Storm Silver to SoulSilver. This prevents name words such as "Gold" from
-  assigning those hacks to an unrelated base game.
-- "The Last Fire Red" is recognized as a variant while its cheats page remains
-  supporting-only. Official Pokémon Super Mystery Dungeon remains exact;
-  combined titles such as Ancient Ruby and Sapphire remain unassigned.
-- Sitemap traversal and page de-duplication are faster, and prefiltered
-  candidate lookup no longer rescans the entire wishlist for every page.
-- The application version and User-Agent now report v1.4.13.
-- Catalog titles now treat "&" and "and" as equivalent; a catalog may omit a
-  standalone "and" from a title/slug without losing an otherwise exact match.
-- The match still requires all remaining title tokens in the same order.
-  Modified titles such as "Pokemon Fire Red Perfect" remain variants.
-- Existing Pokémon FireRed/Fire Red aliases are retained; no generic joining
-  of unrelated adjacent words was introduced.
-- The next catalog scan reclassifies cached metadata; no cache reset is needed.
-- A conservative wishlist-token prefilter narrows the titles considered for
-  each catalog page; the existing full classifier still decides every match.
-- Metadata cache is written every 10 network responses; the catalog index is
-  written every 50 matched page records. Both are flushed at source boundaries
-  and at the end, instead of being rewritten after every individual result.
-- The shared 60-request default, response-size bounds, cache/index schemas,
-  and download safeguards are unchanged. Sitemap traversal now avoids repeated
-  linear queue operations and duplicate canonical page URLs; Pokémon variant
-  identity rules are expanded as described above.
-- No cache or index reset is needed. Existing sources, wishlist, catalog
-  references, reports, discovery history, and library data are preserved.
-
-- Guides, cheats and add-on pages are supporting references rather than primary
-  game matches or platform mismatches. Their underlying title/platform
-  relationship is retained in each record.
-- Numeric-only HTML labels are treated as pagination/rating badges, not game
-  titles. When the label is numeric, the URL must independently match the full
-  wishlist title; weak franchise-name substrings are not enough.
-- Matching better handles Nintendo DS path prefixes, "Legend of Zelda, The"
-  article order, common region/version suffixes, duplicated title text, and
-  two explicit official Super Mario Advance subtitles.
-- Schema 2 remains compatible. Existing cache, wishlist, settings, reports,
-  discoveries, sources and library are preserved.
-
-The update does not change download eligibility. Commercial wishlist entries
-remain ineligible for automatic downloads unless explicitly reviewed and
-classified as authorized distributable content. Catalog results remain
-metadata-only page references, not verified game files.
-
-V1.4.4 DEEPER DISCOVERY
------------------------
-- WordPress pagination now follows the full page count advertised by the
-  endpoint; no separate maximum page count is applied.
-- Sitemap indexes and their same-host child maps are followed until exhausted
-  or the shared request budget is reached.
-- HTML catalog/category indexes are followed recursively with no separate
-  maximum page count, and all anchors in each fetched response are considered.
-- The shared per-source network request budget defaults to 60 instead of 30.
-  It is configurable in config.json; cached responses do not consume requests.
-- No commercial game-file URLs are collected or downloaded by catalog discovery.
-- Adapter cache parser versions automatically refresh older cached HTML,
-  WordPress, sitemap, and feed payloads the first time they are needed.
-- Existing cache, catalog index, wishlist, sources, discoveries, reports,
-  configuration, and library are preserved. No reset or cache deletion is
-  needed.
-
-
-V1.4.6 DISCOVERY ACCURACY AND REPORT CLARITY
----------------------------------------------
-- The per-source request budget now defaults to 60. On its first run, v1.4.6
-  upgrades a saved value of 30 (the previous application default) to 60. Other
-  custom values are preserved. You can edit config.json afterward to choose
-  another value between 1 and 150.
-- Single-word title collisions such as "Celeste" matching "Marie Celeste"
-  are rejected unless there is an exact title match or explicit variant signal.
-- Previously saved related references for one-word wishlist entries are
-  rechecked; only records that fail the updated identity rule are removed.
-- Reports now distinguish unique wishlist entries matched from exact page
-  references and include matched/unmatched wishlist keys.
-- Existing catalog data, cache, wishlist, reports, legacy entries, and local
-  library are preserved. No manual cache deletion or data reset is required.
-
-
-V1.4.7 TITLE NORMALIZATION FIX
--------------------------------
-- Catalog title normalization now distinguishes the leading article in "The
-  Legend of Zelda The Wind Waker" from the second "The" in its subtitle.
-- Existing Wind Waker references will be reclassified when their catalog pages
-  are processed by the next scan. The existing index and cache can be retained.
-- No request-budget, wishlist, or download-authorization change is included.
-
-
-V1.4.8 NO-MATCH AUDIT AND TITLE IDENTITY FIXES
--------------------------------------------------
-- Source reports now count unique page URLs whose title/slug matched no wishlist
-  entry and include up to 20 closest title-overlap examples per source. These
-  bounded examples are report-only; they do not become catalog matches.
-- Narrow identity fixes cover Pokémon Yellow's full title, Pokémon Diamond
-  Original, Majora's Mask 3D's catalog-sort article placement, Yoshi's Island:
-  Super Mario Advance 3, Donkey Kong Country 2/3 subtitles, and Final Fantasy VI-J.
-- Variant, color-correction, no-music, split-part, guide, and wrong-platform
-  pages remain separate from exact matches.
-- No wishlist, cache, catalog-index schema, source configuration, or local
-  library file needs to be replaced. No cache reset is required.
-
-
-V1.4.9 NO-MATCH AUDIT PERFORMANCE AND INTERRUPT HANDLING
----------------------------------------------------------
-- Wishlist aliases are normalized once and reused across no-match report pages;
-  scoring and ranking behavior remains unchanged.
-- Only aliases sharing a meaningful token with a page are considered for its
-  near-match sample, avoiding a full wishlist comparison for every unmatched
-  URL.
-- Ctrl+C exit code 130 now receives a clear intentional-stop message in the
-  Windows launcher. Other failures remain visible as error codes.
-- No cache reset or replacement of the user's data, sources, wishlist, reports,
-  catalog index, or local library is needed.
+V1.4.17 ALSO FIXES
+------------------
+- Sequel numbers and meaningful title prefixes in classifier identity; order
+  dependence removed.
+- Failed/partial/unsupported/rate-limited/budget-limited/robots-restricted
+  scan status; first error reported.
+- Cached sitemap/category pages remain eligible after the network budget is used.
+- robots.txt policy parsing and refresh limits, including fail-closed behavior.
+- Complete HTTP body checks and total response time limits.
+- N64 signature-only files held from automatic import.
+- Missing/corrupt manifest-backed files no longer count as verified duplicates.
+- Duplicate-only archives, CSV formula injection, per-action menu errors,
+  malformed candidate values, and concurrent-instance data writes hardened.
+- No added dependencies, paid service, wider network permission, or download
+  authorization changes. Commercial game-file URLs remain excluded from the
+  default catalog discovery workflow.
