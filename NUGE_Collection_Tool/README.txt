@@ -26,7 +26,17 @@ as an explicit compatibility mode by setting free_discovery_engine to
 "legacy_static" in config.json.
 
 
-PERFORMANCE WITHOUT MATCH-QUALITY TRADEOFFS\n----------------------------------------\n- A conservative wishlist-token prefilter narrows the possible titles for each\n  catalog page before running the existing full identity, edition, and platform\n  classifier. It does not accept a match on token overlap alone.\n- Catalog-index writes are batched every 50 matched page records and at each\n  source boundary instead of rewriting the complete index for every result.\n- Source traversal, the 60-request default, response-size bounds, exact-match\n  rules, variant detection, and platform checks are unchanged.\n\nA minimalist Windows command-line utility. No desktop app, local web server,
+PERFORMANCE WITHOUT MATCH-QUALITY TRADEOFFS
+----------------------------------------
+- A conservative wishlist-token prefilter narrows the possible titles for each
+  catalog page before running the existing full identity, edition, and platform
+  classifier. It does not accept a match on token overlap alone.
+- Catalog-index writes are batched every 50 matched page records and at each
+  source boundary instead of rewriting the complete index for every result.
+- Source traversal, the 60-request default, response-size bounds, exact-match
+  rules, variant detection, and platform checks are unchanged.
+
+A minimalist Windows command-line utility. No desktop app, local web server,
 Edge window, browser automation, or third-party Python packages.
 
 WHAT IT DOES
