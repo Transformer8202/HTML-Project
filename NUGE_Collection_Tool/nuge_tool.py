@@ -2662,6 +2662,15 @@ def _download_candidate_block_reason(
     return ""
 
 
+def archive_batch_status(imported_count: int, duplicate_count: int, member_count: int) -> str:
+    """Classify an extracted archive without calling a duplicate-only batch quarantine."""
+    if imported_count > 0:
+        return "imported"
+    if member_count > 0 and duplicate_count == member_count:
+        return "duplicate"
+    return "quarantined"
+
+
 def process_downloads(config: dict[str, Any]) -> None:
     root = library_root(config)
     root.mkdir(parents=True, exist_ok=True)
@@ -2782,12 +2791,9 @@ def process_downloads(config: dict[str, Any]) -> None:
                     quarantine_file(member.path, candidate["game_title"], validation, candidate, root, result.final_url)
                     quarantined_count += 1
                     print(f"  QUARANTINED: {member.path.name} — {validation.summary}")
-                if imported_count:
-                    candidate["status"] = "imported"
-                elif members and duplicate_count == len(members):
-                    candidate["status"] = "duplicate"
-                else:
-                    candidate["status"] = "quarantined"
+                candidate["status"] = archive_batch_status(
+                    imported_count, duplicate_count, len(members),
+                )
                 candidate["result"] = (
                     f"{imported_count} member(s) imported; {duplicate_count} duplicate(s); "
                     f"{quarantined_count} quarantined."
