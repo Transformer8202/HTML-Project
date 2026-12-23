@@ -1709,8 +1709,9 @@ class CatalogScanner:
                     summary["request_budget_reached"] = True
                     pending_maps.append(sitemap_url)
                     continue
-                if summary["access_blocked_http_status"] or summary["rate_limited"]:
+                if outcome not in {"robots_disallowed"}:
                     pending_maps.append(sitemap_url)
+                if summary["access_blocked_http_status"] or summary["rate_limited"]:
                     pending_maps.extend(map_queue)
                     break
                 continue
