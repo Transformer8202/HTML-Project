@@ -299,6 +299,109 @@ class CatalogDiscoveryTests(unittest.TestCase):
         self.assertEqual(official_super_mystery_dungeon["classification"], "exact")
         self.assertEqual(official_super_mystery_dungeon["game"]["id"], "super-mystery-dungeon")
 
+    def test_additional_report_audited_pokemon_variants_and_named_bases(self):
+        wishlist = [
+            {"id": "fire-red", "title": "Pokémon FireRed", "aliases": ["Pokemon Fire Red"],
+             "platform": "GameBoyAdvance", "distribution_type": "unspecified"},
+            {"id": "black-2", "title": "Pokémon Black 2", "aliases": ["Pokemon Black Version 2"],
+             "platform": "NintendoDS", "distribution_type": "unspecified"},
+            {"id": "white-2", "title": "Pokémon White 2", "aliases": ["Pokemon White Version 2"],
+             "platform": "NintendoDS", "distribution_type": "unspecified"},
+            {"id": "yellow", "title": "Pokémon Yellow", "aliases": ["Pokemon Yellow Special Pikachu Edition"],
+             "platform": "GameBoy", "distribution_type": "unspecified"},
+            {"id": "heart-gold", "title": "Pokémon HeartGold", "aliases": ["Pokemon Heart Gold"],
+             "platform": "NintendoDS", "distribution_type": "unspecified"},
+            {"id": "soul-silver", "title": "Pokémon SoulSilver", "aliases": ["Pokemon Soul Silver"],
+             "platform": "NintendoDS", "distribution_type": "unspecified"},
+            {"id": "crystal", "title": "Pokémon Crystal", "aliases": ["Pokemon Crystal Version"],
+             "platform": "GameBoyColor", "distribution_type": "unspecified"},
+            {"id": "emerald", "title": "Pokémon Emerald", "aliases": ["Pokemon Emerald Version"],
+             "platform": "GameBoyAdvance", "distribution_type": "unspecified"},
+            {"id": "platinum", "title": "Pokémon Platinum", "aliases": ["Pokemon Platinum Version"],
+             "platform": "NintendoDS", "distribution_type": "unspecified"},
+            {"id": "diamond", "title": "Pokémon Diamond", "aliases": ["Pokemon Diamond Version"],
+             "platform": "NintendoDS", "distribution_type": "unspecified"},
+            {"id": "glazed", "title": "Pokémon Glazed", "aliases": [],
+             "platform": "GameBoyAdvance", "distribution_type": "unspecified"},
+        ]
+        cases = [
+            ("Pokemon Boundless Black 2", "nintendo-ds", "black-2"),
+            ("Pokemon Infinite Black 2", "nintendo-ds", "black-2"),
+            ("Pokemon Aether White 2", "nintendo-ds", "white-2"),
+            ("Pokemon Volt White 2 Redux", "nintendo-ds", "white-2"),
+            ("Pokemon Blaze Black 2 Redux", "nintendo-ds", "black-2"),
+            ("Pokemon Volt Yellow Anime Version", "game-boy-advance", "fire-red"),
+            ("Pokemon Origin Heart Gold", "nintendo-ds", "heart-gold"),
+            ("Pokemon Shiny Gold", "game-boy-advance", "fire-red"),
+            ("Pokemon Fools Gold", "game-boy-color", "crystal"),
+            ("Pokemon Fool's Gold", "game-boy-color", "crystal"),
+            ("Pokemon Sacred Gold", "nintendo-ds", "heart-gold"),
+            ("Pokemon Storm Silver", "nintendo-ds", "soul-silver"),
+            ("Pokemon Polished Crystal", "game-boy-color", "crystal"),
+            ("Pokemon Another Emerald", "game-boy-advance", "emerald"),
+            ("Pokemon Altered Emerald", "game-boy-advance", "emerald"),
+            ("Pokemon Distorted Platinum", "nintendo-ds", "platinum"),
+            ("Pokemon Bloody Platinum", "nintendo-ds", "platinum"),
+            ("Pokemon Renegade Platinum", "nintendo-ds", "platinum"),
+            ("Pokemon Prestigious Platinum", "nintendo-ds", "platinum"),
+            ("Pokemon Dark Diamond", "nintendo-ds", "diamond"),
+            ("Pokemon Super Glazed", "game-boy-advance", "glazed"),
+        ]
+
+        with patch.object(core, "DATA_DIR", self.data):
+            scanner = catalog.CatalogScanner(core, {
+                "catalog_cache_ttl_hours": 24,
+                "catalog_max_requests_per_source": 20,
+                "catalog_request_delay_ms": 0,
+                "catalog_request_timeout_seconds": 5,
+            })
+
+        for title, platform_path, expected_id in cases:
+            url = (
+                f"https://example.test/roms/{platform_path}/"
+                f"{title.lower().replace(' ', '-')}/"
+            )
+            with self.subTest(title=title):
+                full = catalog.classify_catalog_page(core, wishlist, title, url)
+                candidates = scanner._candidate_wishlist_for_page(wishlist, title, url)
+                narrowed = catalog.classify_catalog_page(core, candidates, title, url)
+                self.assertEqual(full["classification"], "variant")
+                self.assertEqual(full["underlying_classification"], "variant")
+                self.assertEqual(full["game"]["id"], expected_id)
+                self.assertEqual(full["page_type"], "rom_hack_or_fan_game")
+                self.assertEqual(narrowed["classification"], full["classification"])
+                self.assertEqual(narrowed["game"]["id"], expected_id)
+
+        last_fire_red_cheats = catalog.classify_catalog_page(
+            core, wishlist,
+            "Pokemon The Last Fire Red Cheats",
+            "https://example.test/pokemon-the-last-fire-red-cheats/",
+        )
+        self.assertEqual(last_fire_red_cheats["classification"], "supporting")
+        self.assertEqual(last_fire_red_cheats["underlying_classification"], "variant")
+        self.assertEqual(last_fire_red_cheats["page_type"], "cheats_or_guide")
+        self.assertEqual(last_fire_red_cheats["game"]["id"], "fire-red")
+
+        ambiguous_pair = catalog.classify_catalog_page(
+            core,
+            [
+                {"id": "ruby", "title": "Pokemon Ruby", "aliases": [],
+                 "platform": "GameBoyAdvance", "distribution_type": "unspecified"},
+                {"id": "sapphire", "title": "Pokemon Sapphire", "aliases": [],
+                 "platform": "GameBoyAdvance", "distribution_type": "unspecified"},
+            ],
+            "Pokemon Ancient Ruby and Sapphire",
+            "https://example.test/pokemon-ancient-ruby-and-sapphire/",
+        )
+        self.assertNotEqual(ambiguous_pair["classification"], "variant")
+        self.assertNotEqual(ambiguous_pair["classification"], "exact")
+
+        extra_title = catalog.classify_catalog_page(
+            core, wishlist, "Pokemon Volt White 2 Redux Remix",
+            "https://example.test/pokemon-volt-white-2-redux-remix/",
+        )
+        self.assertNotEqual(extra_title["classification"], "variant")
+
     def test_single_token_titles_require_exact_or_explicit_variant_identity(self):
         wishlist = [{
             "id": "celeste-switch",
@@ -1516,3 +1619,31 @@ class CatalogDiscoveryTests(unittest.TestCase):
             "https://example.test/nintendo-ds/kirby-the-amazing-mirror/",
         )
         self.assertEqual(wrong_platform["classification"], "platform_mismatch")
+
+    def test_candidate_prefilter_reuses_wishlist_order_without_full_rescan(self):
+        class GuardedWishlist(list):
+            block_iteration = False
+
+            def __iter__(self):
+                if self.block_iteration:
+                    raise AssertionError("candidate lookup must not rescan the full wishlist")
+                return super().__iter__()
+
+        wishlist = GuardedWishlist(self.wishlist)
+        with patch.object(core, "DATA_DIR", self.data):
+            scanner = catalog.CatalogScanner(core, {
+                "catalog_cache_ttl_hours": 24,
+                "catalog_max_requests_per_source": 20,
+                "catalog_request_delay_ms": 0,
+                "catalog_request_timeout_seconds": 5,
+            })
+
+        scanner._prepare_no_match_candidate_index(wishlist)
+        wishlist.block_iteration = True
+        candidates = scanner._candidate_wishlist_for_page(
+            wishlist,
+            "Pokemon Red",
+            "https://example.test/roms/pokemon-red/",
+        )
+        self.assertEqual([item["id"] for item in candidates], ["pokemon-red-gba"])
+
