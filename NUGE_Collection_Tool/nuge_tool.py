@@ -3081,6 +3081,50 @@ def add_wishlist_title() -> None:
     print("Added to wishlist.")
 
 
+def _run_menu_action(label: str, action: Callable[[], Any]) -> None:
+    """Report an action failure without closing the interactive session."""
+    try:
+        action()
+    except KeyboardInterrupt:
+        raise
+    except Exception as exc:
+        print(f"{label} failed; the menu remains available: {type(exc).__name__}: {exc}")
+
+
+def remove_wishlist_title() -> None:
+    data = load_json(WISHLIST_PATH, {"games": []})
+    games = data.get("games", []) if isinstance(data, dict) else []
+    if not isinstance(games, list) or not games:
+        print("The wishlist is empty.")
+        return
+    print("\nWISHLIST")
+    for index, game in enumerate(games, 1):
+        if isinstance(game, dict):
+            print(f"  {index}. {game.get('title', '(untitled)')} — {game.get('platform', 'platform unspecified')}")
+        else:
+            print(f"  {index}. {game}")
+    choice = input("Enter a title number to remove, or press Enter to cancel: ").strip()
+    if not choice:
+        return
+    try:
+        index = int(choice) - 1
+        if not 0 <= index < len(games):
+            raise ValueError
+    except ValueError:
+        print("Invalid wishlist number; nothing changed.")
+        return
+    selected = games[index]
+    title = selected.get("title", "(untitled)") if isinstance(selected, dict) else str(selected)
+    if input(f"Remove '{title}' from the editable wishlist? [y/N]: ").strip().casefold() != "y":
+        print("Removal cancelled.")
+        return
+    games.pop(index)
+    data["games"] = games
+    data["updated_at"] = now_iso()
+    atomic_json(WISHLIST_PATH, data)
+    print(f"Removed '{title}'. The legacy wishlist will not restore it automatically.")
+
+
 def menu(config: dict[str, Any]) -> None:
     while True:
         root = library_root(config)
@@ -3101,7 +3145,8 @@ def menu(config: dict[str, Any]) -> None:
         print("  8. Open reports folder")
         print("  9. Import local files from a folder")
         print(" 10. Apply a local IPS/BPS/UPS patch")
-        print(" 11. Exit")
+        print(" 11. Remove a wishlist title")
+        print(" 12. Exit")
         choice = input("\nSelect: ").strip()
         if choice == "1":
             url = input("Source page URL: ").strip()
@@ -3118,17 +3163,17 @@ def menu(config: dict[str, Any]) -> None:
             except Exception as exc:
                 print(f"Could not save source: {exc}")
         elif choice == "2":
-            scan_sources(config)
+            _run_menu_action("Discovery", lambda: scan_sources(config))
         elif choice == "3":
-            process_downloads(config)
+            _run_menu_action("Batch processing", lambda: process_downloads(config))
         elif choice == "4":
-            import_wishlist_file()
+            _run_menu_action("Wishlist import", import_wishlist_file)
         elif choice == "5":
-            add_wishlist_title()
+            _run_menu_action("Wishlist addition", add_wishlist_title)
         elif choice == "6":
-            manage_sources()
+            _run_menu_action("Source management", manage_sources)
         elif choice == "7":
-            audit_library(config)
+            _run_menu_action("Library audit", lambda: audit_library(config))
         elif choice == "8":
             REPORT_DIR.mkdir(parents=True, exist_ok=True)
             try:
@@ -3141,18 +3186,69 @@ def menu(config: dict[str, Any]) -> None:
             except Exception:
                 print(f"Reports are located at: {REPORT_DIR}")
         elif choice == "9":
-            import_local_folder(config)
+            _run_menu_action("Local import", lambda: import_local_folder(config))
         elif choice == "10":
-            apply_local_patch(config)
+            _run_menu_action("Local patch", lambda: apply_local_patch(config))
         elif choice == "11":
+            _run_menu_action("Wishlist removal", remove_wishlist_title)
+        elif choice == "12":
             print("Goodbye.")
             return
         else:
-            print("Choose a number from 1 to 11.")
+            print("Choose a number from 1 to 12.")
+
+
+class NugeInstanceLock:
+    """Cross-platform non-blocking lock preventing concurrent writes to one data folder."""
+    def __init__(self, path: Path):
+        self.path = path
+        self.stream = None
+        self.backend = ""
+
+    def acquire(self) -> None:
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        self.stream = self.path.open("a+b")
+        self.stream.seek(0, os.SEEK_END)
+        if self.stream.tell() == 0:
+            self.stream.write(b"0")
+            self.stream.flush()
+        self.stream.seek(0)
+        try:
+            if os.name == "nt":
+                import msvcrt
+                msvcrt.locking(self.stream.fileno(), msvcrt.LK_NBLCK, 1)
+                self.backend = "windows"
+            else:
+                import fcntl
+                fcntl.flock(self.stream.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+                self.backend = "posix"
+        except (OSError, BlockingIOError) as exc:
+            self.stream.close()
+            self.stream = None
+            raise RuntimeError(
+                "Another NUGE instance is already using this data folder. Close it before launching another copy."
+            ) from exc
+
+    def release(self) -> None:
+        if self.stream is None:
+            return
+        try:
+            self.stream.seek(0)
+            if self.backend == "windows":
+                import msvcrt
+                msvcrt.locking(self.stream.fileno(), msvcrt.LK_UNLCK, 1)
+            elif self.backend == "posix":
+                import fcntl
+                fcntl.flock(self.stream.fileno(), fcntl.LOCK_UN)
+        finally:
+            self.stream.close()
+            self.stream = None
 
 
 def main() -> int:
+    instance_lock = NugeInstanceLock(APP_DIR / "data" / ".nuge-instance.lock")
     try:
+        instance_lock.acquire()
         # Apply the free-mode scanner and hardened ZIP extraction regardless
         # of whether the user launched the .bat wrapper or this script directly.
         from nuge_free_mode import install as install_free_mode
@@ -3170,6 +3266,8 @@ def main() -> int:
     except Exception as exc:
         print(f"\nFatal error: {type(exc).__name__}: {exc}")
         return 1
+    finally:
+        instance_lock.release()
 
 
 if __name__ == "__main__":
