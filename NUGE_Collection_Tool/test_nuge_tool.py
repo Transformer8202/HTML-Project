@@ -279,6 +279,15 @@ class PersistenceHardeningTests(unittest.TestCase):
             self.assertGreaterEqual(len(preserved), 1)
             self.assertTrue(all(item.read_bytes() == bad_bytes for item in preserved))
 
+    def test_csv_exports_neutralize_formula_like_remote_text(self):
+        for value in ("=HYPERLINK(\\\"https://bad.invalid\\\")", "+cmd|/C calc", "-1+2", "@SUM(A1:A2)", "  =1+1", "\\t@SUM(A1)"):
+            with self.subTest(value=value):
+                safe = tool._csv_safe_value(value)
+                self.assertTrue(safe.startswith("'"))
+        self.assertEqual(tool._csv_safe_value("Pokemon Red"), "Pokemon Red")
+        self.assertEqual(tool._csv_safe_value(-12), -12)
+        self.assertEqual(tool._csv_safe_value(12), 12)
+
     def test_atomic_json_writes_use_unique_temporary_files(self):
         with tempfile.TemporaryDirectory() as d:
             path = Path(d) / "state.json"
@@ -424,6 +433,11 @@ class NetworkTransferIntegrityTests(unittest.TestCase):
 
 
 class ArchiveTests(unittest.TestCase):
+    def test_duplicate_only_archives_are_reported_as_duplicates_not_quarantine(self):
+        self.assertEqual(tool._archive_candidate_status(0, 3, 0, 3), "duplicate")
+        self.assertEqual(tool._archive_candidate_status(0, 2, 1, 3), "quarantined")
+        self.assertEqual(tool._archive_candidate_status(1, 1, 1, 3), "imported")
+        self.assertEqual(tool._archive_candidate_status(0, 0, 0, 0), "quarantined")
     def test_valid_zip_member_is_extracted_for_validation(self):
         with tempfile.TemporaryDirectory() as d:
             root = Path(d)
