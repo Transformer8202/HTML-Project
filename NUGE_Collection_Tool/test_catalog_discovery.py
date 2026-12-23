@@ -57,18 +57,37 @@ class CatalogDiscoveryTests(unittest.TestCase):
         )
 
     def run_scan(self, fetcher_class, config=None):
+        original_config = dict(config or {
+            "catalog_cache_ttl_hours": 24,
+            "catalog_max_requests_per_source": 20,
+            "catalog_request_delay_ms": 0,
+            "catalog_request_timeout_seconds": 5,
+        })
+        # Most existing fixtures do not model robots.txt. Give them an empty,
+        # successful policy document without changing what each test fetcher
+        # is intended to exercise. Dedicated robots tests opt out explicitly.
+        if not getattr(fetcher_class, "handles_robots", False):
+            original_config["catalog_max_requests_per_source"] = (
+                int(original_config.get("catalog_max_requests_per_source", 20)) + 1
+            )
+
+            class FixtureFetcher(fetcher_class):
+                def fetch_bytes(self, url, limit, accept_html=False):
+                    if core.urllib.parse.urlsplit(url).path == "/robots.txt":
+                        return CatalogDiscoveryTests.result(url, "text/plain", b"")
+                    return super().fetch_bytes(url, limit, accept_html=accept_html)
+
+            effective_fetcher = FixtureFetcher
+        else:
+            effective_fetcher = fetcher_class
+
         with patch.object(core, "DATA_DIR", self.data), \
              patch.object(core, "REPORT_DIR", self.reports), \
              patch.object(core, "SOURCES_PATH", self.sources_path), \
              patch.object(core, "load_wishlist", return_value=self.wishlist), \
-             patch.object(core, "SafeFetcher", fetcher_class):
+             patch.object(core, "SafeFetcher", effective_fetcher):
             with redirect_stdout(StringIO()):
-                return catalog.scan_catalog_sources(core, config or {
-                    "catalog_cache_ttl_hours": 24,
-                    "catalog_max_requests_per_source": 20,
-                    "catalog_request_delay_ms": 0,
-                    "catalog_request_timeout_seconds": 5,
-                })
+                return catalog.scan_catalog_sources(core, original_config)
 
     def test_catalog_identity_separates_variants_related_titles_platforms_and_guides(self):
         wishlist = [
