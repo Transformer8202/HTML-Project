@@ -24,6 +24,7 @@ V1.4.17 — FULL AUDIT RELIABILITY HARDENING
 - No paid APIs, new dependencies, cache/index reset, data deletion, new source,
   or access-control bypass. Catalog mode remains metadata-only.
 - Document the 24-hour cache refresh and non-resumable traversal limitation.
+- Verification: 173 tests pass on both ubuntu-latest and windows-latest CI runners.
 
 V1.4.17 — ALPHABETICAL CATALOGS AND STABLE COVERAGE REPORTING
 --------------------------------------------------------------
