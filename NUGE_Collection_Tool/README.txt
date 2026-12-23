@@ -1,7 +1,7 @@
 NUGE COLLECTION TOOL — LIGHTWEIGHT EDITION
 =========================================
 
-CURRENT DEFAULT: FREE CATALOG MODE (V1.4.16)
+CURRENT DEFAULT: FREE CATALOG MODE (V1.4.17)
 ---------------------------------------------
 The normal Windows launcher uses a local, standard-library catalog indexer. It
 does not call the OpenAI API, read OPENAI_API_KEY, or require paid credits.
@@ -25,7 +25,7 @@ manual inspection. The previous broad static crawler remains available only
 as an explicit compatibility mode by setting free_discovery_engine to
 "legacy_static" in config.json.
 
-ALPHABETICAL CATALOG INDEXES (V1.4.16)
+ALPHABETICAL CATALOG INDEXES (V1.4.17)
 ---------------------------------------
 - Follow same-host one-letter catalog indexes such as `/letter/p` when a
   source exposes explicit alphabet navigation.
@@ -38,6 +38,39 @@ ALPHABETICAL CATALOG INDEXES (V1.4.16)
   Source authorization remains an explicit user decision.
 - No request-budget increase, cache/index reset, or user-data migration is needed.
 
+
+AUDIT HARDENING AND DATA INTEGRITY (V1.4.17)
+---------------------------------------------
+- Persistent JSON loads accept UTF-8 BOM. Malformed/unreadable JSON stops the
+  operation instead of silently substituting an empty default or rotating bad
+  bytes over a backup. A .corrupt-* evidence copy is created when possible.
+  Inspect the evidence and restore a verified backup manually before relaunch.
+- Do not reset or delete the data folder, config, wishlist, saved sources,
+  catalog cache/index, reports, library manifest, or library during an update.
+  Make a separate backup copy before installing a new version.
+- Current saved coverage counts exact records reprocessed during the current
+  scan from enabled, user-authorized sources. Unconfirmed old records remain in
+  the index as historical and are not reported as current coverage.
+- Title identity preserves short numeric sequel suffixes and identity-bearing
+  prefixes. Some previous exact match counts may decrease as false positives
+  are reclassified; this is an intentional accuracy correction.
+- Cached HTML and sitemap-index queues resume between runs. Endpoint failures
+  are temporarily cached; HTTP 429 halts requests to that source until
+  Retry-After. No access block is bypassed.
+- robots.txt Sitemap, Allow, and Disallow directives are parsed. Disallowed
+  pages are not fetched.
+- Downloads are checked against Content-Length and a total response deadline.
+  Partial transfers are rejected. An N64 byte-order signature alone is not
+  accepted as proof of a complete, structurally validated image.
+- The editable wishlist is imported from the legacy external file only when
+  first initialized. Use menu option 11 for intentional removal; removed entries
+  are not silently restored at later launches.
+- Missing or changed library files are no longer treated as valid manifest
+  duplicates. Missing files can be imported again.
+- The menu catches individual action errors; a per-install process lock blocks
+  concurrent writers. CSV exports neutralize spreadsheet formula cells.
+- Free mode remains Python-standard-library-only. No paid API, subscription,
+  package, or new source authorization is introduced.
 
 PERFORMANCE WITHOUT MATCH-QUALITY TRADEOFFS
 ----------------------------------------
