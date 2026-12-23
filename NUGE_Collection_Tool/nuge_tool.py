@@ -2675,8 +2675,6 @@ def _archive_candidate_status(
         return "imported"
     if member_count > 0 and duplicate_count == member_count:
         return "duplicate"
-    if member_count > 0 and quarantined_count == 0 and duplicate_count > 0:
-        return "duplicate"
     return "quarantined"
 
 
@@ -2890,7 +2888,7 @@ def _csv_safe_value(value: Any) -> Any:
     """Neutralize spreadsheet formulas in untrusted text while preserving numbers."""
     if not isinstance(value, str):
         return value
-    probe = value.lstrip(" \\t\\r\\n\\x00\\ufeff")
+    probe = value.lstrip(" \\t\\r\\n\\v\\f\\x00\\ufeff")
     if probe[:1] in {"=", "+", "-", "@"}:
         return "'" + value
     return value
