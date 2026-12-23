@@ -128,7 +128,7 @@ REMAKE_TERMS = {"remake", "remastered", "remaster", "hd"}
 NO_MATCH_IGNORED_TOKENS = frozenset(
     SAFE_PREFIX_TOKENS | SAFE_SUFFIX_TOKENS | SUPPORTING_PAGE_TERMS
     | ADDON_PAGE_TERMS | REMAKE_TERMS
-    | {"the", "of", "and", "a", "an", "to", "in", "on", "at", "for", "with", "by", "pokemon"}
+    | {"the", "of", "and", "a", "an", "to", "in", "on", "at", "for", "with", "by"}
 )
 OFFICIAL_SUBTITLE_SUFFIXES = {
     "super mario advance 2": {("super", "mario", "world")},
@@ -1187,7 +1187,7 @@ class CatalogScanner:
         path_tokens = _normalized_tokens(self.core, path)
         page_tokens = (
             set(title_tokens) | set(path_tokens)
-        ) - NO_MATCH_IGNORED_TOKENS
+        ) - NO_MATCH_IGNORED_TOKENS - {"pokemon"}
 
         candidate_game_ids = {id(game) for game in self._no_match_fallback_games}
         for hack_title, game_ids in self._no_match_named_hack_title_game_ids.items():
