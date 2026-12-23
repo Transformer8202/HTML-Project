@@ -855,7 +855,7 @@ class CatalogScanner:
                 aliases.extend(str(alias) for alias in raw_aliases)
             for alias in aliases:
                 alias_tokens = frozenset(
-                    _normalized_tokens(self.core, alias) - NO_MATCH_IGNORED_TOKENS
+                    set(_normalized_tokens(self.core, alias)) - NO_MATCH_IGNORED_TOKENS
                 )
                 if not alias_tokens:
                     continue
