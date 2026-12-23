@@ -73,6 +73,46 @@ class FormatTests(unittest.TestCase):
             self.assertEqual(result.level, "structurally_valid")
             self.assertTrue(any("non-cryptographic" in x for x in result.details))
 
+    def test_gb_checksum_validation_uses_bounded_reads(self):
+        with tempfile.TemporaryDirectory() as d:
+            p = Path(d) / "streamed.gb"
+            data = bytearray(32 * 1024)
+            data[0x104:0x134] = tool.GB_LOGO
+            data[0x134:0x13B] = b"TESTGB "
+            data[0x148] = 0
+            checksum = 0
+            for value in data[0x134:0x14D]:
+                checksum = (checksum - value - 1) & 0xFF
+            data[0x14D] = checksum
+            p.write_bytes(data)
+            original_open = Path.open
+
+            class GuardedReader:
+                def __init__(self, wrapped):
+                    self.wrapped = wrapped
+                def __enter__(self):
+                    self.wrapped.__enter__()
+                    return self
+                def __exit__(self, *args):
+                    return self.wrapped.__exit__(*args)
+                def read(self, size=-1):
+                    if size < 0:
+                        raise AssertionError("Validator must not read the entire ROM into memory.")
+                    return self.wrapped.read(size)
+                def __getattr__(self, name):
+                    return getattr(self.wrapped, name)
+
+            def guarded_open(path, *args, **kwargs):
+                stream = original_open(path, *args, **kwargs)
+                if Path(path) == p and args and args[0] == "rb":
+                    return GuardedReader(stream)
+                return stream
+
+            with patch.object(Path, "open", new=guarded_open):
+                result = tool.validate_rom(p)
+            self.assertTrue(result.valid)
+            self.assertEqual(result.level, "structurally_valid")
+
     def test_gb_rejects_truncated_declared_size(self):
         with tempfile.TemporaryDirectory() as d:
             p = Path(d) / "short.gbc"
@@ -105,7 +145,7 @@ class FormatTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d:
             p = Path(d) / "valid.nds"
             data = bytearray(0x10000)
-            data[:12] = b"TEST NDS   "
+            data[:12] = b"TEST NDS    "
             data[0x0C:0x10] = b"TNDS"
             data[0x10:0x12] = b"01"
             data[0x12] = 0
@@ -123,7 +163,7 @@ class FormatTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d:
             p = Path(d) / "overlap.nds"
             data = bytearray(0x10000)
-            data[:12] = b"TEST NDS   "
+            data[:12] = b"TEST NDS    "
             data[0x0C:0x10] = b"TNDS"
             data[0x10:0x12] = b"01"
             data[0x12] = 0
@@ -490,7 +530,8 @@ class LocalEndToEndTests(unittest.TestCase):
                     body = (b'<html><body><article class="game-card">'
                             b'<h2>Pokemon Test Homebrew</h2>'
                             b'<a href="/files/pokemon_test_homebrew.gba">Download</a>'
-                            b'</article></body></html>')
+                            + f'<a href="http://localhost:{server.server_port}/files/pokemon_test_homebrew.gba">External mirror</a>'.encode()
+                            + b'</article></body></html>')
                     self.send_response(200)
                     self.send_header("Content-Type", "text/html; charset=utf-8")
                     self.send_header("Content-Length", str(len(body)))
@@ -527,6 +568,7 @@ class LocalEndToEndTests(unittest.TestCase):
                 self.assertEqual(summary["status"], "candidates_found")
                 self.assertEqual(len(candidates), 1)
                 self.assertEqual(candidates[0]["game_title"], "Pokemon Test Homebrew")
+                self.assertGreater(summary["external_intermediate_links_not_followed"], 0)
                 staged = Path(tempfile.gettempdir()) / "nuge_local_fixture.part.gba"
                 try:
                     result = tool.SafeFetcher(allow_nonstandard_ports=True).fetch_to_path(candidates[0]["url"], staged, 2 * 1024 * 1024)
@@ -545,8 +587,12 @@ class LocalEndToEndTests(unittest.TestCase):
                     reports = work_root / "reports"
                     discoveries_file = work_root / "discoveries.json"
                     sources_file = work_root / "sources.json"
+                    wishlist_file = work_root / "wishlist.json"
+                    candidates[0]["id"] = "../../outside-directory/escape"
+                    candidates[0]["distribution_type"] = "unspecified"
                     discoveries_file.write_text(__import__("json").dumps({"candidates": candidates}), encoding="utf-8")
                     sources_file.write_text(__import__("json").dumps({"sources": [source]}), encoding="utf-8")
+                    wishlist_file.write_text(__import__("json").dumps({"games": wishlist}), encoding="utf-8")
                     candidate_config = {
                         "library_dir": str(library), "request_timeout_seconds": 10,
                         "max_download_mb": 2, "max_unpacked_mb": 4,
@@ -558,6 +604,7 @@ class LocalEndToEndTests(unittest.TestCase):
                          patch("builtins.input", return_value="y"), \
                          patch.object(tool, "DISCOVERIES_PATH", discoveries_file), \
                          patch.object(tool, "SOURCES_PATH", sources_file), \
+                          patch.object(tool, "WISHLIST_PATH", wishlist_file), \
                          patch.object(tool, "STAGING_DIR", staging), \
                          patch.object(tool, "REPORT_DIR", reports):
                         tool.process_downloads(candidate_config)
@@ -565,6 +612,7 @@ class LocalEndToEndTests(unittest.TestCase):
                     self.assertEqual(len(imported), 1)
                     saved = __import__("json").loads(discoveries_file.read_text(encoding="utf-8"))
                     self.assertEqual(saved["candidates"][0]["status"], "imported")
+                    self.assertEqual(list(staging.iterdir()), [])
                     self.assertTrue((library / tool.MANIFEST_NAME).is_file())
                     self.assertTrue(list(reports.glob("batch_*.txt")))
 
