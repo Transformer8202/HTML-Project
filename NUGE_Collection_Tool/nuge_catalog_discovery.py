@@ -128,7 +128,7 @@ REMAKE_TERMS = {"remake", "remastered", "remaster", "hd"}
 NO_MATCH_IGNORED_TOKENS = frozenset(
     SAFE_PREFIX_TOKENS | SAFE_SUFFIX_TOKENS | SUPPORTING_PAGE_TERMS
     | ADDON_PAGE_TERMS | REMAKE_TERMS
-    | {"the", "of", "and", "a", "an", "to", "in", "on", "at", "for", "with", "by"}
+    | {"the", "of", "and", "a", "an", "to", "in", "on", "at", "for", "with", "by", "pokemon"}
 )
 OFFICIAL_SUBTITLE_SUFFIXES = {
     "super mario advance 2": {("super", "mario", "world")},
@@ -1141,8 +1141,9 @@ class CatalogScanner:
             for alias in aliases:
                 if not alias.strip():
                     continue
+                normalized_alias = _normalized_tokens(self.core, alias)
                 alias_tokens = frozenset(
-                    set(_normalized_tokens(self.core, alias)) - NO_MATCH_IGNORED_TOKENS
+                    set(normalized_alias) - NO_MATCH_IGNORED_TOKENS
                 )
                 if not alias_tokens:
                     has_unindexed_alias = True
@@ -1151,7 +1152,6 @@ class CatalogScanner:
                 alias_records.append((game, alias_tokens))
                 for token in alias_tokens:
                     token_to_alias_indices.setdefault(token, []).append(alias_index)
-                normalized_alias = _normalized_tokens(self.core, alias)
                 for base_form in _pokemon_hack_alias_token_forms(normalized_alias):
                     for hack_title, base_aliases in POKEMON_HACK_NAMED_TITLE_BASES.items():
                         if tuple(base_form) in base_aliases:
