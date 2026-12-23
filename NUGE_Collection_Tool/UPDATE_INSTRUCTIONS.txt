@@ -1,11 +1,11 @@
-NUGE COLLECTION TOOL v1.4.8 UPDATE
+NUGE COLLECTION TOOL v1.4.9 UPDATE
 ====================================
 
 1. Close the running NUGE Collection Tool.
 2. Replace these three program files in E:\ROM_Downloader\NUGE_Collection_Tool:
-   - nuge_tool.py
    - nuge_free_mode.py
    - nuge_catalog_discovery.py
+   - Run_NUGE_Collection_Tool.bat
 3. Optional documentation/test files to update:
    - README.txt
    - BUILD_INFO.txt
@@ -16,7 +16,7 @@ NUGE COLLECTION TOOL v1.4.8 UPDATE
    saved sources, wishlist, discovery history, catalog index/cache, reports,
    and library settings.
 5. Keep E:\ROM_Downloader\NUGE_Game_Wishlist.json in place.
-6. Launch Run_NUGE_Collection_Tool.bat and confirm the header reports v1.4.8.
+6. Launch Run_NUGE_Collection_Tool.bat and confirm the header reports v1.4.9.
 7. Run option 2 to rebuild catalog classifications. No cache reset is needed.
 
 WHAT CHANGED
@@ -81,7 +81,7 @@ V1.4.7 TITLE NORMALIZATION FIX
 - No request-budget, wishlist, or download-authorization change is included.
 
 
-V1.4.8 NO-MATCH AUDIT AND TITLE IDENTITY FIXES
+V1.4.9 NO-MATCH AUDIT AND TITLE IDENTITY FIXES
 -------------------------------------------------
 - Source reports now count unique page URLs whose title/slug matched no wishlist
   entry and include up to 20 closest title-overlap examples per source. These
@@ -93,3 +93,16 @@ V1.4.8 NO-MATCH AUDIT AND TITLE IDENTITY FIXES
   pages remain separate from exact matches.
 - No wishlist, cache, catalog-index schema, source configuration, or local
   library file needs to be replaced. No cache reset is required.
+
+
+V1.4.9 NO-MATCH AUDIT PERFORMANCE AND INTERRUPT HANDLING
+---------------------------------------------------------
+- Wishlist aliases are normalized once and reused across no-match report pages;
+  scoring and ranking behavior remains unchanged.
+- Only aliases sharing a meaningful token with a page are considered for its
+  near-match sample, avoiding a full wishlist comparison for every unmatched
+  URL.
+- Ctrl+C exit code 130 now receives a clear intentional-stop message in the
+  Windows launcher. Other failures remain visible as error codes.
+- No cache reset or replacement of the user's data, sources, wishlist, reports,
+  catalog index, or local library is needed.
