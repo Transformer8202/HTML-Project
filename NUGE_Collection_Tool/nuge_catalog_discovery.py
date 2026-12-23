@@ -853,38 +853,35 @@ class CatalogScanner:
 
         alias_records: list[tuple[dict[str, Any], frozenset[str]]] = []
         token_to_alias_indices: dict[str, list[int]] = {}
+        fallback_games: list[dict[str, Any]] = []
         for game in wishlist:
             aliases = [str(game.get("title", ""))]
             raw_aliases = game.get("aliases", [])
             if isinstance(raw_aliases, list):
                 aliases.extend(str(alias) for alias in raw_aliases)
+            has_unindexed_alias = False
             for alias in aliases:
+                if not alias.strip():
+                    continue
                 alias_tokens = frozenset(
                     set(_normalized_tokens(self.core, alias)) - NO_MATCH_IGNORED_TOKENS
                 )
                 if not alias_tokens:
+                    has_unindexed_alias = True
                     continue
                 alias_index = len(alias_records)
                 alias_records.append((game, alias_tokens))
                 for token in alias_tokens:
                     token_to_alias_indices.setdefault(token, []).append(alias_index)
+            if has_unindexed_alias:
+                fallback_games.append(game)
 
         self._no_match_index_wishlist = wishlist
         self._no_match_alias_records = alias_records
         self._no_match_token_index = token_to_alias_indices
         # Rare aliases made only of ignored/common words cannot be safely
         # prefiltered, so retain their games as conservative always-check cases.
-        self._no_match_fallback_games = [
-            game for game in wishlist
-            if any(
-                not (set(_normalized_tokens(self.core, str(alias))) - NO_MATCH_IGNORED_TOKENS)
-                for alias in [str(game.get("title", "")), *(
-                    str(value) for value in game.get("aliases", [])
-                    if isinstance(game.get("aliases", []), list)
-                )]
-                if alias.strip()
-            )
-        ]
+        self._no_match_fallback_games = fallback_games
 
     def _candidate_wishlist_for_page(
         self,
