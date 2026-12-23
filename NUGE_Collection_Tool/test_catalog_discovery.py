@@ -1011,7 +1011,12 @@ class CatalogDiscoveryTests(unittest.TestCase):
             "catalog_request_timeout_seconds": 5,
         })
         summary = summaries[0]
-        self.assertEqual(summary["status"], "scan_failed")
+        self.assertEqual(
+            summary["status"], "scan_failed",
+            f"status={summary['status']} reason={summary.get('reason')} errors={summary.get('errors')} "
+            f"wordpress={summary.get('wordpress_status')} blocked={summary.get('access_blocked_http_status')} "
+            f"rate_limited={summary.get('rate_limited')}",
+        )
         self.assertEqual(summary["successful_responses"], 0)
         self.assertTrue(summary["errors"])
         self.assertIn("DNS resolution failure", summary["diagnosis"])
