@@ -1583,6 +1583,7 @@ class CatalogScanner:
             "historical_since": "",
             "last_confirmed_scan": str(summary.get("scan_id", "")),
         })
+        record.pop("pending_scan_id", None)
         if isinstance(existing, dict):
             record["adapters"] = sorted(set(existing.get("adapters", [])) | {adapter})
             previous_evidence = list(existing.get("evidence", []))
@@ -2022,6 +2023,7 @@ class CatalogScanner:
             if isinstance(record, dict)
             and record.get("match_classification") == "exact"
             and record.get("historical", True)
+            and record.get("revalidation_classification") == "exact"
             and str(record.get("wishlist_key", "")) in current_keys
         })
 
