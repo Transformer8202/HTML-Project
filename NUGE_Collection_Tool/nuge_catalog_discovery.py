@@ -967,21 +967,30 @@ def _robots_rules_for_user_agent(
         groups = []
 
     folded_agent = str(user_agent or "").split("/", 1)[0].casefold()
-    matching_specific: list[dict[str, Any]] = []
+    matching_specific: list[tuple[int, dict[str, Any]]] = []
     for group in groups:
         if not isinstance(group, dict):
             continue
         agents = group.get("agents", [])
         if not isinstance(agents, list):
             continue
-        names = [str(agent).casefold() for agent in agents]
-        if any(name != "*" and name and name in folded_agent for name in names):
-            matching_specific.append(group)
+        matching_lengths = [
+            len(name)
+            for name in (str(agent).casefold() for agent in agents)
+            if name != "*" and name and folded_agent.startswith(name)
+        ]
+        if matching_lengths:
+            matching_specific.append((max(matching_lengths), group))
 
     if matching_specific:
+        # Multiple groups for the same most-specific product token are merged;
+        # shorter, less-specific product tokens and wildcard groups do not leak
+        # additional restrictions into this agent's policy.
+        longest = max(length for length, _group in matching_specific)
         return [
             rule
-            for group in matching_specific
+            for length, group in matching_specific
+            if length == longest
             for rule in group.get("rules", [])
             if isinstance(rule, dict)
         ]
