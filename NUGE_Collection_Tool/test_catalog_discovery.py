@@ -912,7 +912,7 @@ class CatalogDiscoveryTests(unittest.TestCase):
 
         _, summaries = self.run_scan(FakeFetcher, {
             "catalog_cache_ttl_hours": 0,
-            "catalog_max_requests_per_source": 4,
+            "catalog_max_requests_per_source": 3,
             "catalog_request_delay_ms": 0,
             "catalog_request_timeout_seconds": 5,
         })
