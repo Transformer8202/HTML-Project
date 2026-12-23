@@ -1121,6 +1121,36 @@ class CatalogDiscoveryTests(unittest.TestCase):
         cache = json.loads((self.data / "catalog_cache.json").read_text(encoding="utf-8"))
         self.assertTrue(cache["entries"])
 
+    def test_http_403_stops_fallback_adapters_and_is_reported_as_access_blocked(self):
+        attempted = []
+
+        class ForbiddenFetcher:
+            def __init__(self, *args, **kwargs):
+                pass
+
+            def fetch_bytes(self, url, limit, accept_html=False):
+                attempted.append(url)
+                raise core.SafeNetworkError("Server returned HTTP 403 (Forbidden).")
+
+        _, summaries = self.run_scan(ForbiddenFetcher, {
+            "catalog_cache_ttl_hours": 0,
+            "catalog_max_requests_per_source": 60,
+            "catalog_request_delay_ms": 0,
+            "catalog_request_timeout_seconds": 5,
+        })
+        summary = summaries[0]
+        self.assertEqual(len(attempted), 1)
+        self.assertEqual(summary["requests"], 1)
+        self.assertEqual(summary["status"], "access_blocked")
+        self.assertEqual(summary["access_blocked_http_status"], 403)
+        self.assertIn("HTTP 403", summary["errors"][0])
+        self.assertIn("access restriction", summary["diagnosis"].casefold())
+
+        report_path = next(self.reports.glob("catalog_discovery_*.json"))
+        report = json.loads(report_path.read_text(encoding="utf-8"))
+        self.assertEqual(report["summaries"][0]["status"], "access_blocked")
+        self.assertEqual(report["summaries"][0]["requests"], 1)
+
     def test_catalog_results_and_report_are_checkpoints_not_download_candidates(self):
         class FakeFetcher:
             def __init__(self, *args, **kwargs):
