@@ -124,6 +124,11 @@ SUPPORTING_PAGE_TERMS = {
 }
 ADDON_PAGE_TERMS = {"addon", "addons", "dlc", "expansion", "expansions"}
 REMAKE_TERMS = {"remake", "remastered", "remaster", "hd"}
+NO_MATCH_IGNORED_TOKENS = frozenset(
+    SAFE_PREFIX_TOKENS | SAFE_SUFFIX_TOKENS | SUPPORTING_PAGE_TERMS
+    | ADDON_PAGE_TERMS | REMAKE_TERMS
+    | {"the", "of", "and", "a", "an", "to", "in", "on", "at", "for", "with", "by"}
+)
 OFFICIAL_SUBTITLE_SUFFIXES = {
     "super mario advance 2": {("super", "mario", "world")},
     "super mario advance 4": {("super", "mario", "bros", "3")},
@@ -833,6 +838,36 @@ class CatalogScanner:
                 summary["errors"].append(f"{self.core.safe_report_url(url)}: {detail}")
             return None, "error"
 
+    def _prepare_no_match_candidate_index(
+        self,
+        wishlist: list[dict[str, Any]],
+    ) -> None:
+        """Normalize wishlist aliases once and index them by meaningful token."""
+        if getattr(self, "_no_match_index_wishlist", None) is wishlist:
+            return
+
+        alias_records: list[tuple[dict[str, Any], frozenset[str]]] = []
+        token_to_alias_indices: dict[str, list[int]] = {}
+        for game in wishlist:
+            aliases = [str(game.get("title", ""))]
+            raw_aliases = game.get("aliases", [])
+            if isinstance(raw_aliases, list):
+                aliases.extend(str(alias) for alias in raw_aliases)
+            for alias in aliases:
+                alias_tokens = frozenset(
+                    _normalized_tokens(self.core, alias) - NO_MATCH_IGNORED_TOKENS
+                )
+                if not alias_tokens:
+                    continue
+                alias_index = len(alias_records)
+                alias_records.append((game, alias_tokens))
+                for token in alias_tokens:
+                    token_to_alias_indices.setdefault(token, []).append(alias_index)
+
+        self._no_match_index_wishlist = wishlist
+        self._no_match_alias_records = alias_records
+        self._no_match_token_index = token_to_alias_indices
+
     def _note_no_match_page(
         self,
         summary: dict[str, Any],
@@ -841,59 +876,52 @@ class CatalogScanner:
         page_url: str,
         adapter: str,
     ) -> None:
-        """Track unique page URLs that were examined but matched no wishlist title."""
+        """Track unique unmatched pages using the precomputed wishlist token index."""
         summary["_no_match_page_urls"].add(page_url)
         path = urllib.parse.urlsplit(page_url).path
         page_tokens = set(_normalized_tokens(self.core, f"{title or ''} {path}"))
-        ignored_tokens = (
-            SAFE_PREFIX_TOKENS | SAFE_SUFFIX_TOKENS | SUPPORTING_PAGE_TERMS
-            | ADDON_PAGE_TERMS | REMAKE_TERMS
-            | {"the", "of", "and", "a", "an", "to", "in", "on", "at", "for", "with", "by"}
-        )
-        page_tokens -= ignored_tokens
+        page_tokens -= NO_MATCH_IGNORED_TOKENS
         if not page_tokens:
             return
 
+        self._prepare_no_match_candidate_index(wishlist)
+        candidate_indices: set[int] = set()
+        for token in page_tokens:
+            candidate_indices.update(self._no_match_token_index.get(token, ()))
+
+        # Sorting restores the original wishlist/alias iteration order. This
+        # keeps tie-breaking and the report's selected candidate unchanged.
         best: dict[str, Any] | None = None
-        for game in wishlist:
-            aliases = [str(game.get("title", ""))]
-            raw_aliases = game.get("aliases", [])
-            if isinstance(raw_aliases, list):
-                aliases.extend(str(alias) for alias in raw_aliases)
-            for alias in aliases:
-                alias_tokens = set(_normalized_tokens(self.core, alias)) - ignored_tokens
-                if not alias_tokens:
-                    continue
-                overlap = sorted(alias_tokens & page_tokens)
-                if not overlap:
-                    continue
-                coverage = len(overlap) / len(alias_tokens)
-                precision = len(overlap) / len(page_tokens)
-                score = 0.7 * coverage + 0.3 * precision
-                if score < 0.20:
-                    continue
-                candidate = {
-                    "candidate_wishlist_title": str(game.get("title", ""))[:160],
-                    "candidate_wishlist_key": self.core.wishlist_entry_key(game),
-                    "matched_title_tokens": overlap[:12],
-                    "wishlist_title_token_count": len(alias_tokens),
-                    "token_overlap_score": round(score, 3),
-                    "page_title": str(title or "")[:200],
-                    "page_url": self.core.safe_report_url(page_url),
-                    "adapter": adapter,
-                    "candidate_platform": (
-                        self.core.detect_platform_hint(page_url)
-                        or self.core.detect_platform_hint(str(title or ""))
-                    ),
-                }
-                rank = (score, len(overlap), len(alias_tokens))
-                old_rank = (
-                    best["token_overlap_score"],
-                    len(best["matched_title_tokens"]),
-                    best["wishlist_title_token_count"],
-                ) if best else None
-                if best is None or rank > old_rank:
-                    best = candidate
+        for alias_index in sorted(candidate_indices):
+            game, alias_tokens = self._no_match_alias_records[alias_index]
+            overlap = sorted(alias_tokens & page_tokens)
+            coverage = len(overlap) / len(alias_tokens)
+            precision = len(overlap) / len(page_tokens)
+            score = 0.7 * coverage + 0.3 * precision
+            if score < 0.20:
+                continue
+            candidate = {
+                "candidate_wishlist_title": str(game.get("title", ""))[:160],
+                "candidate_wishlist_key": self.core.wishlist_entry_key(game),
+                "matched_title_tokens": overlap[:12],
+                "wishlist_title_token_count": len(alias_tokens),
+                "token_overlap_score": round(score, 3),
+                "page_title": str(title or "")[:200],
+                "page_url": self.core.safe_report_url(page_url),
+                "adapter": adapter,
+                "candidate_platform": (
+                    self.core.detect_platform_hint(page_url)
+                    or self.core.detect_platform_hint(str(title or ""))
+                ),
+            }
+            rank = (score, len(overlap), len(alias_tokens))
+            old_rank = (
+                best["token_overlap_score"],
+                len(best["matched_title_tokens"]),
+                best["wishlist_title_token_count"],
+            ) if best else None
+            if best is None or rank > old_rank:
+                best = candidate
 
         if best is None:
             return
