@@ -346,6 +346,7 @@ class ArchiveBatchIdentityTests(unittest.TestCase):
                 ]
                 candidate["wishlist_key"] = tool.wishlist_entry_key(wishlist[0])
                 candidate["game_id"] = str(wishlist[0].get("id", ""))
+                discoveries_file.write_text(json.dumps({"candidates": [candidate]}), encoding="utf-8")
                 config = {"library_dir": str(library), "max_download_mb": 4, "max_unpacked_mb": 8,
                           "max_archive_ratio": 120, "auto_import_structurally_valid": True}
                 real_fetcher = tool.SafeFetcher

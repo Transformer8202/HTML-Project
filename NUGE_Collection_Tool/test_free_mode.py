@@ -189,6 +189,7 @@ class FreeModeTests(unittest.TestCase):
             }]
             candidate["game_id"] = wishlist[0]["id"]
             candidate["wishlist_key"] = core.wishlist_entry_key(wishlist[0])
+            discoveries.write_text(json.dumps({"candidates": [candidate]}), encoding="utf-8")
             from contextlib import ExitStack
             with ExitStack() as stack:
                 stack.enter_context(patch.object(core, "STAGING_DIR", stage))
