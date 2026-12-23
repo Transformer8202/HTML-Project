@@ -1096,6 +1096,101 @@ class CatalogDiscoveryTests(unittest.TestCase):
             for item in summary["_no_match_candidate_samples_by_url"].values()
         ))
 
+    def test_candidate_prefilter_preserves_full_classifier_results(self):
+        wishlist = [
+            {"id": "crystal", "title": "Pokemon Crystal", "aliases": ["Pokémon Crystal"],
+             "platform": "GameBoyColor", "distribution_type": "unspecified"},
+            {"id": "unbound", "title": "Pokemon Unbound", "aliases": [],
+             "platform": "GameBoyAdvance", "distribution_type": "unspecified"},
+            {"id": "fire-emblem", "title": "Fire Emblem", "aliases": [],
+             "platform": "GameBoyAdvance", "distribution_type": "unspecified"},
+            {"id": "zelda", "title": "The Legend of Zelda Ocarina of Time", "aliases": [],
+             "platform": "Nintendo64", "distribution_type": "unspecified"},
+            {"id": "the-only", "title": "The", "aliases": [],
+             "platform": "Unknown", "distribution_type": "unspecified"},
+        ]
+        with patch.object(core, "DATA_DIR", self.data):
+            scanner = catalog.CatalogScanner(core, {})
+        cases = [
+            ("Pokemon Crystal Inheritance",
+             "https://example.test/roms/game-boy-color/pokemon-crystal-inheritance/",
+             "GameBoyColor"),
+            ("Pokémon Crystal",
+             "https://example.test/roms/game-boy-color/pokemon-crystal/",
+             "GameBoyColor"),
+            ("Fire Emblem Warriors Three Hopes",
+             "https://example.test/roms/nintendo-switch/fire-emblem-warriors-three-hopes/",
+             "NintendoSwitch"),
+            ("The Legend of Zelda Ocarina of Time",
+             "https://example.test/roms/nintendo-3ds/the-legend-of-zelda-ocarina-of-time/",
+             "Nintendo3DS"),
+            ("Mario Kart 8 Deluxe",
+             "https://example.test/roms/nintendo-switch/mario-kart-8-deluxe/",
+             "NintendoSwitch"),
+            ("The",
+             "https://example.test/catalog/the/",
+             ""),
+        ]
+        for title, url, context in cases:
+            with self.subTest(title=title, url=url):
+                candidates = scanner._candidate_wishlist_for_page(wishlist, title, url)
+                full = catalog.classify_catalog_page(core, wishlist, title, url, context)
+                filtered = catalog.classify_catalog_page(core, candidates, title, url, context)
+                self.assertEqual(filtered.get("classification"), full.get("classification"))
+                self.assertEqual(
+                    core.wishlist_entry_key(filtered["game"]) if filtered.get("game") else None,
+                    core.wishlist_entry_key(full["game"]) if full.get("game") else None,
+                )
+                self.assertEqual(filtered.get("candidate_platform"), full.get("candidate_platform"))
+
+        # The common-word-only alias is deliberately retained as an always-check
+        # fallback instead of being silently discarded by the prefilter.
+        self.assertIn(wishlist[-1], scanner._candidate_wishlist_for_page(
+            wishlist, "The", "https://example.test/catalog/the/",
+        ))
+
+    def test_index_writes_are_batched_without_losing_page_records(self):
+        self.wishlist = self.wishlist[:1]
+
+        class FakeFetcher:
+            def __init__(self, *args, **kwargs):
+                pass
+
+            def fetch_bytes(self, url, limit, accept_html=False):
+                if core.urllib.parse.urlsplit(url).path == "/wp-json/wp/v2/posts":
+                    posts = [{
+                        "title": {"rendered": "Pokemon Red"},
+                        "link": f"https://example.test/pokemon-red/release-{index}/",
+                        "slug": f"pokemon-red-release-{index}",
+                    } for index in range(60)]
+                    return CatalogDiscoveryTests.result(
+                        url, "application/json", json.dumps(posts).encode(),
+                    )
+                raise core.SafeNetworkError("not required by this fixture")
+
+        original_atomic_json = core.atomic_json
+        index_writes = []
+
+        def counting_atomic_json(path, value):
+            if Path(path) == self.data / "catalog_index.json":
+                index_writes.append(path)
+            return original_atomic_json(path, value)
+
+        with patch.object(core, "atomic_json", side_effect=counting_atomic_json):
+            _, summaries = self.run_scan(FakeFetcher, {
+                "catalog_cache_ttl_hours": 0,
+                "catalog_max_requests_per_source": 20,
+                "catalog_request_delay_ms": 0,
+                "catalog_request_timeout_seconds": 5,
+            })
+
+        index = json.loads((self.data / "catalog_index.json").read_text(encoding="utf-8"))
+        self.assertEqual(len(index["entries"]), 60)
+        self.assertEqual(summaries[0]["matches"], 1)
+        # One periodic checkpoint at 50 records, one source checkpoint, and
+        # the final scan checkpoint. This used to write once per matched page.
+        self.assertLessEqual(len(index_writes), 3)
+
     def test_html_index_parser_collects_all_links_in_the_bounded_response(self):
         class NeverUseLegacyParser:
             def __init__(self, *args, **kwargs):
