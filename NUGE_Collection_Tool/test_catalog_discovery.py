@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from contextlib import redirect_stdout
@@ -1341,6 +1342,153 @@ class CatalogDiscoveryTests(unittest.TestCase):
         }
         self.assertEqual(exact_titles, {"Pokemon Blue"})
         self.assertEqual(summaries[0]["robots_disallowed_urls"], 1)
+
+    def test_ambiguous_catalog_matches_include_candidate_platforms_in_report(self):
+        original_wishlist = self.wishlist
+        self.wishlist = [
+            {
+                "id": "shared-game-nes",
+                "title": "Shared Game",
+                "aliases": [],
+                "platform": "NES",
+                "distribution_type": "unspecified",
+            },
+            {
+                "id": "shared-game-gba",
+                "title": "Shared Game",
+                "aliases": [],
+                "platform": "GameBoyAdvance",
+                "distribution_type": "unspecified",
+            },
+        ]
+
+        class AmbiguousFetcher:
+            def __init__(self, *args, **kwargs):
+                pass
+
+            def fetch_bytes(self, url, limit, accept_html=False):
+                path = core.urllib.parse.urlsplit(url).path
+                if path == "/wp-json/wp/v2/posts":
+                    body = json.dumps([{
+                        "title": {"rendered": "Shared Game"},
+                        "link": "https://example.test/shared-game/",
+                        "excerpt": {"rendered": ""},
+                    }]).encode()
+                    return CatalogDiscoveryTests.result(
+                        url, "application/json", body, {"x-wp-totalpages": "1"},
+                    )
+                raise core.SafeNetworkError(
+                    "Server returned HTTP 404 (Not Found).", status_code=404,
+                )
+
+        try:
+            _, summaries = self.run_scan(AmbiguousFetcher, {
+                "catalog_cache_ttl_hours": 0,
+                "catalog_max_requests_per_source": 20,
+                "catalog_request_delay_ms": 0,
+                "catalog_request_timeout_seconds": 5,
+            })
+        finally:
+            self.wishlist = original_wishlist
+
+        summary = summaries[0]
+        self.assertEqual(summary["ambiguous_records"], 1)
+        self.assertEqual(len(summary["ambiguous_samples"]), 1)
+        self.assertEqual(
+            summary["ambiguous_samples"][0]["candidate_wishlist_entries"],
+            [
+                {"title": "Shared Game", "platform": "NES"},
+                {"title": "Shared Game", "platform": "GameBoyAdvance"},
+            ],
+        )
+
+    def test_cached_sitemap_pages_are_processed_after_request_budget_is_spent(self):
+        yellow = {
+            "id": "pokemon-yellow",
+            "title": "Pokemon Yellow",
+            "aliases": [],
+            "platform": "GameBoy",
+            "distribution_type": "unspecified",
+        }
+        with patch.object(core, "DATA_DIR", self.data):
+            scanner = catalog.CatalogScanner(core, {
+                "catalog_cache_ttl_hours": 24,
+                "catalog_max_requests_per_source": 1,
+                "catalog_request_delay_ms": 0,
+                "catalog_request_timeout_seconds": 5,
+            })
+
+        now = time.time()
+        root_map = "https://example.test/sitemap.xml"
+        uncached_map = "https://example.test/a-uncached.xml"
+        cached_map = "https://example.test/b-cached.xml"
+        scanner.cache[root_map] = {
+            "parser": "sitemap_xml_v2",
+            "fetched_at": now,
+            "payload": {
+                "kind": "sitemapindex",
+                "urls": [uncached_map, cached_map],
+            },
+        }
+        scanner.cache[cached_map] = {
+            "parser": "sitemap_xml_v2",
+            "fetched_at": now,
+            "payload": {
+                "kind": "urlset",
+                "urls": ["https://example.test/pokemon-yellow/"],
+            },
+        }
+        scanner.max_requests = 1
+
+        summary = {
+            "root_host": "example.test",
+            "requests": 1,
+            "cache_hits": 0,
+            "successful_fetches": 0,
+            "catalog_successful_fetches": 0,
+            "request_errors": 0,
+            "errors": [],
+            "access_blocked_http_status": None,
+            "rate_limited_http_status": None,
+            "request_budget_reached": False,
+            "sitemap_files_examined": 0,
+            "sitemap_page_urls_seen": 0,
+            "external_urls_skipped": 0,
+            "robots_disallowed_urls": 0,
+            "_robots_checked": True,
+            "_robots_payload": {
+                "sitemaps": [root_map],
+                "rules": [],
+            },
+            "_robots_rules": [],
+            "_robots_url": "https://example.test/robots.txt",
+            "catalog_record_ids": set(),
+            "matches": 0,
+            "matched_wishlist_keys": set(),
+            "variant_references": 0,
+            "related_title_references": 0,
+            "supporting_references": 0,
+            "platform_mismatch_references": 0,
+            "_no_match_page_urls": set(),
+            "_no_match_candidate_samples_by_url": {},
+            "_ambiguous_samples": [],
+            "scan_id": "fixture-scan",
+        }
+
+        scanner._sitemaps(
+            self.source, [yellow], "https://example.test/", summary,
+        )
+
+        self.assertTrue(summary["request_budget_reached"])
+        self.assertEqual(summary["requests"], 1)
+        self.assertEqual(summary["cache_hits"], 2)
+        self.assertEqual(summary["sitemap_files_examined"], 2)
+        self.assertEqual(summary["sitemap_page_urls_seen"], 1)
+        self.assertEqual(summary["matches"], 1)
+        self.assertEqual(
+            summary["matched_wishlist_keys"],
+            {core.wishlist_entry_key(yellow)},
+        )
 
     def test_http_403_stops_fallback_adapters_and_is_reported_as_access_blocked(self):
         attempted = []
