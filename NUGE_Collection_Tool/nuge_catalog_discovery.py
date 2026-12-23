@@ -1494,6 +1494,8 @@ class CatalogScanner:
     ) -> bool:
         robots_url = urllib.parse.urljoin(origin, "robots.txt")
         robots, _ = self._fetch_parsed(robots_url, "robots_sitemaps_v2", _parse_robots, summary, summary["root_host"])
+        if summary["access_blocked_http_status"]:
+            return False
         sitemap_urls = []
         if robots:
             for raw in robots.get("sitemaps", []):
@@ -1524,6 +1526,8 @@ class CatalogScanner:
             if not payload:
                 if outcome == "budget":
                     summary["request_budget_reached"] = True
+                    break
+                if summary["access_blocked_http_status"]:
                     break
                 continue
             summary["sitemap_files_examined"] += 1
@@ -1584,6 +1588,8 @@ class CatalogScanner:
         for suffix in ("feed/", "rss.xml", "feed.xml"):
             url = urllib.parse.urljoin(origin, suffix)
             payload, _ = self._fetch_parsed(url, "rss_atom_v2", lambda result: _parse_feed(result, self.core), summary, summary["root_host"])
+            if summary["access_blocked_http_status"]:
+                break
             if payload is None:
                 continue
             summary["feed_status"] = "available"
@@ -1673,6 +1679,8 @@ class CatalogScanner:
             if not payload:
                 if outcome == "budget":
                     summary["request_budget_reached"] = True
+                    break
+                if summary["access_blocked_http_status"]:
                     break
                 continue
 
@@ -1819,12 +1827,14 @@ class CatalogScanner:
                     sitemap_ok = self._sitemaps(source, wishlist, origin, summary)
                     if sitemap_ok or summary["sitemap_files_examined"]:
                         summary["adapters_used"].append("robots_sitemap")
-                    feed_ok = self._feed(source, wishlist, origin, summary)
-                    if feed_ok or summary["feed_status"] == "available":
-                        summary["adapters_used"].append("rss_atom")
-                    html_ok = self._html_indexes(source, wishlist, source_url, summary)
-                    if html_ok or summary["html_index_pages_examined"]:
-                        summary["adapters_used"].append("html_indexes")
+                    if not summary["access_blocked_http_status"]:
+                        feed_ok = self._feed(source, wishlist, origin, summary)
+                        if feed_ok or summary["feed_status"] == "available":
+                            summary["adapters_used"].append("rss_atom")
+                    if not summary["access_blocked_http_status"]:
+                        html_ok = self._html_indexes(source, wishlist, source_url, summary)
+                        if html_ok or summary["html_index_pages_examined"]:
+                            summary["adapters_used"].append("html_indexes")
                 summary["status"] = (
                     "access_blocked" if summary["access_blocked_http_status"]
                     else "catalog_matches_found" if summary["matches"]
