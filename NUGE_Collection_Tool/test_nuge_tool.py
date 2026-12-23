@@ -368,6 +368,61 @@ class NetworkTransferIntegrityTests(unittest.TestCase):
             thread.join(timeout=2)
 
 
+    def test_legacy_wishlist_reconciliation_runs_once_and_preserves_later_removals(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            app_dir = root / "NUGE_Collection_Tool"
+            data_dir = app_dir / "data"
+            reports_dir = app_dir / "reports"
+            staging_dir = data_dir / "staging"
+            app_dir.mkdir()
+            data_dir.mkdir(parents=True)
+            canonical_path = root / "NUGE_Game_Wishlist.json"
+            canonical = {
+                "games": [
+                    {"title": "Keep This Entry", "platform": "GameBoy"},
+                    {"title": "User Removed Entry", "platform": "GameBoyAdvance"},
+                ]
+            }
+            canonical_bytes = json.dumps(canonical).encode("utf-8")
+            canonical_path.write_bytes(canonical_bytes)
+            wishlist_path = data_dir / "wishlist.json"
+            wishlist_path.write_text(
+                json.dumps({"games": [{"title": "Keep This Entry", "platform": "GameBoy"}]}),
+                encoding="utf-8",
+            )
+            config_path = app_dir / "config.json"
+            config_path.write_text("{}", encoding="utf-8")
+            sources_path = data_dir / "sources.json"
+            discoveries_path = data_dir / "discoveries.json"
+
+            with patch.object(tool, "APP_DIR", app_dir), \\
+                 patch.object(tool, "DATA_DIR", data_dir), \\
+                 patch.object(tool, "REPORT_DIR", reports_dir), \\
+                 patch.object(tool, "STAGING_DIR", staging_dir), \\
+                 patch.object(tool, "CONFIG_PATH", config_path), \\
+                 patch.object(tool, "WISHLIST_PATH", wishlist_path), \\
+                 patch.object(tool, "SOURCES_PATH", sources_path), \\
+                 patch.object(tool, "DISCOVERIES_PATH", discoveries_path):
+                first_config = tool.ensure_layout()
+                first_titles = [item["title"] for item in tool.load_wishlist()]
+                self.assertIn("User Removed Entry", first_titles)
+                self.assertTrue(first_config["legacy_wishlist_reconciliation_completed"])
+
+                saved = tool.load_json(wishlist_path, {"games": []})
+                saved["games"] = [
+                    item for item in saved["games"]
+                    if item.get("title") != "User Removed Entry"
+                ]
+                tool.atomic_json(wishlist_path, saved)
+
+                second_config = tool.ensure_layout()
+                second_titles = [item["title"] for item in tool.load_wishlist()]
+                self.assertNotIn("User Removed Entry", second_titles)
+                self.assertTrue(second_config["legacy_wishlist_reconciliation_completed"])
+                self.assertEqual(canonical_path.read_bytes(), canonical_bytes)
+
+
 class ArchiveTests(unittest.TestCase):
     def test_valid_zip_member_is_extracted_for_validation(self):
         with tempfile.TemporaryDirectory() as d:
