@@ -310,6 +310,23 @@ class PersistenceHardeningTests(unittest.TestCase):
             self.assertIn(value["iteration"], range(10))
             self.assertEqual(list(Path(d).glob("*.tmp")), [])
 
+class SingleInstanceLockTests(unittest.TestCase):
+    def test_second_process_lock_is_rejected_until_first_releases(self):
+        with tempfile.TemporaryDirectory() as directory:
+            lock_path = Path(directory) / ".nuge_instance.lock"
+            first = tool.SingleInstanceLock(lock_path)
+            second = tool.SingleInstanceLock(lock_path)
+            self.assertTrue(first.acquire())
+            try:
+                self.assertFalse(second.acquire())
+            finally:
+                first.release()
+
+            self.assertTrue(second.acquire())
+            second.release()
+            self.assertTrue(lock_path.is_file())
+
+
 class NetworkTransferIntegrityTests(unittest.TestCase):
     def test_fetchers_reject_short_fixed_length_and_truncated_chunked_bodies(self):
         expected = b"complete"
