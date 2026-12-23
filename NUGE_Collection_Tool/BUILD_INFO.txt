@@ -31,9 +31,9 @@ V1.4.17 — FULL AUDIT RELIABILITY HARDENING
   eligible direct-file queue; explain why catalog-only scans produce zero downloads.
 - Mark catalog reports as in-progress checkpoints or completed scans so an
   interrupted report cannot be presented as a completed scan.
-- Verification for the preceding audit baseline: 173 tests pass on both
-  ubuntu-latest and windows-latest CI runners; this incremental correction is
-  awaiting its own CI run.
+- Verification: 178 tests pass on both ubuntu-latest and windows-latest
+  CI runners after this queue/status correction; Python compilation passes
+  on both runners.
 
 V1.4.17 — ALPHABETICAL CATALOGS AND STABLE COVERAGE REPORTING
 --------------------------------------------------------------
