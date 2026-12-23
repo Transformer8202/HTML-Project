@@ -1,11 +1,11 @@
 NUGE COLLECTION TOOL — LIGHTWEIGHT EDITION
 =========================================
-Version: 1.4.9
+Version: 1.4.10
 Build date: 2026-12-23
 Runtime: Python 3.11+ standard library only
 Interface: Interactive Windows terminal menu
 
-Historical changes in 1.2.0:
+V1.4.10 — CATALOG SCAN PERFORMANCE\n---------------------------------\n- Added a conservative wishlist-token prefilter before the existing full page\n  identity classifier. Candidate selection cannot create a match by itself;\n  every retained candidate still uses the original exact/variant/related/\n  supporting/platform classification rules. Common-word-only aliases remain\n  on an always-check path to avoid false negatives.\n- Catalog index writes are batched every 50 matched records and at source/final\n  checkpoints, avoiding repeated full-file rewrites for every page reference.\n- No source adapters, request budgets, sitemap URLs, cache schema, index schema,\n  or download behavior were removed or weakened.\n\nHistorical changes in 1.2.0:
 - Added local IPS, BPS, and UPS patch application for base game files supplied
   by the user. No remote base-ROM retrieval is performed by the patch workflow.
 - BPS supports SourceRead, TargetRead, SourceCopy, and overlapping TargetCopy.
