@@ -3258,8 +3258,83 @@ def menu(config: dict[str, Any]) -> None:
             print("The menu is still available; no automatic recovery or data reset was attempted.")
 
 
+class SingleInstanceLock:
+    """Prevent two NUGE processes from writing the same local state concurrently."""
+
+    def __init__(self, path: Path) -> None:
+        self.path = Path(path)
+        self._stream = None
+        self._backend = ""
+
+    def acquire(self) -> bool:
+        if self._stream is not None:
+            return True
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        stream = self.path.open("a+b")
+        try:
+            if os.name == "nt":
+                import msvcrt
+
+                stream.seek(0, os.SEEK_END)
+                if stream.tell() == 0:
+                    stream.write(bytes([0]))
+                    stream.flush()
+                stream.seek(0)
+                try:
+                    msvcrt.locking(stream.fileno(), msvcrt.LK_NBLCK, 1)
+                except OSError:
+                    stream.close()
+                    return False
+                self._backend = "windows"
+            else:
+                import fcntl
+
+                try:
+                    fcntl.flock(stream.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+                except (BlockingIOError, OSError):
+                    stream.close()
+                    return False
+                self._backend = "posix"
+            self._stream = stream
+            return True
+        except Exception:
+            stream.close()
+            raise
+
+    def release(self) -> None:
+        stream = self._stream
+        if stream is None:
+            return
+        try:
+            stream.seek(0)
+            if self._backend == "windows":
+                import msvcrt
+                msvcrt.locking(stream.fileno(), msvcrt.LK_UNLCK, 1)
+            elif self._backend == "posix":
+                import fcntl
+                fcntl.flock(stream.fileno(), fcntl.LOCK_UN)
+        finally:
+            stream.close()
+            self._stream = None
+            self._backend = ""
+
+    def __enter__(self) -> "SingleInstanceLock":
+        if not self.acquire():
+            raise RuntimeError("Another NUGE Collection Tool instance is already running.")
+        return self
+
+    def __exit__(self, exc_type: Any, exc: Any, traceback: Any) -> None:
+        self.release()
+
+
 def main() -> int:
+    instance_lock = SingleInstanceLock(APP_DIR / ".nuge_instance.lock")
     try:
+        if not instance_lock.acquire():
+            print("NUGE Collection Tool is already running for this installation.")
+            print("Close the other window before starting another instance.")
+            return 2
+
         # Apply the free-mode scanner and hardened ZIP extraction regardless
         # of whether the user launched the .bat wrapper or this script directly.
         from nuge_free_mode import install as install_free_mode
@@ -3272,11 +3347,13 @@ def main() -> int:
         menu(config)
         return 0
     except KeyboardInterrupt:
-        print("\nStopped. Temporary files are kept separate from the permanent library.")
+        print("\\nStopped. Temporary files are kept separate from the permanent library.")
         return 130
     except Exception as exc:
-        print(f"\nFatal error: {type(exc).__name__}: {exc}")
+        print(f"\\nFatal error: {type(exc).__name__}: {exc}")
         return 1
+    finally:
+        instance_lock.release()
 
 
 if __name__ == "__main__":
