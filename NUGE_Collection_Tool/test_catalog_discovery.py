@@ -1287,6 +1287,7 @@ class CatalogDiscoveryTests(unittest.TestCase):
         ))
 
         class RobotsAwareFetcher:
+            handles_robots = True
             def __init__(self, *args, **kwargs):
                 pass
 
@@ -1382,6 +1383,7 @@ class CatalogDiscoveryTests(unittest.TestCase):
         attempted = []
 
         class RateLimitedFetcher:
+            handles_robots = True
             def __init__(self, *args, **kwargs):
                 pass
 
@@ -1410,18 +1412,26 @@ class CatalogDiscoveryTests(unittest.TestCase):
         attempted_paths = []
 
         class PartlyAvailableFetcher:
+            handles_robots = True
             def __init__(self, *args, **kwargs):
                 pass
 
             def fetch_bytes(self, url, limit, accept_html=False):
                 path = core.urllib.parse.urlsplit(url).path
                 attempted_paths.append(path)
+                if path == "/robots.txt":
+                    return CatalogDiscoveryTests.result(url, "text/plain", b"")
                 if path == "/wp-json/wp/v2/posts":
                     return CatalogDiscoveryTests.result(
                         url, "application/json", b"[]",
                         {"x-wp-totalpages": "1"},
                     )
-                if path == "/robots.txt":
+                if path == "/sitemap.xml":
+                    raise core.SafeNetworkError(
+                        "Server returned HTTP 404 (Not Found).",
+                        status_code=404,
+                    )
+                if path == "/feed/":
                     raise core.SafeNetworkError(
                         "Server returned HTTP 429 (Too Many Requests).",
                         status_code=429,
@@ -1436,15 +1446,16 @@ class CatalogDiscoveryTests(unittest.TestCase):
             "catalog_request_timeout_seconds": 5,
         })
         summary = summaries[0]
-        self.assertEqual(attempted_paths, ["/wp-json/wp/v2/posts", "/robots.txt"])
+        self.assertEqual(attempted_paths, ["/robots.txt", "/wp-json/wp/v2/posts", "/sitemap.xml", "/feed/"])
         self.assertEqual(summary["status"], "partial_scan")
-        self.assertEqual(summary["successful_fetches"], 1)
+        self.assertEqual(summary["successful_fetches"], 2)
         self.assertEqual(summary["request_errors"], 1)
 
     def test_http_403_from_robots_stops_feed_and_html_fallbacks(self):
         attempted_paths = []
 
         class RobotsForbiddenFetcher:
+            handles_robots = True
             def __init__(self, *args, **kwargs):
                 pass
 
