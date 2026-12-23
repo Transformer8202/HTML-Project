@@ -1019,6 +1019,42 @@ class CatalogDiscoveryTests(unittest.TestCase):
         self.assertEqual(second_summaries[0]["wordpress_frontier_pending"], None)
         self.assertFalse(second_summaries[0]["wordpress_pages_truncated"])
 
+    def test_missing_robots_txt_does_not_mark_successful_scan_partial(self):
+        class NoRobotsFileFetcher:
+            def __init__(self, *args, **kwargs):
+                pass
+
+            def fetch_bytes(self, url, limit, accept_html=False):
+                parsed = core.urllib.parse.urlsplit(url)
+                if parsed.path == "/robots.txt":
+                    raise core.SafeNetworkError(
+                        "Server returned HTTP 404 (Not Found).", status_code=404,
+                    )
+                if parsed.path == "/wp-json/wp/v2/posts":
+                    item = {
+                        "title": {"rendered": "Pokemon Red"},
+                        "link": "https://example.test/pokemon-red/",
+                        "slug": "pokemon-red",
+                        "excerpt": {"rendered": "Catalog record"},
+                    }
+                    return CatalogDiscoveryTests.result(
+                        url, "application/json", json.dumps([item]).encode(),
+                        {"x-wp-totalpages": "1"},
+                    )
+                raise AssertionError(f"Unexpected URL: {url}")
+
+        _, summaries = self.run_scan(NoRobotsFileFetcher, {
+            "catalog_cache_ttl_hours": 0,
+            "catalog_max_requests_per_source": 8,
+            "catalog_request_delay_ms": 0,
+            "catalog_request_timeout_seconds": 5,
+        })
+        summary = summaries[0]
+        self.assertEqual(summary["robots_status"], "not_published_http_404")
+        self.assertEqual(summary["status"], "catalog_matches_found")
+        self.assertFalse(summary["errors"])
+        self.assertEqual(summary["matches"], 1)
+
     def test_all_failed_requests_are_reported_as_scan_failed_not_no_matches(self):
         class OfflineFetcher:
             def __init__(self, *args, **kwargs):
