@@ -200,6 +200,33 @@ def platform_group(hint: str) -> str:
     return aliases.get(value, "")
 
 
+def _atomic_copy_file(source: Path, destination: Path) -> None:
+    """Replace a backup only after its complete contents have been flushed."""
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    fd, temporary_name = tempfile.mkstemp(
+        prefix=f".{destination.name}.", suffix=".tmp", dir=str(destination.parent),
+    )
+    temporary = Path(temporary_name)
+    try:
+        with source.open("rb") as incoming, os.fdopen(fd, "wb") as outgoing:
+            fd = -1
+            shutil.copyfileobj(incoming, outgoing)
+            outgoing.flush()
+            os.fsync(outgoing.fileno())
+        try:
+            shutil.copystat(source, temporary)
+        except OSError:
+            pass
+        os.replace(temporary, destination)
+    finally:
+        if fd >= 0:
+            try:
+                os.close(fd)
+            except OSError:
+                pass
+        temporary.unlink(missing_ok=True)
+
+
 def atomic_write(path: Path, data: bytes) -> None:
     """Write atomically; never rotate malformed JSON over its last good backup."""
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -232,7 +259,7 @@ def atomic_write(path: Path, data: bytes) -> None:
             backup = path.with_suffix(path.suffix + ".bak")
             if path.suffix.casefold() == ".json":
                 try:
-                    shutil.copy2(path, backup)
+                    _atomic_copy_file(path, backup)
                 except OSError as exc:
                     raise DataIntegrityError(
                         f"Could not preserve the previous valid JSON before replacing {path}: {exc}"
@@ -3156,7 +3183,12 @@ def menu(config: dict[str, Any]) -> None:
         print("\n" + "=" * 58)
         print(" NUGE COLLECTION TOOL")
         print("=" * 58)
-        print(f"Wishlist: {len(load_wishlist())} games | Pending: {pending}")
+        try:
+            wishlist_count: int | str = len(load_wishlist())
+        except Exception as exc:
+            wishlist_count = "unavailable"
+            print(f"Wishlist could not be read; no wishlist changes were made: {type(exc).__name__}: {exc}")
+        print(f"Wishlist: {wishlist_count} games | Pending: {pending}")
         print(f"Library: {root}")
         print("\n  1. Add an authorized source")
         print("  2. Discover wishlist matches")
