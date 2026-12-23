@@ -1870,6 +1870,12 @@ class CatalogScanner:
         ]
         saved_frontier_set = set(saved_frontier)
         pending_frontier: list[str] = []
+        # Restore previously queued pages even when the homepage no longer links
+        # to them; a catalog navigation change must not erase crawl progress.
+        for saved_url in saved_frontier:
+            if saved_url not in visited_pages and saved_url not in queued_pages:
+                heapq.heappush(candidates, (-1_000_000, saved_url))
+                queued_pages.add(saved_url)
 
         def inspect_links(base_url: str, payload: dict[str, Any]) -> None:
             nonlocal matched
@@ -1932,8 +1938,9 @@ class CatalogScanner:
                     summary["request_budget_reached"] = True
                     pending_frontier.append(page_url)
                     continue
-                if summary["access_blocked_http_status"] or summary["rate_limited"]:
+                if outcome != "robots_disallowed":
                     pending_frontier.append(page_url)
+                if summary["access_blocked_http_status"] or summary["rate_limited"]:
                     pending_frontier.extend(item[1] for item in candidates)
                     break
                 continue
