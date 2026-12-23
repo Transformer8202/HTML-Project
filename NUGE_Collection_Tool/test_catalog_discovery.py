@@ -1269,6 +1269,8 @@ class CatalogDiscoveryTests(unittest.TestCase):
             "https://example.test/robots.txt",
             "text/plain",
             (
+                b"User-agent: NUGE\n"
+                b"Disallow: /\n"
                 b"User-agent: NUGE-Collection-Tool\n"
                 b"Disallow: /robot-private/\n"
                 b"Allow: /robot-private/public/\n"
