@@ -1209,7 +1209,8 @@ class CatalogScanner:
         for key, default in {
             "requests": 0, "cache_hits": 0, "successful_responses": 0,
             "cached_errors": 0, "rate_limited": False, "retry_after_seconds": None,
-            "robots_disallowed_urls": 0, "errors": [], "_robots_policy": None,
+            "robots_disallowed_urls": 0, "robots_status": "pending",
+            "errors": [], "_robots_policy": None,
         }.items():
             summary.setdefault(key, default)
         now = time.time()
@@ -1241,6 +1242,9 @@ class CatalogScanner:
         if isinstance(failed, dict) and failed.get("parser") == parser_name and retry_until > now:
             summary["cached_errors"] += 1
             cached_status = failed.get("status_code")
+            if parsed_path == "/robots.txt" and isinstance(cached_status, int) and 400 <= cached_status < 500 and cached_status not in {401, 403, 429}:
+                summary["robots_status"] = f"not_published_http_{cached_status}"
+                return None, "robots_unavailable"
             if cached_status in {401, 403}:
                 summary["access_blocked_http_status"] = cached_status
             if cached_status == 429:
@@ -1272,6 +1276,8 @@ class CatalogScanner:
                 "payload": payload,
             }
             self.failure_cache.pop(url, None)
+            if parsed_path == "/robots.txt":
+                summary["robots_status"] = "available"
             summary["successful_responses"] += 1
             self.cache_updates_since_checkpoint += 1
             if self.cache_updates_since_checkpoint >= self.cache_checkpoint_interval:
@@ -1305,6 +1311,15 @@ class CatalogScanner:
                 summary["retry_after_seconds"] = int(retry_seconds)
             elif denied_status in {401, 403}:
                 retry_seconds = 3600
+            robots_not_published = (
+                parsed_path == "/robots.txt"
+                and isinstance(status_code, int)
+                and 400 <= status_code < 500
+                and status_code not in {401, 403, 429}
+            )
+            if robots_not_published:
+                retry_seconds = 3600
+                summary["robots_status"] = f"not_published_http_{status_code}"
             self.failure_cache[url] = {
                 "parser": parser_name,
                 "failed_at": now,
@@ -1315,9 +1330,9 @@ class CatalogScanner:
             self.cache_updates_since_checkpoint += 1
             if self.cache_updates_since_checkpoint >= self.cache_checkpoint_interval:
                 self._save_cache()
-            if len(summary["errors"]) < 12:
+            if not robots_not_published and len(summary["errors"]) < 12:
                 summary["errors"].append(f"{self.core.safe_report_url(url)}: {detail}")
-            return None, "error"
+            return None, "robots_unavailable" if robots_not_published else "error"
 
     def _prepare_no_match_candidate_index(
         self,
@@ -2099,6 +2114,7 @@ class CatalogScanner:
                 "rate_limited": False,
                 "retry_after_seconds": None,
                 "robots_disallowed_urls": 0,
+                "robots_status": "pending",
                 "ambiguous_record_samples": [],
                 "_robots_policy": None,
                 "wordpress_status": "not_checked",
@@ -2145,11 +2161,13 @@ class CatalogScanner:
             self.fetcher = self._make_fetcher(root_host)
             try:
                 robots_url = urllib.parse.urljoin(origin, "robots.txt")
-                robots_policy, _ = self._fetch_parsed(
+                robots_policy, robots_outcome = self._fetch_parsed(
                     robots_url, "robots_policy_v3", _parse_robots,
                     summary, summary["root_host"],
                 )
                 summary["_robots_policy"] = robots_policy if isinstance(robots_policy, dict) else {}
+                if robots_outcome == "robots_unavailable" and summary["robots_status"] == "pending":
+                    summary["robots_status"] = "unavailable"
                 wp_ok = False if (summary["rate_limited"] or summary["access_blocked_http_status"]) else self._wordpress(source, wishlist, origin, summary)
                 if wp_ok:
                     summary["adapters_used"].append("wordpress_rest")
