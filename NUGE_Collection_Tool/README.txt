@@ -34,8 +34,10 @@ PERFORMANCE WITHOUT MATCH-QUALITY TRADEOFFS
 - Metadata-cache writes are batched every 10 network responses; catalog-index
   writes are batched every 50 matched page records. Both are flushed at every
   source boundary instead of rewriting their complete JSON files per item.
-- Source traversal, the 60-request default, response-size bounds, exact-match
-  rules, variant detection, and platform checks are unchanged.
+- The shared 60-request default, response-size bounds, cache/index schemas,
+  and download safeguards are unchanged. Sitemap queues now use constant-time
+  deque operations and skip duplicate canonical page URLs. Every prefilter
+  candidate still passes through the complete identity and platform classifier.
 
 
 POKÉMON VARIANT IDENTITY (V1.4.13)
