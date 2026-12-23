@@ -928,7 +928,7 @@ def _robots_url_allowed(url: str, rules: list[dict[str, str]]) -> bool:
             continue
         anchored = pattern.endswith("$")
         body = pattern[:-1] if anchored else pattern
-        expression = "^" + re.escape(body).replace(r"\\*", ".*")
+        expression = "^" + re.escape(body).replace(r"\*", ".*")
         if anchored:
             expression += "$"
         if re.search(expression, target) is None:
