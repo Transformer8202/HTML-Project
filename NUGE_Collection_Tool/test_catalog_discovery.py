@@ -1265,6 +1265,89 @@ class CatalogDiscoveryTests(unittest.TestCase):
         self.assertEqual(report["summaries"][0]["status"], "access_blocked")
         self.assertEqual(report["summaries"][0]["requests"], 1)
 
+    def test_total_catalog_request_failure_is_reported_as_scan_failed(self):
+        class OfflineFetcher:
+            def __init__(self, *args, **kwargs):
+                pass
+
+            def fetch_bytes(self, url, limit, accept_html=False):
+                raise core.SafeNetworkError("DNS resolution failed for fixture host")
+
+        _, summaries = self.run_scan(OfflineFetcher, {
+            "catalog_cache_ttl_hours": 0,
+            "catalog_max_requests_per_source": 20,
+            "catalog_request_delay_ms": 0,
+            "catalog_request_timeout_seconds": 5,
+        })
+        summary = summaries[0]
+        self.assertEqual(summary["status"], "scan_failed")
+        self.assertGreater(summary["request_errors"], 0)
+        self.assertEqual(summary["successful_fetches"], 0)
+        self.assertIn("DNS resolution failed", summary["diagnosis"])
+
+    def test_http_429_stops_source_and_preserves_retry_after(self):
+        attempted = []
+
+        class RateLimitedFetcher:
+            def __init__(self, *args, **kwargs):
+                pass
+
+            def fetch_bytes(self, url, limit, accept_html=False):
+                attempted.append(url)
+                raise core.SafeNetworkError(
+                    "Server returned HTTP 429 (Too Many Requests).",
+                    status_code=429,
+                    retry_after="120",
+                )
+
+        _, summaries = self.run_scan(RateLimitedFetcher, {
+            "catalog_cache_ttl_hours": 0,
+            "catalog_max_requests_per_source": 60,
+            "catalog_request_delay_ms": 0,
+            "catalog_request_timeout_seconds": 5,
+        })
+        summary = summaries[0]
+        self.assertEqual(len(attempted), 1)
+        self.assertEqual(summary["status"], "scan_failed")
+        self.assertEqual(summary["rate_limited_http_status"], 429)
+        self.assertEqual(summary["retry_after"], "120")
+        self.assertIn("Retry-After: 120", summary["diagnosis"])
+
+    def test_rate_limit_after_success_is_reported_as_partial_scan(self):
+        attempted_paths = []
+
+        class PartlyAvailableFetcher:
+            def __init__(self, *args, **kwargs):
+                pass
+
+            def fetch_bytes(self, url, limit, accept_html=False):
+                path = core.urllib.parse.urlsplit(url).path
+                attempted_paths.append(path)
+                if path == "/wp-json/wp/v2/posts":
+                    return CatalogDiscoveryTests.result(
+                        url, "application/json", b"[]",
+                        {"x-wp-totalpages": "1"},
+                    )
+                if path == "/robots.txt":
+                    raise core.SafeNetworkError(
+                        "Server returned HTTP 429 (Too Many Requests).",
+                        status_code=429,
+                        retry_after="60",
+                    )
+                raise AssertionError(f"Unexpected request after rate limit: {path}")
+
+        _, summaries = self.run_scan(PartlyAvailableFetcher, {
+            "catalog_cache_ttl_hours": 0,
+            "catalog_max_requests_per_source": 60,
+            "catalog_request_delay_ms": 0,
+            "catalog_request_timeout_seconds": 5,
+        })
+        summary = summaries[0]
+        self.assertEqual(attempted_paths, ["/wp-json/wp/v2/posts", "/robots.txt"])
+        self.assertEqual(summary["status"], "partial_scan")
+        self.assertEqual(summary["successful_fetches"], 1)
+        self.assertEqual(summary["request_errors"], 1)
+
     def test_http_403_from_robots_stops_feed_and_html_fallbacks(self):
         attempted_paths = []
 
