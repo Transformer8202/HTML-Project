@@ -2600,6 +2600,22 @@ def _download_candidate_block_reason(
     return ""
 
 
+def _archive_candidate_status(
+    imported_count: int,
+    duplicate_count: int,
+    quarantined_count: int,
+    member_count: int,
+) -> str:
+    """Summarize extracted archive members without calling duplicates quarantined."""
+    if imported_count > 0:
+        return "imported"
+    if member_count > 0 and duplicate_count == member_count:
+        return "duplicate"
+    if member_count > 0 and quarantined_count == 0 and duplicate_count > 0:
+        return "duplicate"
+    return "quarantined"
+
+
 def process_downloads(config: dict[str, Any]) -> None:
     root = library_root(config)
     root.mkdir(parents=True, exist_ok=True)
@@ -2721,10 +2737,8 @@ def process_downloads(config: dict[str, Any]) -> None:
                     quarantine_file(member.path, candidate["game_title"], validation, candidate, root, result.final_url)
                     quarantined_count += 1
                     print(f"  QUARANTINED: {member.path.name} — {validation.summary}")
-                candidate["status"] = (
-                    "imported" if imported_count
-                    else "duplicate" if members and duplicate_count == len(members)
-                    else "quarantined"
+                candidate["status"] = _archive_candidate_status(
+                    imported_count, duplicate_count, quarantined_count, len(members),
                 )
                 candidate["result"] = (
                     f"{imported_count} member(s) imported; {duplicate_count} duplicate(s); "
