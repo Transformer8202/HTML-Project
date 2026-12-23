@@ -1,7 +1,7 @@
 NUGE COLLECTION TOOL — LIGHTWEIGHT EDITION
 =========================================
 
-CURRENT DEFAULT: FREE CATALOG MODE (V1.4.15)
+CURRENT DEFAULT: FREE CATALOG MODE (V1.4.16)
 ---------------------------------------------
 The normal Windows launcher uses a local, standard-library catalog indexer. It
 does not call the OpenAI API, read OPENAI_API_KEY, or require paid credits.
@@ -24,6 +24,19 @@ files. JavaScript-only catalogs and unsupported custom APIs may still require
 manual inspection. The previous broad static crawler remains available only
 as an explicit compatibility mode by setting free_discovery_engine to
 "legacy_static" in config.json.
+
+ALPHABETICAL CATALOG INDEXES (V1.4.16)
+---------------------------------------
+- Follow same-host one-letter catalog indexes such as `/letter/p` when a
+  source exposes explicit alphabet navigation.
+- The complete title/edition/platform classifier still decides every match;
+  token overlap alone never creates a match. Results remain page references.
+- The console and report separate current-scan matches from exact-title page
+  references already retained in the persistent catalog index.
+- Example public catalog: add `https://www.nintendolife.com/games/browse` through
+  the source menu to inspect Nintendo Life listings and alphabet indexes.
+  Source authorization remains an explicit user decision.
+- No request-budget increase, cache/index reset, or user-data migration is needed.
 
 
 PERFORMANCE WITHOUT MATCH-QUALITY TRADEOFFS

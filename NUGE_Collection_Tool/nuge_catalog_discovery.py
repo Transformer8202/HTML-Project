@@ -35,6 +35,7 @@ LOW_VALUE_PATH_TERMS = {
     "account", "cart", "checkout", "admin", "feed", "comments", "search",
     "tag", "tags", "author", "archive", "archives", "page", "pages",
 }
+ALPHABET_INDEX_PATH = re.compile(r"^/(?:letter|letters)/[a-z0-9]/?$", re.IGNORECASE)
 
 
 def _origin(url: str) -> str:
@@ -1663,7 +1664,8 @@ class CatalogScanner:
                 label_tokens = set(self.core.normalize_text(label).split())
                 if path_tokens & LOW_VALUE_PATH_TERMS:
                     continue
-                if not (path_tokens & CATALOG_PATH_TERMS or label_tokens & CATALOG_PATH_TERMS):
+                is_alphabet_index = bool(ALPHABET_INDEX_PATH.fullmatch(urllib.parse.unquote(path)))
+                if not (path_tokens & CATALOG_PATH_TERMS or label_tokens & CATALOG_PATH_TERMS or is_alphabet_index):
                     continue
 
                 candidate_url = _canonical_page_url(absolute)
@@ -1711,10 +1713,23 @@ class CatalogScanner:
         tokens = set(self.core.normalize_text(urllib.parse.unquote(parsed.path)).split())
         label_tokens = set(self.core.normalize_text(label).split())
         priority = 100 - min(24, max(0, len([p for p in parsed.path.split("/") if p]) - 1) * 4)
+        if ALPHABET_INDEX_PATH.fullmatch(urllib.parse.unquote(parsed.path)):
+            priority -= 12
         priority -= 18 * len(tokens & (CATALOG_PATH_TERMS - {"nintendo", "pokemon"}))
         priority -= 10 * len(label_tokens & {"games", "roms", "catalog", "library"})
         priority += 25 * len(tokens & LOW_VALUE_PATH_TERMS)
         return priority
+
+    def _saved_exact_wishlist_keys(self, wishlist: list[dict[str, Any]]) -> list[str]:
+        """Return exact-title keys already represented in the persistent catalog index."""
+        current_keys = {self.core.wishlist_entry_key(item) for item in wishlist}
+        return sorted({
+            str(record.get("wishlist_key", ""))
+            for record in self.index_entries.values()
+            if isinstance(record, dict)
+            and record.get("match_classification") == "exact"
+            and str(record.get("wishlist_key", "")) in current_keys
+        })
 
     def scan(self) -> tuple[int, list[dict[str, Any]]]:
         wishlist = self.core.load_wishlist()
@@ -1949,6 +1964,9 @@ class CatalogScanner:
             self._save_index()
             summaries.append(summary)
             # Checkpoint the report after each completed source.
+            saved_index_keys = self._saved_exact_wishlist_keys(wishlist)
+            current_wishlist_keys = {self.core.wishlist_entry_key(item) for item in wishlist}
+            saved_index_unmatched_keys = sorted(current_wishlist_keys - set(saved_index_keys))
             self.core.atomic_json(report_path, {
                 "mode": "catalog_metadata_only",
                 "summaries": summaries,
@@ -1972,6 +1990,14 @@ class CatalogScanner:
                 "wishlist_total": len(wishlist),
                 "wishlist_matched": len(scan_keys),
                 "wishlist_matched_keys_this_scan": sorted(scan_keys),
+                "catalog_unique_wishlist_entries_in_saved_index": len(saved_index_keys),
+                "wishlist_matched_keys_in_saved_index": saved_index_keys,
+                "wishlist_unmatched_count_in_saved_index": len(saved_index_unmatched_keys),
+                "wishlist_unmatched_keys_in_saved_index": saved_index_unmatched_keys,
+                "saved_index_coverage_note": (
+                    "Saved-index matches are historical exact-title page references from this and prior scans; "
+                    "they may not have been revisited or revalidated in the current scan."
+                ),
                 "wishlist_unmatched_count_this_scan": len(wishlist) - len(scan_keys),
                 "wishlist_unmatched_keys_this_scan": [
                     self.core.wishlist_entry_key(item)
@@ -1994,9 +2020,11 @@ class CatalogScanner:
             for item in wishlist
             if self.core.wishlist_entry_key(item) not in scan_keys
         ]
+        saved_index_keys = self._saved_exact_wishlist_keys(wishlist)
         print(
             f"\nCatalog discovery complete: {len(scan_keys)}/{len(wishlist)} wishlist entries "
-            f"matched in this scan. {len(run_leads)} catalog references reported."
+            f"matched in this scan; {len(saved_index_keys)}/{len(wishlist)} have exact-title "
+            f"references in the saved index. {len(run_leads)} catalog references reported."
         )
         print(f"Saved catalog index: {self.index_path}")
         print(f"Catalog report: {report_path}")

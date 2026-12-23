@@ -1305,6 +1305,47 @@ class CatalogDiscoveryTests(unittest.TestCase):
         self.assertEqual(index["entries"], [])
         self.assertEqual(report["catalog_stale_single_word_related_records_pruned_this_scan"], 1)
 
+    def test_report_separates_current_scan_matches_from_saved_index_coverage(self):
+        red_key = core.wishlist_entry_key(self.wishlist[0])
+        historical_record = {
+            "id": "historical-pokemon-red",
+            "source_id": self.source["id"],
+            "source_label": self.source["label"],
+            "game_id": self.wishlist[0]["id"],
+            "wishlist_key": red_key,
+            "game_title": self.wishlist[0]["title"],
+            "page_url": "https://example.test/pokemon-red/",
+            "page_title": "Pokemon Red",
+            "match_classification": "exact",
+            "status": "catalog_only",
+        }
+        (self.data / "catalog_index.json").write_text(
+            json.dumps({"schema": 2, "entries": [historical_record], "legacy_entries": []}),
+            encoding="utf-8",
+        )
+
+        class UnavailableFetcher:
+            def __init__(self, *args, **kwargs):
+                pass
+
+            def fetch_bytes(self, url, limit, accept_html=False):
+                raise core.SafeNetworkError("fixture unavailable")
+
+        self.run_scan(UnavailableFetcher, {
+            "catalog_cache_ttl_hours": 0,
+            "catalog_max_requests_per_source": 1,
+            "catalog_request_delay_ms": 0,
+            "catalog_request_timeout_seconds": 5,
+        })
+        report_path = next(self.reports.glob("catalog_discovery_*.json"))
+        report = json.loads(report_path.read_text(encoding="utf-8"))
+
+        self.assertEqual(report["wishlist_matched"], 0)
+        self.assertEqual(report["catalog_unique_wishlist_entries_in_saved_index"], 1)
+        self.assertEqual(report["wishlist_matched_keys_in_saved_index"], [red_key])
+        self.assertEqual(report["wishlist_unmatched_count_in_saved_index"], 1)
+        self.assertIn("may not have been revisited", report["saved_index_coverage_note"])
+
     def test_report_separates_unique_wishlist_entries_from_exact_page_references(self):
         self.wishlist = self.wishlist[:1]
 
@@ -1532,6 +1573,72 @@ class CatalogDiscoveryTests(unittest.TestCase):
         # One periodic checkpoint at 50 records, one source checkpoint, and
         # the final scan checkpoint. This used to write once per matched page.
         self.assertLessEqual(len(index_writes), 3)
+
+    def test_html_discovery_follows_alphabet_catalog_indexes(self):
+        self.wishlist = [
+            {
+                "id": "pokemon-super-mystery-dungeon-3ds",
+                "title": "Pokemon Super Mystery Dungeon",
+                "aliases": [],
+                "platform": "Nintendo3DS",
+                "distribution_type": "unspecified",
+            },
+            {
+                "id": "pokemon-gates-to-infinity-3ds",
+                "title": "Pokemon Mystery Dungeon Gates to Infinity",
+                "aliases": [],
+                "platform": "Nintendo3DS",
+                "distribution_type": "unspecified",
+            },
+            {
+                "id": "pokemon-yellow-gb",
+                "title": "Pokemon Yellow",
+                "aliases": ["Pokemon Yellow Special Pikachu Edition"],
+                "platform": "GameBoy",
+                "distribution_type": "unspecified",
+            },
+        ]
+        self.source["url"] = "https://example.test/games/browse"
+        self.sources_path.write_text(json.dumps({"sources": [self.source]}), encoding="utf-8")
+        requested = []
+
+        class FakeFetcher:
+            def __init__(self, *args, **kwargs):
+                pass
+
+            def fetch_bytes(self, url, limit, accept_html=False):
+                requested.append(url)
+                parsed = core.urllib.parse.urlsplit(url)
+                if parsed.path == "/wp-json/wp/v2/posts":
+                    raise core.SafeNetworkError("not wordpress")
+                if parsed.path in {"/robots.txt", "/sitemap.xml", "/feed/", "/rss.xml", "/feed.xml"}:
+                    raise core.SafeNetworkError("not available")
+                if parsed.path == "/games/browse":
+                    return CatalogDiscoveryTests.result(
+                        url, "text/html", b'<a href="/letter/p">P</a>',
+                    )
+                if parsed.path == "/letter/p":
+                    body = (
+                        b'<a href="/pokemon-super-mystery-dungeon/">Pokemon Super Mystery Dungeon (3DS)</a>'
+                        b'<a href="/pokemon-mystery-dungeon-gates-to-infinity/">Pokemon Mystery Dungeon: Gates to Infinity (3DS)</a>'
+                        b'<a href="/pokemon-yellow-version-special-pikachu-edition/">Pokemon Yellow Version: Special Pikachu Edition (GB)</a>'
+                    )
+                    return CatalogDiscoveryTests.result(url, "text/html", body)
+                raise core.SafeNetworkError("fixture miss")
+
+        _, summaries = self.run_scan(FakeFetcher, {
+            "catalog_cache_ttl_hours": 0,
+            "catalog_max_requests_per_source": 20,
+            "catalog_request_delay_ms": 0,
+            "catalog_request_timeout_seconds": 5,
+        })
+        index = json.loads((self.data / "catalog_index.json").read_text(encoding="utf-8"))
+        self.assertIn("https://example.test/letter/p", requested)
+        self.assertEqual(
+            {item["game_id"] for item in index["entries"] if item["match_classification"] == "exact"},
+            {item["id"] for item in self.wishlist},
+        )
+        self.assertEqual(summaries[0]["matches"], 3)
 
     def test_html_index_parser_collects_all_links_in_the_bounded_response(self):
         class NeverUseLegacyParser:
