@@ -308,9 +308,22 @@ def _identity_suffix_tokens(tokens: list[str], *, is_url: bool) -> list[str]:
 
 def _http_access_denial_status(detail: str) -> int | None:
     """Return explicit HTTP authentication/authorization denial codes."""
-    match = re.search(r"\bHTTP\s+(401|403)\b", str(detail), flags=re.IGNORECASE)
+    match = re.search(r"\\bHTTP\\s+(401|403)\\b", str(detail), flags=re.IGNORECASE)
     return int(match.group(1)) if match else None
 
+
+def _http_rate_limit_status(detail: str) -> int | None:
+    """Return an explicit HTTP rate-limit status without guessing from page text."""
+    match = re.search(r"\\bHTTP\\s+429\\b", str(detail), flags=re.IGNORECASE)
+    return 429 if match else None
+
+
+def _source_stop_requested(summary: dict[str, Any]) -> bool:
+    """Stop probing after an access denial or rate limit for this source."""
+    return bool(
+        summary.get("access_blocked_http_status")
+        or summary.get("rate_limited_http_status")
+    )
 
 def _reliable_catalog_label(value: str) -> str:
     """Reject numeric pagination/rating badges as game titles."""
@@ -1116,6 +1129,7 @@ class CatalogScanner:
             and now - _cache_fetched_at(cache_entry) <= self.cache_ttl_seconds
         ):
             summary["cache_hits"] += 1
+            summary["successful_fetches"] = summary.get("successful_fetches", 0) + 1
             return cache_entry["payload"], "cache"
 
         if summary["requests"] >= self.max_requests:
@@ -1139,12 +1153,24 @@ class CatalogScanner:
             self.cache_updates_since_checkpoint += 1
             if self.cache_updates_since_checkpoint >= self.cache_checkpoint_interval:
                 self._save_cache()
+            summary["successful_fetches"] = summary.get("successful_fetches", 0) + 1
             return payload, "network"
         except Exception as exc:
             detail = f"{type(exc).__name__}: {exc}"
-            denied_status = _http_access_denial_status(detail)
-            if denied_status is not None:
-                summary["access_blocked_http_status"] = denied_status
+            summary["request_errors"] = summary.get("request_errors", 0) + 1
+            denied_status = getattr(exc, "status_code", None) or _http_access_denial_status(detail)
+            if denied_status in {401, 403}:
+                summary["access_blocked_http_status"] = int(denied_status)
+            rate_limited_status = (
+                getattr(exc, "status_code", None)
+                if getattr(exc, "status_code", None) == 429
+                else _http_rate_limit_status(detail)
+            )
+            if rate_limited_status == 429:
+                summary["rate_limited_http_status"] = 429
+                retry_after = getattr(exc, "retry_after", None)
+                if retry_after:
+                    summary["retry_after"] = str(retry_after)[:120]
             if len(summary["errors"]) < 12:
                 summary["errors"].append(f"{self.core.safe_report_url(url)}: {detail}")
             return None, "error"
@@ -1329,6 +1355,7 @@ class CatalogScanner:
             ),
             reverse=True,
         )[:20]
+        summary["ambiguous_samples"] = summary.pop("_ambiguous_samples", [])[:20]
 
     def _match_record(
         self,
@@ -1363,6 +1390,17 @@ class CatalogScanner:
             return False
         if category == "ambiguous":
             summary["ambiguous_records"] += 1
+            samples = summary.setdefault("_ambiguous_samples", [])
+            if len(samples) < 20:
+                samples.append({
+                    "page_title": str(title or "")[:200],
+                    "page_url": self.core.safe_report_url(page_url),
+                    "candidate_wishlist_titles": [
+                        str(value)[:160] for value in classification.get("candidates", [])[:5]
+                    ],
+                    "candidate_platform": str(classification.get("candidate_platform", ""))[:80],
+                    "adapter": adapter,
+                })
             return False
         if (
             require_exact_identity
@@ -1829,7 +1867,12 @@ class CatalogScanner:
                 "_no_match_page_urls": set(),
                 "_no_match_candidate_samples_by_url": {},
                 "errors": [],
+                "request_errors": 0,
+                "successful_fetches": 0,
                 "access_blocked_http_status": None,
+                "rate_limited_http_status": None,
+                "retry_after": None,
+                "_ambiguous_samples": [],
                 "request_budget_reached": False,
                 "lead_limit_reached": False,
                 "adapters_used": [],
