@@ -5,6 +5,8 @@ import zipfile
 import zlib
 import threading
 import time
+from contextlib import redirect_stdout
+from io import StringIO
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from unittest.mock import patch
@@ -330,6 +332,30 @@ class PersistenceHardeningTests(unittest.TestCase):
             self.assertIn(value["writer"], range(4))
             self.assertIn(value["iteration"], range(10))
             self.assertEqual(list(Path(d).glob("*.tmp")), [])
+
+class MenuResilienceTests(unittest.TestCase):
+    def test_corrupt_status_summary_does_not_prevent_menu_exit(self):
+        output = StringIO()
+        with patch.object(tool, "library_root", return_value=Path("C:/NUGE/library")), \\
+             patch.object(tool, "load_json", side_effect=tool.DataFileCorruptionError("fixture corruption")), \\
+             patch("builtins.input", side_effect=["12"]):
+            with redirect_stdout(output):
+                tool.menu({"library_dir": "C:/NUGE/library"})
+        self.assertIn("Status summary unavailable", output.getvalue())
+        self.assertIn("Goodbye.", output.getvalue())
+
+    def test_menu_survives_an_action_error_and_accepts_next_action(self):
+        output = StringIO()
+        with patch.object(tool, "library_root", return_value=Path("C:/NUGE/library")), \\
+             patch.object(tool, "load_json", return_value={"candidates": []}), \\
+             patch.object(tool, "load_wishlist", return_value=[]), \\
+             patch.object(tool, "audit_library", side_effect=OSError("library drive unavailable")), \\
+             patch("builtins.input", side_effect=["7", "12"]):
+            with redirect_stdout(output):
+                tool.menu({"library_dir": "C:/NUGE/library"})
+        self.assertIn("Action failed: OSError: library drive unavailable", output.getvalue())
+        self.assertIn("Goodbye.", output.getvalue())
+
 
 class SingleInstanceLockTests(unittest.TestCase):
     def test_second_process_lock_is_rejected_until_first_releases(self):
