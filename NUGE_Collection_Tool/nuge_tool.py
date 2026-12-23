@@ -3192,16 +3192,38 @@ class SingleInstanceLock:
             self.stream = None
 
 
+def pending_discovery_count(candidates: Any) -> int:
+    """Count eligible candidates without letting malformed metadata break the menu."""
+    if not isinstance(candidates, list):
+        return 0
+    pending = 0
+    for candidate in candidates:
+        if not isinstance(candidate, dict) or candidate.get("status") != "discovered":
+            continue
+        try:
+            confidence = int(candidate.get("confidence", 0))
+        except (TypeError, ValueError, OverflowError):
+            continue
+        if confidence >= 85 and candidate.get("distribution_type") in AUTO_DISTRIBUTABLE_TYPES:
+            pending += 1
+    return pending
+
+
 def menu(config: dict[str, Any]) -> None:
     while True:
-        root = library_root(config)
-        candidates = load_json(DISCOVERIES_PATH, {"candidates": []}).get("candidates", [])
-        pending = sum(1 for c in candidates if c.get("status") == "discovered" and c.get("confidence", 0) >= 85 and c.get("distribution_type") in AUTO_DISTRIBUTABLE_TYPES)
+        try:
+            root_display = str(library_root(config))
+        except Exception as exc:
+            root_display = "<library path unavailable>"
+            print(f"Library path warning: {type(exc).__name__}: {exc}")
+        discovery_state = load_json(DISCOVERIES_PATH, {"candidates": []})
+        candidates = discovery_state.get("candidates", []) if isinstance(discovery_state, dict) else []
+        pending = pending_discovery_count(candidates)
         print("\n" + "=" * 58)
         print(" NUGE COLLECTION TOOL")
         print("=" * 58)
         print(f"Wishlist: {len(load_wishlist())} games | Pending: {pending}")
-        print(f"Library: {root}")
+        print(f"Library: {root_display}")
         print("\n  1. Add an authorized source")
         print("  2. Discover wishlist matches")
         print("  3. Download, validate and organize batch")

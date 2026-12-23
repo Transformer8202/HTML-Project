@@ -598,6 +598,16 @@ class MatchingTests(unittest.TestCase):
 
 
 class SafetyTests(unittest.TestCase):
+    def test_pending_discovery_count_ignores_malformed_candidates(self):
+        self.assertEqual(tool.pending_discovery_count([
+            {"status": "discovered", "confidence": 90, "distribution_type": "homebrew"},
+            {"status": "discovered", "confidence": "not-a-number", "distribution_type": "homebrew"},
+            {"status": "discovered", "confidence": 99, "distribution_type": "unspecified"},
+            None,
+            "invalid",
+        ]), 1)
+        self.assertEqual(tool.pending_discovery_count({"not": "a list"}), 0)
+
     def test_n64_signature_only_is_not_structural_validation(self):
         with tempfile.TemporaryDirectory() as d:
             path = Path(d) / "signature-only.z64"

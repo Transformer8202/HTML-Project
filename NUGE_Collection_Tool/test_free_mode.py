@@ -32,12 +32,37 @@ class FreeModeTests(unittest.TestCase):
             self.assertEqual(effective["free_discovery_engine"], "catalog_first")
             self.assertEqual(effective["catalog_max_requests_per_source"], 60)
             self.assertEqual(effective["catalog_failure_cache_ttl_minutes"], 60)
+            self.assertEqual(effective["catalog_cache_ttl_hours"], 72)
             self.assertNotIn("catalog_max_wp_pages", effective)
             self.assertNotIn("catalog_max_sitemap_files", effective)
             self.assertNotIn("catalog_max_index_pages", effective)
             self.assertEqual(config["max_pages_per_source"], 25)
             self.assertEqual(config["max_crawl_depth"], 2)
             self.assertTrue(config_path.is_file())
+
+    def test_free_scan_migrates_legacy_24_hour_cache_default_to_72_once(self):
+        with tempfile.TemporaryDirectory() as directory:
+            config = {"catalog_cache_ttl_hours": 24}
+            with patch.object(core, "CONFIG_PATH", Path(directory) / "config.json"), \\
+                 patch.object(free_mode, "scan_catalog_sources", return_value=(0, [])) as catalog_scan:
+                free_mode.run_free_scan(core, config)
+                self.assertEqual(config["catalog_cache_ttl_hours"], 72)
+                self.assertEqual(config["catalog_cache_ttl_migration_version"], 1)
+
+                # The migration is one-time; a later intentional user choice wins.
+                config["catalog_cache_ttl_hours"] = 24
+                free_mode.run_free_scan(core, config)
+                self.assertEqual(catalog_scan.call_args.args[1]["catalog_cache_ttl_hours"], 24)
+
+    def test_free_scan_preserves_custom_cache_ttl_during_migration(self):
+        with tempfile.TemporaryDirectory() as directory:
+            config = {"catalog_cache_ttl_hours": 96}
+            with patch.object(core, "CONFIG_PATH", Path(directory) / "config.json"), \\
+                 patch.object(free_mode, "scan_catalog_sources", return_value=(0, [])) as catalog_scan:
+                free_mode.run_free_scan(core, config)
+            self.assertEqual(config["catalog_cache_ttl_hours"], 96)
+            self.assertEqual(config["catalog_cache_ttl_migration_version"], 1)
+            self.assertEqual(catalog_scan.call_args.args[1]["catalog_cache_ttl_hours"], 96)
 
     def test_free_scan_migrates_legacy_default_budget_from_30_to_60_once(self):
         with tempfile.TemporaryDirectory() as directory:

@@ -1221,6 +1221,53 @@ class CatalogDiscoveryTests(unittest.TestCase):
         cache = json.loads((self.data / "catalog_cache.json").read_text(encoding="utf-8"))
         self.assertTrue(cache["entries"])
 
+    def test_html_index_budget_exhaustion_still_processes_later_cached_pages(self):
+        with patch.object(core, "DATA_DIR", self.data):
+            scanner = catalog.CatalogScanner(core, {
+                "catalog_cache_ttl_hours": 24,
+                "catalog_max_requests_per_source": 1,
+                "catalog_request_delay_ms": 0,
+                "catalog_request_timeout_seconds": 5,
+            })
+        root = "https://example.test/"
+        page_a = "https://example.test/letter/a/"
+        page_b = "https://example.test/letter/b/"
+        calls = []
+        root_payload = {
+            "page_title": "Catalog",
+            "links": [
+                {"href": "/letter/a/", "text": "Catalog A", "title": "", "context": ""},
+                {"href": "/letter/b/", "text": "Catalog B", "title": "", "context": ""},
+            ],
+        }
+
+        def fake_fetch(url, parser_name, parser, summary, root_host):
+            calls.append(url)
+            if url == root:
+                return root_payload, "cache"
+            if url == page_a:
+                summary["request_budget_reached"] = True
+                return None, "budget"
+            if url == page_b:
+                return {"page_title": "Catalog B", "links": []}, "cache"
+            raise AssertionError(f"Unexpected index URL: {url}")
+
+        scanner._fetch_parsed = fake_fetch
+        scanner._match_record = lambda *args, **kwargs: False
+        summary = {
+            "root_host": "example.test",
+            "matches": 0,
+            "external_urls_skipped": 0,
+            "request_budget_reached": False,
+            "access_blocked_http_status": None,
+            "rate_limited": False,
+            "html_index_pages_examined": 0,
+        }
+        self.assertFalse(scanner._html_indexes(self.source, self.wishlist, root, summary))
+        self.assertEqual(calls, [root, page_a, page_b])
+        self.assertEqual(summary["html_index_pages_examined"], 2)
+        self.assertTrue(summary["request_budget_reached"])
+
     def test_http_403_stops_fallback_adapters_and_is_reported_as_access_blocked(self):
         attempted = []
 
@@ -1340,6 +1387,13 @@ class CatalogDiscoveryTests(unittest.TestCase):
         self.assertEqual(repeated[0]["requests"], 0)
         self.assertEqual(repeated[0]["cached_failures"], 1)
         self.assertEqual(repeated[0]["status"], "scan_failed")
+
+    def test_retry_after_http_date_is_parsed_as_a_future_delay(self):
+        now = catalog.datetime(2026, 12, 23, 12, 0, 0, tzinfo=catalog.timezone.utc)
+        retry_date = "Wed, 23 Dec 2026 12:02:30 GMT"
+        self.assertEqual(catalog._retry_after_seconds(retry_date, now=now), 150)
+        self.assertEqual(catalog._retry_after_seconds("120", now=now), 120)
+        self.assertEqual(catalog._retry_after_seconds("invalid", now=now), 900)
 
     def test_dns_failure_is_scan_failed_not_no_catalog_matches(self):
         class OfflineFetcher:
@@ -1493,7 +1547,7 @@ class CatalogDiscoveryTests(unittest.TestCase):
             def fetch_bytes(self, url, limit, accept_html=False):
                 raise core.SafeNetworkError("fixture unavailable")
 
-        self.run_scan(UnavailableFetcher, {
+        _, summaries = self.run_scan(UnavailableFetcher, {
             "catalog_cache_ttl_hours": 0,
             "catalog_max_requests_per_source": 1,
             "catalog_request_delay_ms": 0,

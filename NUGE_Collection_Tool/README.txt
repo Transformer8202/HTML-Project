@@ -1,7 +1,7 @@
 NUGE COLLECTION TOOL — LIGHTWEIGHT EDITION
 =========================================
 
-CURRENT DEFAULT: FREE CATALOG MODE (V1.4.16)
+CURRENT DEFAULT: FREE CATALOG MODE (V1.4.17)
 ---------------------------------------------
 The normal Windows launcher uses a local, standard-library catalog indexer. It
 does not call the OpenAI API, read OPENAI_API_KEY, or require paid credits.
@@ -14,8 +14,13 @@ indexes and relevant nested HTML category pages are followed until their
 queues are exhausted or the shared per-source request budget is reached.
 There are no fixed page-count or extracted-anchor-count caps in these adapters.
 Each fetched response remains byte-bounded, and the default shared network
-request budget is 60 per source (configurable). Extracted metadata is cached
-for 24 hours; metadata cache writes are batched every 10 network responses, and catalog indexes every 50 matched records. Both are saved again after each source.
+request budget is 60 per source (configurable). Successful metadata is cached
+for 72 hours by default (the old 24-hour default migrates once; custom values are
+preserved). Failed endpoints are cached separately for 60 minutes by default,
+with longer retention for 404/410 and Retry-After-aware retention for HTTP 429.
+The scanner honors robots.txt Allow/Disallow rules before requesting catalog paths.
+Metadata cache writes are batched every 10 successful or failed network responses,
+and catalog indexes every 50 matched records. Both are saved again after each source.
 
 Catalog records contain title/platform metadata and the public catalog page
 URL only. They are not verified game files or download candidates. The default
@@ -24,6 +29,51 @@ files. JavaScript-only catalogs and unsupported custom APIs may still require
 manual inspection. The previous broad static crawler remains available only
 as an explicit compatibility mode by setting free_discovery_engine to
 "legacy_static" in config.json.
+
+RELIABILITY, DATA INTEGRITY AND AUDIT FIXES (V1.4.17)
+-----------------------------------------------------
+- Exact-title classification now preserves meaningful sequel numbers in URL
+  slugs and the word "Super". For example, Paper Mario 2 is not Paper Mario,
+  and Super Metroid is not Metroid. Classification is independent of wishlist
+  entry order.
+- The scanner distinguishes scan_failed and partial_scan from a genuine
+  no_catalog_matches result, reports the first error, stops on HTTP 429, and
+  honors Retry-After values. A source with only unsupported endpoints is not
+  presented as a completed no-match scan.
+- Cached sitemap/category pages continue to be inspected after the request
+  budget is reached; uncached URLs are skipped without extra requests.
+- Saved exact records are reclassified under the current classifier and kept
+  as historical evidence. Current-scan coverage is counted separately from
+  historical exact records and can use eligible cached metadata; it does not
+  claim every page was fetched live.
+- Robots.txt groups, Allow/Disallow rules, and sitemap declarations are parsed.
+  Disallowed paths are not requested. HTTP 401/403 remain hard stops.
+- Downloads and catalog responses must be complete. Content-Length mismatches,
+  incomplete HTTP bodies, and bodies exceeding the total response deadline fail.
+- N64 byte-order signatures alone are not structural verification and are
+  held from automatic import.
+- JSON state is read with UTF-8 BOM support. Malformed JSON is preserved under
+  a timestamped .corrupt-* name and causes a fail-closed error; it is never
+  silently replaced with an empty default or rotated over the .bak file.
+- The legacy wishlist merge runs once, so removing an entry no longer causes
+  it to reappear. Menu option 12 removes an entry intentionally.
+- Missing or hash-mismatched library files no longer remain false duplicates.
+  Duplicate-only archives are reported as duplicates, not quarantined.
+- CSV exports neutralize formula-leading untrusted text. Individual menu
+  action errors no longer terminate the session, and a process lock prevents
+  two copies from writing to the same data folder concurrently.
+- No paid service, new dependency, wider network permission, source
+  authorization, download eligibility, or access-control bypass was added.
+
+DATA RECOVERY SAFETY
+--------------------
+If NUGE reports damaged JSON, close the tool and keep both the original
+*.corrupt-* copy and the .bak file. The program intentionally stops rather
+than guessing which copy is authoritative. Make a separate backup before any
+manual repair. Restore a known-good copy only after verifying its contents;
+do not delete the data folder, catalog cache/index, reports, wishlist, config,
+or library manifest to work around the error.
+
 
 ALPHABETICAL CATALOG INDEXES (V1.4.16)
 ---------------------------------------

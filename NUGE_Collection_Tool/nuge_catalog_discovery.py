@@ -19,6 +19,7 @@ import time
 import urllib.parse
 import xml.etree.ElementTree as ET
 from datetime import datetime, timezone
+from email.utils import parsedate_to_datetime
 from html.parser import HTMLParser
 from pathlib import Path
 from typing import Any, Callable
@@ -319,6 +320,29 @@ def _http_access_denial_status(detail: str) -> int | None:
 def _retry_after_value(detail: str) -> str:
     match = re.search(r"\bRetry-After:\s*([^;\r\n]+)", str(detail), flags=re.IGNORECASE)
     return match.group(1).strip() if match else ""
+
+
+def _retry_after_seconds(value: str, now: datetime | None = None) -> int:
+    """Convert Retry-After delta-seconds or HTTP-date to a bounded delay."""
+    raw = str(value or "").strip()
+    if not raw:
+        return 900
+    try:
+        seconds = float(raw)
+    except (TypeError, ValueError, OverflowError):
+        try:
+            retry_at = parsedate_to_datetime(raw)
+            if retry_at.tzinfo is None:
+                retry_at = retry_at.replace(tzinfo=timezone.utc)
+            current = now or datetime.now(timezone.utc)
+            if current.tzinfo is None:
+                current = current.replace(tzinfo=timezone.utc)
+            seconds = (retry_at - current).total_seconds()
+        except (TypeError, ValueError, OverflowError):
+            return 900
+    if not math.isfinite(seconds):
+        return 900
+    return max(1, min(604800, int(math.ceil(seconds))))
 
 
 def _reliable_catalog_label(value: str) -> str:
@@ -1270,10 +1294,7 @@ class CatalogScanner:
                 failure_ttl = self.failure_cache_ttl_seconds
                 retry_after = _retry_after_value(detail)
                 if status_code == 429:
-                    try:
-                        failure_ttl = max(1, min(604800, int(float(retry_after)))) if retry_after else 900
-                    except (TypeError, ValueError, OverflowError):
-                        failure_ttl = 900
+                    failure_ttl = _retry_after_seconds(retry_after)
                 elif status_code in {404, 410}:
                     failure_ttl = max(failure_ttl, 86400)
                 if failure_ttl > 0:

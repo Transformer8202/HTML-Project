@@ -20,7 +20,7 @@ from typing import Any
 
 FREE_DEFAULTS = {
     "free_discovery_engine": "catalog_first",
-    "catalog_cache_ttl_hours": 24,
+    "catalog_cache_ttl_hours": 72,
     "catalog_failure_cache_ttl_minutes": 60,
     "catalog_max_requests_per_source": 60,
     "catalog_max_leads_per_source": 500,
@@ -49,6 +49,17 @@ def scan_catalog_sources(core: Any, config: dict[str, Any]) -> tuple[int, list[d
 def run_free_scan(core: Any, config: dict[str, Any]) -> tuple[int, list[dict[str, Any]]]:
     """Run catalog-first discovery by default; never import/call the paid AI agent."""
     changed = False
+    # Upgrade only known old defaults once. Any non-default user setting remains
+    # untouched, and settings can be changed normally after the marker is saved.
+    cache_migration_key = "catalog_cache_ttl_migration_version"
+    cache_migration_version = _bounded_int(config.get(cache_migration_key), 0, 0, 1)
+    if cache_migration_version < 1:
+        previous_ttl = config.get("catalog_cache_ttl_hours")
+        if previous_ttl is None or _bounded_int(previous_ttl, 24, 0, 720) == 24:
+            config["catalog_cache_ttl_hours"] = 72
+        config[cache_migration_key] = 1
+        changed = True
+
     # v1.4.4 persisted the old 30-request default into config.json. Migrate
     # that legacy default to 60 once, but preserve custom budgets and allow the
     # user to set 30 again after the migration marker is written.
@@ -95,8 +106,9 @@ def run_free_scan(core: Any, config: dict[str, Any]) -> tuple[int, list[dict[str
         "and a small number of relevant HTML index pages."
     )
     print(
-        "Successful metadata is cached for 24 hours; failed endpoints are cached for "
-        "60 minutes by default (with longer negative caching for not-found endpoints). "
+        "Successful metadata is cached for 72 hours to support scans spaced across multiple days; "
+        "failed endpoints are cached for 60 minutes by default (with longer negative caching "
+        "for not-found endpoints). "
         "Each source is checkpointed, and the scanner does not recursively crawl the "
         "site's entire link graph."
     )
