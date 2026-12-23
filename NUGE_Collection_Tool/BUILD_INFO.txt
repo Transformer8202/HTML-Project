@@ -12,8 +12,9 @@ V1.4.10 — CATALOG SCAN PERFORMANCE
   every retained candidate still uses the original exact/variant/related/
   supporting/platform classification rules. Common-word-only aliases remain
   on an always-check path to avoid false negatives.
-- Catalog index writes are batched every 50 matched records and at source/final
-  checkpoints, avoiding repeated full-file rewrites for every page reference.
+- Metadata-cache writes are batched every 10 network responses; catalog-index
+  writes are batched every 50 matched records. Both are flushed at source/final
+  checkpoints, avoiding repeated full-file rewrites for every item.
 - No source adapters, request budgets, sitemap URLs, cache schema, index schema,
   or download behavior were removed or weakened.
 
