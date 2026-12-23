@@ -875,6 +875,10 @@ class CatalogDiscoveryTests(unittest.TestCase):
             def fetch_bytes(self, url, limit, accept_html=False):
                 requests.append(url)
                 parsed = core.urllib.parse.urlsplit(url)
+                if parsed.path == "/robots.txt":
+                    return CatalogDiscoveryTests.result(
+                        url, "text/plain", b"User-agent: *\\nAllow: /\\n",
+                    )
                 if parsed.path != "/wp-json/wp/v2/posts":
                     raise core.SafeNetworkError("fixture miss")
                 page = int(core.urllib.parse.parse_qs(parsed.query)["page"][0])
@@ -892,7 +896,7 @@ class CatalogDiscoveryTests(unittest.TestCase):
 
         _, summaries = self.run_scan(FakeFetcher, {
             "catalog_cache_ttl_hours": 0,
-            "catalog_max_wp_pages": 1,  # Legacy page-limit setting is ignored.
+            "catalog_max_wp_pages": 1,
             "catalog_max_requests_per_source": 20,
             "catalog_request_delay_ms": 0,
             "catalog_request_timeout_seconds": 5,
@@ -901,8 +905,10 @@ class CatalogDiscoveryTests(unittest.TestCase):
         pages_requested = [
             int(core.urllib.parse.parse_qs(core.urllib.parse.urlsplit(url).query)["page"][0])
             for url in requests
+            if core.urllib.parse.urlsplit(url).path == "/wp-json/wp/v2/posts"
         ]
         self.assertEqual(pages_requested, list(range(1, 10)))
+        self.assertEqual(summary["requests"], 10)
         self.assertEqual(summary["wordpress_records_examined"], 9)
         self.assertEqual(summary["matches"], 2)
         self.assertFalse(summary["wordpress_pages_truncated"])
@@ -917,6 +923,10 @@ class CatalogDiscoveryTests(unittest.TestCase):
 
             def fetch_bytes(self, url, limit, accept_html=False):
                 parsed = core.urllib.parse.urlsplit(url)
+                if parsed.path == "/robots.txt":
+                    return CatalogDiscoveryTests.result(
+                        url, "text/plain", b"User-agent: *\\nAllow: /\\n",
+                    )
                 if parsed.path != "/wp-json/wp/v2/posts":
                     raise core.SafeNetworkError("fixture miss")
                 page = int(core.urllib.parse.parse_qs(parsed.query)["page"][0])
@@ -935,13 +945,13 @@ class CatalogDiscoveryTests(unittest.TestCase):
 
         _, summaries = self.run_scan(FakeFetcher, {
             "catalog_cache_ttl_hours": 0,
-            "catalog_max_requests_per_source": 3,
+            "catalog_max_requests_per_source": 4,
             "catalog_request_delay_ms": 0,
             "catalog_request_timeout_seconds": 5,
         })
         summary = summaries[0]
         self.assertEqual(requested_pages, [1, 2, 3])
-        self.assertEqual(summary["requests"], 3)
+        self.assertEqual(summary["requests"], 4)
         self.assertTrue(summary["wordpress_pages_truncated"])
         self.assertTrue(summary["request_budget_reached"])
 
@@ -955,6 +965,10 @@ class CatalogDiscoveryTests(unittest.TestCase):
             def fetch_bytes(self, url, limit, accept_html=False):
                 requests.append(url)
                 parsed = core.urllib.parse.urlsplit(url)
+                if parsed.path == "/robots.txt":
+                    return CatalogDiscoveryTests.result(
+                        url, "text/plain", b"User-agent: *\\nAllow: /\\n",
+                    )
                 if parsed.path == "/wp-json/wp/v2/posts":
                     page = int(core.urllib.parse.parse_qs(parsed.query)["page"][0])
                     items = [
@@ -979,7 +993,9 @@ class CatalogDiscoveryTests(unittest.TestCase):
                         }
                     ]
                     headers = {"x-wp-totalpages": "2"}
-                    return CatalogDiscoveryTests.result(url, "application/json", json.dumps(items).encode(), headers)
+                    return CatalogDiscoveryTests.result(
+                        url, "application/json", json.dumps(items).encode(), headers,
+                    )
                 raise core.SafeNetworkError("fixture miss")
 
         _, summaries = self.run_scan(FakeFetcher)
@@ -988,8 +1004,7 @@ class CatalogDiscoveryTests(unittest.TestCase):
         self.assertEqual(titles, {"Pokemon Red", "Pokemon Blue"})
         self.assertEqual(summaries[0]["wordpress_records_examined"], 3)
         self.assertEqual(summaries[0]["matches"], 2)
-        self.assertEqual(len(requests), 2)
-        # The index stores listing page URLs, never direct binary download URLs.
+        self.assertEqual(len(requests), 3)
         self.assertTrue(all(url.endswith("/") for item in index["entries"] for url in item["page_urls"]))
         self.assertTrue(all(item["status"] == "catalog_only" for item in index["entries"]))
 
