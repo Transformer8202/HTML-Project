@@ -808,6 +808,49 @@ class SafetyTests(unittest.TestCase):
         with self.assertRaises(tool.SafeNetworkError):
             tool.resolve_public_ips("127.0.0.1", 80)
 
+    def test_special_ip_ranges_and_ipv4_mapped_ipv6_are_blocked(self):
+        hosts = (
+            "0.0.0.0",
+            "10.1.2.3",
+            "100.64.0.1",
+            "127.0.0.1",
+            "169.254.10.20",
+            "172.16.0.1",
+            "192.168.1.1",
+            "192.0.2.1",
+            "198.51.100.1",
+            "203.0.113.1",
+            "224.0.0.1",
+            "240.0.0.1",
+            "::",
+            "::1",
+            "::ffff:127.0.0.1",
+            "fc00::1",
+            "fe80::1",
+            "ff02::1",
+            "2001:db8::1",
+        )
+        for host in hosts:
+            with self.subTest(host=host):
+                with self.assertRaises(tool.SafeNetworkError):
+                    tool.resolve_public_ips(host, 443)
+
+    def test_dns_resolution_rejects_a_mixed_public_and_private_answer_set(self):
+        public = ("AF_INET", "SOCK_STREAM", 6, "", ("8.8.8.8", 443))
+        private = ("AF_INET", "SOCK_STREAM", 6, "", ("127.0.0.1", 443))
+        with patch("nuge_tool.socket.getaddrinfo", return_value=[public, private]):
+            with self.assertRaises(tool.SafeNetworkError):
+                tool.resolve_public_ips("mixed.example.test", 443)
+
+    def test_dns_resolution_accepts_only_public_addresses(self):
+        first = ("AF_INET", "SOCK_STREAM", 6, "", ("8.8.8.8", 443))
+        second = ("AF_INET", "SOCK_STREAM", 6, "", ("1.1.1.1", 443))
+        with patch("nuge_tool.socket.getaddrinfo", return_value=[first, second]):
+            self.assertEqual(
+                tool.resolve_public_ips("public.example.test", 443),
+                ["8.8.8.8", "1.1.1.1"],
+            )
+
     def test_zip_slip_rejected(self):
         with tempfile.TemporaryDirectory() as d:
             root = Path(d)
