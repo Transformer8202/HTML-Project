@@ -1066,6 +1066,9 @@ class CatalogScanner:
         if not isinstance(self.cache_state, dict) or not isinstance(self.cache_state.get("entries"), dict):
             self.cache_state = {"schema": CACHE_SCHEMA, "entries": {}}
         self.cache = self.cache_state["entries"]
+        self.failure_cache = self.cache_state.get("failures", {})
+        if not isinstance(self.failure_cache, dict):
+            self.failure_cache = {}
         self.index_state = core.load_json(self.index_path, {"schema": INDEX_SCHEMA, "entries": []})
         if not isinstance(self.index_state, dict) or not isinstance(self.index_state.get("entries"), list):
             self.index_state = {"schema": INDEX_SCHEMA, "entries": []}
@@ -1149,6 +1152,7 @@ class CatalogScanner:
             "schema": CACHE_SCHEMA,
             "updated_at": self.core.now_iso(),
             "entries": self.cache,
+            "failures": self.failure_cache,
         })
         self.cache_updates_since_checkpoint = 0
 
@@ -1169,8 +1173,15 @@ class CatalogScanner:
         summary: dict[str, Any],
         root_host: str,
     ) -> tuple[dict[str, Any] | None, str]:
-        cache_entry = self.cache.get(url)
         now = time.time()
+        parsed_path = urllib.parse.urlsplit(url).path.casefold()
+        robots_policy = summary.get("_robots_policy")
+        if parsed_path != "/robots.txt" and isinstance(robots_policy, dict):
+            if _robots_disallows(robots_policy, url):
+                summary["robots_disallowed_urls"] += 1
+                return None, "robots_disallowed"
+
+        cache_entry = self.cache.get(url)
         if (
             self.cache_ttl_seconds > 0
             and isinstance(cache_entry, dict)
@@ -1180,7 +1191,28 @@ class CatalogScanner:
             and now - _cache_fetched_at(cache_entry) <= self.cache_ttl_seconds
         ):
             summary["cache_hits"] += 1
+            summary["successful_responses"] += 1
             return cache_entry["payload"], "cache"
+
+        failed = self.failure_cache.get(url)
+        try:
+            retry_until = float(failed.get("retry_until", 0) or 0) if isinstance(failed, dict) else 0.0
+        except (TypeError, ValueError, OverflowError):
+            retry_until = 0.0
+        if isinstance(failed, dict) and failed.get("parser") == parser_name and retry_until > now:
+            summary["cached_errors"] += 1
+            cached_status = failed.get("status_code")
+            if cached_status in {401, 403}:
+                summary["access_blocked_http_status"] = cached_status
+            if cached_status == 429:
+                summary["rate_limited"] = True
+                summary["retry_after_seconds"] = max(0, int(retry_until - now))
+            detail = str(failed.get("error", "Previous request failed; retry is temporarily deferred."))
+            if len(summary["errors"]) < 12:
+                summary["errors"].append(f"{self.core.safe_report_url(url)}: cached failure: {detail}")
+            return None, "cached_error"
+        elif failed:
+            self.failure_cache.pop(url, None)
 
         if summary["requests"] >= self.max_requests:
             summary["request_budget_reached"] = True
@@ -1200,15 +1232,50 @@ class CatalogScanner:
                 "fetched_at": now,
                 "payload": payload,
             }
+            self.failure_cache.pop(url, None)
+            summary["successful_responses"] += 1
             self.cache_updates_since_checkpoint += 1
             if self.cache_updates_since_checkpoint >= self.cache_checkpoint_interval:
                 self._save_cache()
             return payload, "network"
         except Exception as exc:
             detail = f"{type(exc).__name__}: {exc}"
-            denied_status = _http_access_denial_status(detail)
+            status_code = getattr(exc, "status_code", None)
+            if status_code is None:
+                status_match = re.search(r"\bHTTP\s+(\d{3})\b", detail, flags=re.IGNORECASE)
+                status_code = int(status_match.group(1)) if status_match else None
+            denied_status = status_code if status_code in {401, 403} else _http_access_denial_status(detail)
             if denied_status is not None:
                 summary["access_blocked_http_status"] = denied_status
+            retry_seconds = 300
+            if status_code == 429:
+                summary["rate_limited"] = True
+                retry_seconds = 900
+                retry_after = getattr(exc, "retry_after", None)
+                if retry_after:
+                    try:
+                        retry_seconds = max(0, float(retry_after))
+                    except (TypeError, ValueError, OverflowError):
+                        try:
+                            retry_date = email.utils.parsedate_to_datetime(str(retry_after))
+                            if retry_date.tzinfo is None:
+                                retry_date = retry_date.replace(tzinfo=timezone.utc)
+                            retry_seconds = max(0, retry_date.timestamp() - now)
+                        except (TypeError, ValueError, OverflowError):
+                            retry_seconds = 900
+                summary["retry_after_seconds"] = int(retry_seconds)
+            elif denied_status in {401, 403}:
+                retry_seconds = 3600
+            self.failure_cache[url] = {
+                "parser": parser_name,
+                "failed_at": now,
+                "retry_until": now + retry_seconds,
+                "status_code": status_code or denied_status,
+                "error": detail[:500],
+            }
+            self.cache_updates_since_checkpoint += 1
+            if self.cache_updates_since_checkpoint >= self.cache_checkpoint_interval:
+                self._save_cache()
             if len(summary["errors"]) < 12:
                 summary["errors"].append(f"{self.core.safe_report_url(url)}: {detail}")
             return None, "error"
