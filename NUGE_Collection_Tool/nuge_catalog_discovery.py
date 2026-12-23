@@ -1231,6 +1231,8 @@ class CatalogScanner:
         ):
             summary["cache_hits"] += 1
             summary["successful_fetches"] = summary.get("successful_fetches", 0) + 1
+            if url != summary.get("_robots_url"):
+                summary["catalog_successful_fetches"] = summary.get("catalog_successful_fetches", 0) + 1
             return cache_entry["payload"], "cache"
 
         if summary["requests"] >= self.max_requests:
@@ -1255,6 +1257,8 @@ class CatalogScanner:
             if self.cache_updates_since_checkpoint >= self.cache_checkpoint_interval:
                 self._save_cache()
             summary["successful_fetches"] = summary.get("successful_fetches", 0) + 1
+            if url != summary.get("_robots_url"):
+                summary["catalog_successful_fetches"] = summary.get("catalog_successful_fetches", 0) + 1
             return payload, "network"
         except Exception as exc:
             detail = f"{type(exc).__name__}: {exc}"
@@ -2118,6 +2122,8 @@ class CatalogScanner:
                 "errors": [],
                 "request_errors": 0,
                 "successful_fetches": 0,
+                "catalog_successful_fetches": 0,
+                "_robots_url": "",
                 "http_not_found_responses": 0,
                 "robots_fetch_failed": False,
                 "_robots_checked": False,
@@ -2149,6 +2155,7 @@ class CatalogScanner:
             self.fetcher = self._make_fetcher(root_host)
             try:
                 robots_url = urllib.parse.urljoin(origin, "robots.txt")
+                summary["_robots_url"] = robots_url
                 robots_payload, _ = self._fetch_parsed(
                     robots_url, "robots_sitemaps_v2", _parse_robots,
                     summary, summary["root_host"],
@@ -2238,9 +2245,10 @@ class CatalogScanner:
             summary.pop("_robots_payload", None)
             summary.pop("_robots_checked", None)
             summary.pop("_robots_rules", None)
+            summary.pop("_robots_url", None)
             if summary["access_blocked_http_status"]:
                 summary["status"] = (
-                    "partial_scan" if summary["successful_fetches"] else "access_blocked"
+                    "partial_scan" if summary["catalog_successful_fetches"] else "access_blocked"
                 )
                 summary["diagnosis"] = (
                     f"The source returned HTTP {summary['access_blocked_http_status']}. "
@@ -2250,7 +2258,7 @@ class CatalogScanner:
                 )
             elif summary["rate_limited_http_status"] == 429:
                 summary["status"] = (
-                    "partial_scan" if summary["successful_fetches"] else "scan_failed"
+                    "partial_scan" if summary["catalog_successful_fetches"] else "scan_failed"
                 )
                 retry_note = (
                     f" Retry-After: {summary['retry_after']}."
@@ -2265,7 +2273,7 @@ class CatalogScanner:
                 summary["requests"] and not summary["successful_fetches"]
             ):
                 summary["status"] = (
-                    "partial_scan" if summary["successful_fetches"] else "scan_failed"
+                    "partial_scan" if summary["catalog_successful_fetches"] else "scan_failed"
                 )
                 first_error = summary["errors"][0] if summary["errors"] else (
                     f"All {summary['http_not_found_responses']} probed endpoint(s) returned HTTP 404/410."
