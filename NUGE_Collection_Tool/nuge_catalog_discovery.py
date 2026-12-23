@@ -1869,6 +1869,9 @@ class CatalogScanner:
         matched = False
         for suffix in ("feed/", "rss.xml", "feed.xml"):
             url = urllib.parse.urljoin(origin, suffix)
+            if not _robots_url_allowed(url, summary.get("_robots_rules", [])):
+                summary["robots_disallowed_urls"] += 1
+                continue
             payload, _ = self._fetch_parsed(url, "rss_atom_v2", lambda result: _parse_feed(result, self.core), summary, summary["root_host"])
             if _source_stop_requested(summary):
                 break
