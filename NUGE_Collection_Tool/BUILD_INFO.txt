@@ -1,9 +1,22 @@
 NUGE COLLECTION TOOL — LIGHTWEIGHT EDITION
 =========================================
-Version: 1.4.9
+Version: 1.4.10
 Build date: 2026-12-23
 Runtime: Python 3.11+ standard library only
 Interface: Interactive Windows terminal menu
+
+V1.4.10 — CATALOG SCAN PERFORMANCE
+---------------------------------
+- Added a conservative wishlist-token prefilter before the existing full page
+  identity classifier. Candidate selection cannot create a match by itself;
+  every retained candidate still uses the original exact/variant/related/
+  supporting/platform classification rules. Common-word-only aliases remain
+  on an always-check path to avoid false negatives.
+- Metadata-cache writes are batched every 10 network responses; catalog-index
+  writes are batched every 50 matched records. Both are flushed at source/final
+  checkpoints, avoiding repeated full-file rewrites for every item.
+- No source adapters, request budgets, sitemap URLs, cache schema, index schema,
+  or download behavior were removed or weakened.
 
 Historical changes in 1.2.0:
 - Added local IPS, BPS, and UPS patch application for base game files supplied

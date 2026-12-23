@@ -1,7 +1,7 @@
 NUGE COLLECTION TOOL — LIGHTWEIGHT EDITION
 =========================================
 
-CURRENT DEFAULT: FREE CATALOG MODE (V1.4.9)
+CURRENT DEFAULT: FREE CATALOG MODE (V1.4.10)
 ---------------------------------------------
 The normal Windows launcher uses a local, standard-library catalog indexer. It
 does not call the OpenAI API, read OPENAI_API_KEY, or require paid credits.
@@ -15,7 +15,7 @@ queues are exhausted or the shared per-source request budget is reached.
 There are no fixed page-count or extracted-anchor-count caps in these adapters.
 Each fetched response remains byte-bounded, and the default shared network
 request budget is 60 per source (configurable). Extracted metadata is cached
-for 24 hours and results are checkpointed after each source.
+for 24 hours; metadata cache writes are batched every 10 network responses, and catalog indexes every 50 matched records. Both are saved again after each source.
 
 Catalog records contain title/platform metadata and the public catalog page
 URL only. They are not verified game files or download candidates. The default
@@ -25,6 +25,17 @@ manual inspection. The previous broad static crawler remains available only
 as an explicit compatibility mode by setting free_discovery_engine to
 "legacy_static" in config.json.
 
+
+PERFORMANCE WITHOUT MATCH-QUALITY TRADEOFFS
+----------------------------------------
+- A conservative wishlist-token prefilter narrows the possible titles for each
+  catalog page before running the existing full identity, edition, and platform
+  classifier. It does not accept a match on token overlap alone.
+- Metadata-cache writes are batched every 10 network responses; catalog-index
+  writes are batched every 50 matched page records. Both are flushed at every
+  source boundary instead of rewriting their complete JSON files per item.
+- Source traversal, the 60-request default, response-size bounds, exact-match
+  rules, variant detection, and platform checks are unchanged.
 
 A minimalist Windows command-line utility. No desktop app, local web server,
 Edge window, browser automation, or third-party Python packages.

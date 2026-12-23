@@ -1,11 +1,10 @@
-NUGE COLLECTION TOOL v1.4.9 UPDATE
+NUGE COLLECTION TOOL v1.4.10 UPDATE
 ====================================
 
 1. Close the running NUGE Collection Tool.
-2. Replace these three program files in E:\ROM_Downloader\NUGE_Collection_Tool:
+2. Replace these two program files in E:\ROM_Downloader\NUGE_Collection_Tool:
    - nuge_free_mode.py
    - nuge_catalog_discovery.py
-   - Run_NUGE_Collection_Tool.bat
 3. Optional documentation/test files to update:
    - README.txt
    - BUILD_INFO.txt
@@ -16,11 +15,21 @@ NUGE COLLECTION TOOL v1.4.9 UPDATE
    saved sources, wishlist, discovery history, catalog index/cache, reports,
    and library settings.
 5. Keep E:\ROM_Downloader\NUGE_Game_Wishlist.json in place.
-6. Launch Run_NUGE_Collection_Tool.bat and confirm the header reports v1.4.9.
+6. Launch Run_NUGE_Collection_Tool.bat and confirm the header reports v1.4.10.
 7. Run option 2 to rebuild catalog classifications. No cache reset is needed.
 
 WHAT CHANGED
 ------------
+- A conservative wishlist-token prefilter narrows the titles considered for
+  each catalog page; the existing full classifier still decides every match.
+- Metadata cache is written every 10 network responses; the catalog index is
+  written every 50 matched page records. Both are flushed at source boundaries
+  and at the end, instead of being rewritten after every individual result.
+- Match-quality rules, source traversal, the 60-request default, cache/index
+  schemas, and download behavior are unchanged.
+- No cache or index reset is needed. Existing sources, wishlist, catalog
+  references, reports, discovery history, and library data are preserved.
+
 - Guides, cheats and add-on pages are supporting references rather than primary
   game matches or platform mismatches. Their underlying title/platform
   relationship is retained in each record.
