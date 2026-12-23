@@ -360,6 +360,14 @@ class MenuRecoveryTests(unittest.TestCase):
         self.assertIn("fixture failure", output.getvalue())
 
 
+class ArchiveResultClassificationTests(unittest.TestCase):
+    def test_duplicate_only_archive_is_not_reported_as_quarantined(self):
+        self.assertEqual(tool.archive_batch_status(0, 3, 3), "duplicate")
+        self.assertEqual(tool.archive_batch_status(1, 2, 3), "imported")
+        self.assertEqual(tool.archive_batch_status(0, 0, 0), "quarantined")
+        self.assertEqual(tool.archive_batch_status(0, 1, 3), "quarantined")
+
+
 class ArchiveTests(unittest.TestCase):
     def test_valid_zip_member_is_extracted_for_validation(self):
         with tempfile.TemporaryDirectory() as d:
