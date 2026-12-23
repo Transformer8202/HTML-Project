@@ -1235,6 +1235,80 @@ class CatalogDiscoveryTests(unittest.TestCase):
         cache = json.loads((self.data / "catalog_cache.json").read_text(encoding="utf-8"))
         self.assertTrue(cache["entries"])
 
+    def test_robots_parser_and_catalog_scan_respect_disallow_with_allow_override(self):
+        robots_result = self.result(
+            "https://example.test/robots.txt",
+            "text/plain",
+            (
+                b"User-agent: *\\n"
+                b"Disallow: /private/\\n"
+                b"Allow: /private/visible/\\n"
+                b"Sitemap: https://example.test/sitemap.xml\\n"
+                b"User-agent: OtherBot\\n"
+                b"Disallow: /\\n"
+            ),
+        )
+        parsed_robots = catalog._parse_robots(robots_result)
+        self.assertEqual(parsed_robots["sitemaps"], ["https://example.test/sitemap.xml"])
+        self.assertEqual(
+            parsed_robots["rules"],
+            [
+                {"directive": "disallow", "path": "/private/"},
+                {"directive": "allow", "path": "/private/visible/"},
+            ],
+        )
+        self.assertFalse(catalog._robots_url_allowed(
+            "https://example.test/private/pokemon-red/", parsed_robots["rules"],
+        ))
+        self.assertTrue(catalog._robots_url_allowed(
+            "https://example.test/private/visible/pokemon-blue/", parsed_robots["rules"],
+        ))
+        self.assertTrue(catalog._robots_url_allowed(
+            "https://example.test/pokemon-red/", parsed_robots["rules"],
+        ))
+
+        class RobotsAwareFetcher:
+            def __init__(self, *args, **kwargs):
+                pass
+
+            def fetch_bytes(self, url, limit, accept_html=False):
+                parsed = core.urllib.parse.urlsplit(url)
+                if parsed.path == "/wp-json/wp/v2/posts":
+                    return CatalogDiscoveryTests.result(
+                        url, "application/json", b"[]",
+                        {"x-wp-totalpages": "1"},
+                    )
+                if parsed.path == "/robots.txt":
+                    return robots_result
+                if parsed.path == "/sitemap.xml":
+                    xml = (
+                        "<urlset>"
+                        "<url><loc>https://example.test/private/pokemon-red/</loc></url>"
+                        "<url><loc>https://example.test/private/visible/pokemon-blue/</loc></url>"
+                        "</urlset>"
+                    ).encode()
+                    return CatalogDiscoveryTests.result(url, "application/xml", xml)
+                if parsed.path in {"/feed/", "/rss.xml", "/feed.xml"}:
+                    raise core.SafeNetworkError("no feed")
+                if parsed.path == "/":
+                    return CatalogDiscoveryTests.result(url, "text/html", b"<html></html>")
+                raise AssertionError(f"Robots-disallowed or unexpected URL was requested: {url}")
+
+        _, summaries = self.run_scan(RobotsAwareFetcher, {
+            "catalog_cache_ttl_hours": 0,
+            "catalog_max_requests_per_source": 20,
+            "catalog_request_delay_ms": 0,
+            "catalog_request_timeout_seconds": 5,
+        })
+        index = json.loads((self.data / "catalog_index.json").read_text(encoding="utf-8"))
+        exact_titles = {
+            item["game_title"]
+            for item in index["entries"]
+            if item.get("match_classification") == "exact"
+        }
+        self.assertEqual(exact_titles, {"Pokemon Blue"})
+        self.assertEqual(summaries[0]["robots_disallowed_urls"], 1)
+
     def test_http_403_stops_fallback_adapters_and_is_reported_as_access_blocked(self):
         attempted = []
 
