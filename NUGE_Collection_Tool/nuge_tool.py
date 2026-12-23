@@ -1057,7 +1057,8 @@ def discover_source(source: dict[str, Any], wishlist: list[dict[str, Any]], conf
     except ValueError as exc:
         return [], {"source": safe_report_url(root), "status": "failed",
                     "reason": f"Invalid source URL: {type(exc).__name__}: {exc}"}
-    if root_parts.scheme not in {"http", "https"} or not root_host or root_parts.username or root_parts.password:
+    if (root_parts.scheme not in {"http", "https"} or not root_host or root_parts.username
+            or root_parts.password or has_sensitive_query(root)):
         return [], {"source": safe_report_url(root), "status": "failed",
                     "reason": "Source URL must be an absolute HTTP(S) URL without embedded credentials."}
     if hasattr(fetcher, "set_allowed_hosts"):

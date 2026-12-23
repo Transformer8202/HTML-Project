@@ -231,6 +231,14 @@ class PersistenceHardeningTests(unittest.TestCase):
         stamps = {tool.report_stamp() for _ in range(20)}
         self.assertEqual(len(stamps), 20)
 
+    def test_load_json_falls_back_to_backup_after_invalid_utf8(self):
+        with tempfile.TemporaryDirectory() as d:
+            path = Path(d) / "state.json"
+            path.write_bytes(b"\xff\xfe\x80")
+            backup = path.with_suffix(path.suffix + ".bak")
+            backup.write_text('{"preserved": true}', encoding="utf-8")
+            self.assertEqual(tool.load_json(path, {}), {"preserved": True})
+
     def test_atomic_json_writes_use_unique_temporary_files(self):
         with tempfile.TemporaryDirectory() as d:
             path = Path(d) / "state.json"
@@ -277,6 +285,23 @@ class ArchiveTests(unittest.TestCase):
         found, summary = tool.discover_source(source, [{"title": "Example Game", "aliases": []}], {}, tool.SafeFetcher())
         self.assertEqual(found, [])
         self.assertEqual(summary["status"], "blocked")
+
+    def test_sensitive_source_url_is_rejected_before_fetching(self):
+        class NeverFetcher:
+            def set_allowed_hosts(self, hosts):
+                raise AssertionError("Sensitive source URL must be rejected before fetch setup.")
+            def fetch_bytes(self, *args, **kwargs):
+                raise AssertionError("Sensitive source URL must not be fetched.")
+        source = {
+            "id": "private", "url": "https://example.test/?access_token=secret",
+            "authorized_by_user": True,
+        }
+        found, summary = tool.discover_source(
+            source, [{"title": "Example Game", "aliases": []}], {}, NeverFetcher(),
+        )
+        self.assertEqual(found, [])
+        self.assertEqual(summary["status"], "failed")
+        self.assertIn("HTTP(S)", summary["reason"])
 
 
 class ArchiveBatchIdentityTests(unittest.TestCase):
@@ -594,7 +619,7 @@ class LocalEndToEndTests(unittest.TestCase):
                     discoveries_file = work_root / "discoveries.json"
                     sources_file = work_root / "sources.json"
                     wishlist_file = work_root / "wishlist.json"
-                    candidates[0]["id"] = "../../outside-directory/escape"
+                    candidates[0]["id"] = f"../../{work_root.name}/escape"
                     candidates[0]["distribution_type"] = "unspecified"
                     discoveries_file.write_text(__import__("json").dumps({"candidates": candidates}), encoding="utf-8")
                     sources_file.write_text(__import__("json").dumps({"sources": [source]}), encoding="utf-8")
@@ -619,6 +644,7 @@ class LocalEndToEndTests(unittest.TestCase):
                     saved = __import__("json").loads(discoveries_file.read_text(encoding="utf-8"))
                     self.assertEqual(saved["candidates"][0]["status"], "imported")
                     self.assertEqual(list(staging.iterdir()), [])
+                    self.assertFalse((work_root / "escape.part.gba").exists())
                     self.assertTrue((library / tool.MANIFEST_NAME).is_file())
                     self.assertTrue(list(reports.glob("batch_*.txt")))
 
