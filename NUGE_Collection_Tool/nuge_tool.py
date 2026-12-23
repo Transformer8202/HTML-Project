@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
 """NUGE Collection Tool — a small, local-first ROM library utility.
 
-This tool supports discovery of direct downloadable game files from user-approved
-sources and organization of locally held game images. It does not execute files,
-bypass access controls, or treat a filename/extension as proof of validity.
+Default catalog discovery records public metadata references only. Separate
+legacy/authorized workflows may process eligible distributable content and
+locally held images. The tool does not bypass access controls or treat a
+filename/extension as proof of validity.
 """
 from __future__ import annotations
 
