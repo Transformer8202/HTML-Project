@@ -70,6 +70,29 @@ class CatalogDiscoveryTests(unittest.TestCase):
                     "catalog_request_timeout_seconds": 5,
                 })
 
+    def test_page_type_uses_selected_alias_not_last_wishlist_entry(self):
+        pokemon_yellow = {
+            "id": "pokemon-yellow", "title": "Pokemon Yellow",
+            "aliases": [], "platform": "GameBoy",
+        }
+        unrelated_last_entry = {
+            "id": "super-mario-world", "title": "Super Mario World",
+            "aliases": [], "platform": "SuperNintendo",
+        }
+        page = ("Pokemon Yellow", "https://example.test/pokemon-yellow/")
+        first_order = catalog.classify_catalog_page(
+            core, [pokemon_yellow, unrelated_last_entry], *page,
+        )
+        reversed_order = catalog.classify_catalog_page(
+            core, [unrelated_last_entry, pokemon_yellow], *page,
+        )
+        for result in (first_order, reversed_order):
+            self.assertEqual(result["classification"], "exact")
+            self.assertEqual(result["game"]["id"], "pokemon-yellow")
+            self.assertEqual(result["page_type"], "game_listing")
+            self.assertEqual(result["variant_markers"], [])
+        self.assertEqual(first_order["page_type"], reversed_order["page_type"])
+
     def test_numeric_sequels_and_super_prefix_never_collapse_into_base_titles(self):
         base = [{"id": "paper-mario", "title": "Paper Mario", "aliases": [], "platform": "Nintendo64"}]
         cases = [
