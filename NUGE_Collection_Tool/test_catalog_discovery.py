@@ -1532,11 +1532,11 @@ class CatalogDiscoveryTests(unittest.TestCase):
                         url,
                         "text/plain",
                         (
-                            b"User-agent: NUGE-Collection-Tool\\n"
-                            b"Disallow: /wp-json/\\n"
-                            b"Disallow: /feed/\\n"
-                            b"Disallow: /rss.xml\\n"
-                            b"Disallow: /feed.xml\\n"
+                            b"User-agent: NUGE-Collection-Tool\n"
+                            b"Disallow: /wp-json/\n"
+                            b"Disallow: /feed/\n"
+                            b"Disallow: /rss.xml\n"
+                            b"Disallow: /feed.xml\n"
                         ),
                     )
                 if parsed.path == "/sitemap.xml":
