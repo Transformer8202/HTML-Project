@@ -336,9 +336,13 @@ class PersistenceHardeningTests(unittest.TestCase):
 class MenuResilienceTests(unittest.TestCase):
     def test_corrupt_status_summary_does_not_prevent_menu_exit(self):
         output = StringIO()
-        with patch.object(tool, "library_root", return_value=Path("C:/NUGE/library")), \\
-             patch.object(tool, "load_json", side_effect=tool.DataFileCorruptionError("fixture corruption")), \\
-             patch("builtins.input", side_effect=["12"]):
+        with patch.multiple(
+            tool,
+            library_root=lambda _config: Path("C:/NUGE/library"),
+            load_json=unittest.mock.Mock(
+                side_effect=tool.DataFileCorruptionError("fixture corruption")
+            ),
+        ), patch("builtins.input", side_effect=["12"]):
             with redirect_stdout(output):
                 tool.menu({"library_dir": "C:/NUGE/library"})
         self.assertIn("Status summary unavailable", output.getvalue())
@@ -346,11 +350,15 @@ class MenuResilienceTests(unittest.TestCase):
 
     def test_menu_survives_an_action_error_and_accepts_next_action(self):
         output = StringIO()
-        with patch.object(tool, "library_root", return_value=Path("C:/NUGE/library")), \\
-             patch.object(tool, "load_json", return_value={"candidates": []}), \\
-             patch.object(tool, "load_wishlist", return_value=[]), \\
-             patch.object(tool, "audit_library", side_effect=OSError("library drive unavailable")), \\
-             patch("builtins.input", side_effect=["7", "12"]):
+        with patch.multiple(
+            tool,
+            library_root=lambda _config: Path("C:/NUGE/library"),
+            load_json=lambda *_args, **_kwargs: {"candidates": []},
+            load_wishlist=lambda: [],
+            audit_library=unittest.mock.Mock(
+                side_effect=OSError("library drive unavailable")
+            ),
+        ), patch("builtins.input", side_effect=["7", "12"]):
             with redirect_stdout(output):
                 tool.menu({"library_dir": "C:/NUGE/library"})
         self.assertIn("Action failed: OSError: library drive unavailable", output.getvalue())
