@@ -1832,7 +1832,7 @@ class CatalogScanner:
                     else "no_catalog_matches"
                 )
                 summary["diagnosis"] = (
-                    f"The source returned HTTP {summary["access_blocked_http_status"]}. "
+                    f"The source returned HTTP {summary['access_blocked_http_status']}. "
                     "NUGE stopped probing alternate catalog endpoints. This is an access "
                     "restriction, not evidence that wishlist titles are absent; no access-control "
                     "bypass is attempted."
@@ -1877,7 +1877,7 @@ class CatalogScanner:
             if summary["access_blocked_http_status"]:
                 summary["status"] = "access_blocked" if not final_source_records else "partial_scan"
                 summary["diagnosis"] = (
-                    f"The source returned HTTP {summary["access_blocked_http_status"]}. "
+                    f"The source returned HTTP {summary['access_blocked_http_status']}. "
                     "NUGE stopped probing alternate catalog endpoints. This is an access "
                     "restriction, not evidence that wishlist titles are absent; no access-control "
                     "bypass is attempted."
