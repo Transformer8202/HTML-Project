@@ -2,23 +2,42 @@ NUGE COLLECTION TOOL v1.4.17 UPDATE
 ====================================
 
 1. Close the running NUGE Collection Tool.
-2. Replace these program files in E:\ROM_Downloader\NUGE_Collection_Tool:
+
+2. Before updating, make a separate backup of:
+   - the entire data folder;
+   - config.json;
+   - the library manifest;
+   - E:\ROM_Downloader\NUGE_Game_Wishlist.json.
+   Keep the original files untouched. Do not reset the catalog cache or index.
+
+3. Replace these program files in E:\ROM_Downloader\NUGE_Collection_Tool:
    - nuge_tool.py
    - nuge_free_mode.py
    - nuge_catalog_discovery.py
-   - ai_discovery.py (only needed when using optional paid AI mode)
-3. Optional documentation/test files to update:
+
+4. Optional documentation/test files to update:
    - README.txt
    - BUILD_INFO.txt
    - UPDATE_INSTRUCTIONS.txt
    - test_catalog_discovery.py
+   - test_nuge_tool.py
    - test_free_mode.py
-4. Do NOT delete, replace, or reset config.json or the data folder. Keep your
+
+5. Run_NUGE_Collection_Tool.bat and nuge_free_runner.py are unchanged in
+   v1.4.17. The ai_discovery.py module is dormant and is not called by the
+   free launcher/menu.
+
+6. Do NOT delete, replace, or reset config.json or the data folder. Keep your
    saved sources, wishlist, discovery history, catalog index/cache, reports,
-   and library settings.
-5. Keep E:\ROM_Downloader\NUGE_Game_Wishlist.json in place.
-6. Launch Run_NUGE_Collection_Tool.bat and confirm the header reports v1.4.17.
-7. Run option 2 to rebuild catalog classifications. No cache reset is needed.
+   and library files.
+
+7. Launch Run_NUGE_Collection_Tool.bat and confirm the header reports v1.4.17.
+   Run option 2 to refresh catalog classifications. Cached pages are reused
+   within the configured 24-hour window; no cache reset is needed.
+
+8. If a JSON corruption warning appears, close the app and preserve the
+   original, .bak, and timestamped .corrupt.* files. Do not replace them with
+   empty defaults; inspect/recover from a known-good copy before continuing.
 
 WHAT CHANGED
 ------------
@@ -61,4 +80,3 @@ KNOWN LIMITATIONS
 - N64 files remain on hold pending a stronger validator. Windows symlink/
   junction edge cases and the user's real local scan data still require
   environment-specific verification.
-
