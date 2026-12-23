@@ -796,6 +796,10 @@ class SafeFetcher:
                     raise SafeNetworkError(
                         f"Incomplete response: server declared {expected_length} bytes but sent {total}."
                     )
+            except SafeNetworkError:
+                raise
+            except (http.client.HTTPException, OSError, TimeoutError) as exc:
+                raise SafeNetworkError(f"Response body ended or failed before completion: {exc}") from exc
             finally:
                 conn.close()
             body = b"".join(chunks)
@@ -880,11 +884,17 @@ class SafeFetcher:
                         )
                     out.flush()
                     os.fsync(out.fileno())
-            except Exception:
+            except Exception as exc:
                 try:
                     destination.unlink(missing_ok=True)
                 finally:
                     conn.close()
+                if isinstance(exc, SafeNetworkError):
+                    raise
+                if isinstance(exc, (http.client.HTTPException, OSError, TimeoutError)):
+                    raise SafeNetworkError(
+                        f"Response body ended or failed before completion: {exc}"
+                    ) from exc
                 raise
             finally:
                 conn.close()
