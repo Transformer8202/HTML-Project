@@ -1046,6 +1046,56 @@ class CatalogDiscoveryTests(unittest.TestCase):
         self.assertEqual(report["catalog_no_match_page_urls_examined_this_scan"], 1)
         self.assertNotIn(".zip", json.dumps(report).casefold())
 
+    def test_no_match_audit_normalizes_wishlist_aliases_only_once(self):
+        wishlist = [{
+            "id": "pokemon-red",
+            "title": "Pokemon Red",
+            "aliases": ["Pokémon Red"],
+            "platform": "GameBoyAdvance",
+            "distribution_type": "unspecified",
+        }]
+        wishlist.extend({
+            "id": f"catalog-entry-{index}",
+            "title": f"Unique Catalog Entry {index}",
+            "aliases": [f"Alternate Archive Entry {index}"],
+            "platform": "Unknown",
+            "distribution_type": "unspecified",
+        } for index in range(245))
+
+        with patch.object(core, "DATA_DIR", self.data):
+            scanner = catalog.CatalogScanner(core, {})
+        summary = {
+            "_no_match_page_urls": set(),
+            "_no_match_candidate_samples_by_url": {},
+        }
+
+        original_normalizer = catalog._normalized_tokens
+        with patch.object(
+            catalog, "_normalized_tokens", wraps=original_normalizer,
+        ) as normalized:
+            scanner._note_no_match_page(
+                summary, wishlist, "Pokemon LeafGreen",
+                "https://example.test/pokemon-leafgreen/", "fixture",
+            )
+            first_page_calls = normalized.call_count
+            expected_alias_normalizations = sum(
+                1 + len(game.get("aliases", [])) for game in wishlist
+            )
+            self.assertEqual(first_page_calls, expected_alias_normalizations + 1)
+
+            scanner._note_no_match_page(
+                summary, wishlist, "Pokemon Emerald",
+                "https://example.test/pokemon-emerald/", "fixture",
+            )
+            self.assertEqual(normalized.call_count, first_page_calls + 1)
+
+        self.assertEqual(len(summary["_no_match_page_urls"]), 2)
+        self.assertEqual(len(summary["_no_match_candidate_samples_by_url"]), 2)
+        self.assertTrue(all(
+            item["candidate_wishlist_title"] == "Pokemon Red"
+            for item in summary["_no_match_candidate_samples_by_url"].values()
+        ))
+
     def test_html_index_parser_collects_all_links_in_the_bounded_response(self):
         class NeverUseLegacyParser:
             def __init__(self, *args, **kwargs):
