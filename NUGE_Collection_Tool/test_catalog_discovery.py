@@ -865,6 +865,138 @@ class CatalogDiscoveryTests(unittest.TestCase):
         self.assertEqual(report["wishlist_unmatched_count_this_scan"], 2)
         self.assertEqual(report["catalog_supporting_references_this_scan"], 1)
 
+    def test_wordpress_pagination_resumes_after_budget_on_a_later_run(self):
+        first_requests = []
+
+        class FirstRunFetcher:
+            def __init__(self, *args, **kwargs):
+                pass
+
+            def fetch_bytes(self, url, limit, accept_html=False):
+                parsed = core.urllib.parse.urlsplit(url)
+                first_requests.append(parsed.path + "?" + parsed.query)
+                if parsed.path == "/robots.txt":
+                    return CatalogDiscoveryTests.result(
+                        url, "text/plain", b"User-agent: *\nAllow: /\n",
+                    )
+                query = core.urllib.parse.parse_qs(parsed.query)
+                page = int(query["page"][0])
+                if page != 1:
+                    raise AssertionError(f"First scan unexpectedly requested page {page}")
+                item = {
+                    "title": {"rendered": "Pokemon Red"},
+                    "link": "https://example.test/pokemon-red/",
+                    "slug": "pokemon-red",
+                    "excerpt": {"rendered": "First page"},
+                }
+                return CatalogDiscoveryTests.result(
+                    url, "application/json", json.dumps([item]).encode(),
+                    {"x-wp-totalpages": "3"},
+                )
+
+        _, first_summaries = self.run_scan(FirstRunFetcher, {
+            "catalog_cache_ttl_hours": 0,
+            "catalog_max_requests_per_source": 2,
+            "catalog_request_delay_ms": 0,
+            "catalog_request_timeout_seconds": 5,
+        })
+        self.assertEqual(first_summaries[0]["wordpress_frontier_pending"], 2)
+        self.assertTrue(first_summaries[0]["request_budget_reached"])
+        self.assertEqual(len(first_requests), 2)
+
+        second_requests = []
+
+        class SecondRunFetcher:
+            def __init__(self, *args, **kwargs):
+                pass
+
+            def fetch_bytes(self, url, limit, accept_html=False):
+                parsed = core.urllib.parse.urlsplit(url)
+                second_requests.append(parsed.path + "?" + parsed.query)
+                if parsed.path == "/robots.txt":
+                    return CatalogDiscoveryTests.result(
+                        url, "text/plain", b"User-agent: *\nAllow: /\n",
+                    )
+                query = core.urllib.parse.parse_qs(parsed.query)
+                page = int(query["page"][0])
+                self_page = page
+                if self_page != 2:
+                    raise AssertionError(f"Resumed scan should start at page 2, got {self_page}")
+                item = {
+                    "title": {"rendered": "Pokemon Blue"},
+                    "link": "https://example.test/pokemon-blue/",
+                    "slug": "pokemon-blue",
+                    "excerpt": {"rendered": "Second page"},
+                }
+                return CatalogDiscoveryTests.result(
+                    url, "application/json", json.dumps([item]).encode(),
+                    {"x-wp-totalpages": "2"},
+                )
+
+        _, second_summaries = self.run_scan(SecondRunFetcher, {
+            "catalog_cache_ttl_hours": 0,
+            "catalog_max_requests_per_source": 3,
+            "catalog_request_delay_ms": 0,
+            "catalog_request_timeout_seconds": 5,
+        })
+        wp_pages = [
+            core.urllib.parse.parse_qs(core.urllib.parse.urlsplit(item).query)["page"][0]
+            for item in second_requests
+            if core.urllib.parse.urlsplit(item).path == "/wp-json/wp/v2/posts"
+        ]
+        self.assertEqual(wp_pages, ["2"])
+        self.assertEqual(second_summaries[0]["wordpress_frontier_pending"], None)
+        self.assertFalse(second_summaries[0]["wordpress_pages_truncated"])
+
+    def test_all_failed_requests_are_reported_as_scan_failed_not_no_matches(self):
+        class OfflineFetcher:
+            def __init__(self, *args, **kwargs):
+                pass
+
+            def fetch_bytes(self, *args, **kwargs):
+                raise core.SafeNetworkError("Temporary DNS resolution failure")
+
+        _, summaries = self.run_scan(OfflineFetcher, {
+            "catalog_cache_ttl_hours": 0,
+            "catalog_max_requests_per_source": 12,
+            "catalog_request_delay_ms": 0,
+            "catalog_request_timeout_seconds": 5,
+        })
+        summary = summaries[0]
+        self.assertEqual(summary["status"], "scan_failed")
+        self.assertEqual(summary["successful_responses"], 0)
+        self.assertTrue(summary["errors"])
+        self.assertIn("DNS resolution failure", summary["diagnosis"])
+
+    def test_ambiguous_catalog_page_samples_are_recorded(self):
+        with patch.object(core, "DATA_DIR", self.data), patch.object(core, "REPORT_DIR", self.reports):
+            scanner = catalog.CatalogScanner(core, {
+                "catalog_cache_ttl_hours": 24,
+                "catalog_max_requests_per_source": 10,
+                "catalog_request_delay_ms": 0,
+                "catalog_request_timeout_seconds": 5,
+            })
+        games = [
+            {"id": "zelda-gb", "title": "Link's Awakening", "aliases": [], "platform": "GameBoy"},
+            {"id": "zelda-gbc", "title": "Link's Awakening", "aliases": [], "platform": "GameBoyColor"},
+        ]
+        summary = {
+            "root_host": "example.test", "catalog_record_ids": set(),
+            "matches": 0, "matched_wishlist_keys": set(),
+            "variant_references": 0, "related_title_references": 0,
+            "supporting_references": 0, "platform_mismatch_references": 0,
+            "ambiguous_records": 0, "ambiguous_record_samples": [],
+            "_no_match_page_urls": set(), "_no_match_candidate_samples_by_url": {},
+        }
+        matched = scanner._match_record(
+            self.source, games, "Link's Awakening",
+            "https://example.test/link-s-awakening/", "catalog entry", "fixture", summary,
+        )
+        self.assertFalse(matched)
+        self.assertEqual(summary["ambiguous_records"], 1)
+        self.assertEqual(len(summary["ambiguous_record_samples"]), 1)
+        self.assertEqual(summary["ambiguous_record_samples"][0]["adapter"], "fixture")
+
     def test_wordpress_pagination_runs_until_the_reported_final_page(self):
         requests = []
 
