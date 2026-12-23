@@ -116,7 +116,7 @@ SAFE_SUFFIX_TOKENS = {
     "guides", "walkthrough", "walkthroughs", "tips", "gba", "gbc", "gb",
     "nds", "dsi", "3ds", "n64", "snes", "nes", "wii", "wiiu", "switch",
     "gameboy", "advance", "color", "cube", "nintendo",
-    "html", "htm", "php", "asp", "aspx", "shtml", "amp", "xml",
+    "html", "htm", "php", "asp", "aspx", "shtml", "amp", "xml", "original",
 }
 SUPPORTING_PAGE_TERMS = {
     "cheat", "cheats", "code", "codes", "guide", "guides",
@@ -127,6 +127,12 @@ REMAKE_TERMS = {"remake", "remastered", "remaster", "hd"}
 OFFICIAL_SUBTITLE_SUFFIXES = {
     "super mario advance 2": {("super", "mario", "world")},
     "super mario advance 4": {("super", "mario", "bros", "3")},
+    "donkey kong country 2": {("diddys", "kong", "quest")},
+    "donkey kong country 3": {("dixie", "kongs", "double", "trouble")},
+    "final fantasy vi": {("j",)},
+}
+OFFICIAL_SUBTITLE_PREFIXES = {
+    "super mario advance 3": {("yoshis", "island")},
 }
 
 
@@ -153,6 +159,33 @@ def _normalized_tokens(core: Any, value: str) -> list[str]:
                 if body[:midpoint] == body[midpoint:]:
                     tokens = body[:midpoint] + suffix
                     break
+
+    # Normalize the official long Pokémon Yellow title, where "Version" is
+    # inserted between the base title and its subtitle.
+    yellow_source = ["pokemon", "yellow", "version", "special", "pikachu", "edition"]
+    yellow_target = ["pokemon", "yellow", "special", "pikachu", "edition"]
+    for index in range(len(tokens) - len(yellow_source) + 1):
+        if tokens[index:index + len(yellow_source)] == yellow_source:
+            tokens = tokens[:index] + yellow_target + tokens[index + len(yellow_source):]
+            break
+
+    # Some catalog title-sort forms put the article at the very end, e.g.
+    # "Legend of Zelda - Majora's Mask 3D, The (v01)". Move only that trailing
+    # article ahead of the Zelda title, leaving region/version suffixes intact.
+    if len(tokens) >= 5 and tokens[:3] == ["legend", "of", "zelda"]:
+        title_end = len(tokens)
+        while title_end > 3:
+            last = tokens[title_end - 1]
+            if (
+                last in SAFE_SUFFIX_TOKENS
+                or (last.startswith("v") and last[1:].isdigit())
+                or last.isdigit()
+            ):
+                title_end -= 1
+            else:
+                break
+        if title_end > 3 and tokens[title_end - 1] == "the":
+            tokens = ["the"] + tokens[:title_end - 1] + tokens[title_end:]
 
     # Normalize catalog library-sort title forms such as "Legend of Zelda, The".
     # Do not rotate a canonical title that already starts with "The" and has
@@ -250,6 +283,17 @@ def _field_identity(
             )
             for suffix in official_suffixes
         )
+        official_prefixes = OFFICIAL_SUBTITLE_PREFIXES.get(" ".join(alias_tokens), set())
+        official_prefix_matched = any(
+            tuple(before[-len(prefix):]) == prefix
+            and all(
+                token in SAFE_PREFIX_TOKENS
+                or (is_url and token.isdigit())
+                for token in before[:-len(prefix)]
+            )
+            for prefix in official_prefixes
+        )
+        before = [] if official_prefix_matched else before
         after = [] if official_suffix_matched else _identity_suffix_tokens(after, is_url=is_url)
         extras = set(before + after)
         markers = sorted(extras & VARIANT_MARKERS)
@@ -788,6 +832,105 @@ class CatalogScanner:
                 summary["errors"].append(f"{self.core.safe_report_url(url)}: {detail}")
             return None, "error"
 
+    def _note_no_match_page(
+        self,
+        summary: dict[str, Any],
+        wishlist: list[dict[str, Any]],
+        title: str,
+        page_url: str,
+        adapter: str,
+    ) -> None:
+        """Track unique page URLs that were examined but matched no wishlist title."""
+        summary["_no_match_page_urls"].add(page_url)
+        path = urllib.parse.urlsplit(page_url).path
+        page_tokens = set(_normalized_tokens(self.core, f"{title or ''} {path}"))
+        ignored_tokens = (
+            SAFE_PREFIX_TOKENS | SAFE_SUFFIX_TOKENS | SUPPORTING_PAGE_TERMS
+            | ADDON_PAGE_TERMS | REMAKE_TERMS
+            | {"the", "of", "and", "a", "an", "to", "in", "on", "at", "for", "with", "by"}
+        )
+        page_tokens -= ignored_tokens
+        if not page_tokens:
+            return
+
+        best: dict[str, Any] | None = None
+        for game in wishlist:
+            aliases = [str(game.get("title", ""))]
+            raw_aliases = game.get("aliases", [])
+            if isinstance(raw_aliases, list):
+                aliases.extend(str(alias) for alias in raw_aliases)
+            for alias in aliases:
+                alias_tokens = set(_normalized_tokens(self.core, alias)) - ignored_tokens
+                if not alias_tokens:
+                    continue
+                overlap = sorted(alias_tokens & page_tokens)
+                if not overlap:
+                    continue
+                coverage = len(overlap) / len(alias_tokens)
+                precision = len(overlap) / len(page_tokens)
+                score = 0.7 * coverage + 0.3 * precision
+                if score < 0.20:
+                    continue
+                candidate = {
+                    "candidate_wishlist_title": str(game.get("title", ""))[:160],
+                    "candidate_wishlist_key": self.core.wishlist_entry_key(game),
+                    "matched_title_tokens": overlap[:12],
+                    "wishlist_title_token_count": len(alias_tokens),
+                    "token_overlap_score": round(score, 3),
+                    "page_title": str(title or "")[:200],
+                    "page_url": self.core.safe_report_url(page_url),
+                    "adapter": adapter,
+                    "candidate_platform": (
+                        self.core.detect_platform_hint(page_url)
+                        or self.core.detect_platform_hint(str(title or ""))
+                    ),
+                }
+                rank = (score, len(overlap), len(alias_tokens))
+                old_rank = (
+                    best["token_overlap_score"],
+                    len(best["matched_title_tokens"]),
+                    best["wishlist_title_token_count"],
+                ) if best else None
+                if best is None or rank > old_rank:
+                    best = candidate
+
+        if best is None:
+            return
+        samples = summary["_no_match_candidate_samples_by_url"]
+        previous = samples.get(page_url)
+        if previous is not None:
+            old_rank = (
+                previous["token_overlap_score"],
+                len(previous["matched_title_tokens"]),
+            )
+            new_rank = (best["token_overlap_score"], len(best["matched_title_tokens"]))
+            if new_rank <= old_rank:
+                return
+        samples[page_url] = best
+        if len(samples) > 20:
+            worst_url = min(
+                samples,
+                key=lambda url: (
+                    samples[url]["token_overlap_score"],
+                    len(samples[url]["matched_title_tokens"]),
+                ),
+            )
+            del samples[worst_url]
+
+    def _finalize_no_match_audit(self, summary: dict[str, Any]) -> None:
+        """Convert private collection state into a bounded JSON-safe report."""
+        page_urls = summary.pop("_no_match_page_urls", set())
+        samples = summary.pop("_no_match_candidate_samples_by_url", {})
+        summary["no_match_pages_examined"] = len(page_urls)
+        summary["no_match_candidate_samples"] = sorted(
+            samples.values(),
+            key=lambda item: (
+                item.get("token_overlap_score", 0),
+                len(item.get("matched_title_tokens", [])),
+            ),
+            reverse=True,
+        )[:20]
+
     def _match_record(
         self,
         source: dict[str, Any],
@@ -811,6 +954,7 @@ class CatalogScanner:
         )
         category = classification.get("classification", "no_match")
         if category == "no_match":
+            self._note_no_match_page(summary, wishlist, title, page_url, adapter)
             return False
         if category == "ambiguous":
             summary["ambiguous_records"] += 1
@@ -1235,6 +1379,8 @@ class CatalogScanner:
                 "platform_mismatch_references": 0,
                 "catalog_record_ids": set(),
                 "matched_wishlist_keys": set(),
+                "_no_match_page_urls": set(),
+                "_no_match_candidate_samples_by_url": {},
                 "errors": [],
                 "request_budget_reached": False,
                 "lead_limit_reached": False,
@@ -1243,11 +1389,13 @@ class CatalogScanner:
             if not source.get("authorized_by_user"):
                 summary["reason"] = "Source authorization was not confirmed."
                 summary["matched_wishlist_keys"] = []
+                self._finalize_no_match_audit(summary)
                 summaries.append(summary)
                 continue
             if parsed.scheme not in {"http", "https"} or not root_host:
                 summary["reason"] = "Source URL must be an absolute HTTP(S) URL."
                 summary["matched_wishlist_keys"] = []
+                self._finalize_no_match_audit(summary)
                 summaries.append(summary)
                 continue
 
@@ -1319,6 +1467,7 @@ class CatalogScanner:
                 item.get("match_classification") == "platform_mismatch" for item in final_source_records
             )
             summary["matched_wishlist_keys"] = final_exact_keys
+            self._finalize_no_match_audit(summary)
             if summary["status"] != "partial_scan":
                 summary["status"] = (
                     "catalog_matches_found" if summary["matches"]
@@ -1352,6 +1501,12 @@ class CatalogScanner:
                 f"{summary['requests']} requests | {summary['cache_hits']} cache hits",
                 flush=True,
             )
+            if summary["no_match_pages_examined"]:
+                print(
+                    f"    {summary['no_match_pages_examined']} page URLs examined with no wishlist-title match; "
+                    "closest title-overlap examples saved in the report.",
+                    flush=True,
+                )
             self._save_cache()
             self._save_index()
             summaries.append(summary)
@@ -1371,6 +1526,9 @@ class CatalogScanner:
                 "catalog_related_title_references_this_scan": sum(item.get("match_classification") == "related" for item in run_leads),
                 "catalog_supporting_references_this_scan": sum(item.get("match_classification") == "supporting" for item in run_leads),
                 "catalog_platform_mismatch_references_this_scan": sum(item.get("match_classification") == "platform_mismatch" for item in run_leads),
+                "catalog_no_match_page_urls_examined_this_scan": sum(
+                    item.get("no_match_pages_examined", 0) for item in summaries
+                ),
                 "catalog_stale_single_word_related_records_pruned_this_scan": pruned_single_word_related_records,
                 "legacy_unverified_records_preserved": len(self.legacy_entries),
                 "wishlist_total": len(wishlist),
