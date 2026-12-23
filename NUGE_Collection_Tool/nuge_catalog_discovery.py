@@ -13,6 +13,7 @@ import heapq
 import html
 from collections import deque
 import json
+import math
 import re
 import time
 import urllib.parse
@@ -971,6 +972,17 @@ def _parse_html_index(result: Any, core: Any) -> dict[str, Any]:
     }
 
 
+def _cache_fetched_at(entry: Any) -> float:
+    """Return a safe timestamp; malformed and future-dated entries are stale."""
+    if not isinstance(entry, dict):
+        return 0.0
+    try:
+        value = float(entry.get("fetched_at", 0))
+    except (TypeError, ValueError, OverflowError):
+        return 0.0
+    return value if math.isfinite(value) and value >= 0 else 0.0
+
+
 class CatalogScanner:
     """Small adapter-driven indexer with durable metadata cache and checkpoints."""
 
@@ -1057,7 +1069,7 @@ class CatalogScanner:
         if len(self.cache) > 4000:
             ordered = sorted(
                 self.cache.items(),
-                key=lambda pair: float(pair[1].get("fetched_at", 0)) if isinstance(pair[1], dict) else 0,
+                key=lambda pair: _cache_fetched_at(pair[1]),
                 reverse=True,
             )
             self.cache = dict(ordered[:4000])
@@ -1092,8 +1104,9 @@ class CatalogScanner:
             self.cache_ttl_seconds > 0
             and isinstance(cache_entry, dict)
             and cache_entry.get("parser") == parser_name
-            and now - float(cache_entry.get("fetched_at", 0)) <= self.cache_ttl_seconds
             and isinstance(cache_entry.get("payload"), dict)
+            and 0 < _cache_fetched_at(cache_entry) <= now + 300
+            and now - _cache_fetched_at(cache_entry) <= self.cache_ttl_seconds
         ):
             summary["cache_hits"] += 1
             return cache_entry["payload"], "cache"
@@ -1755,7 +1768,7 @@ class CatalogScanner:
         summaries = []
         scan_keys: set[str] = set()
         run_leads = []
-        started = datetime.now(timezone.utc).strftime("%Y%m%d_%H%M%S")
+        started = datetime.now(timezone.utc).strftime("%Y%m%d_%H%M%S_%f")
         report_path = Path(self.core.REPORT_DIR) / f"catalog_discovery_{started}.json"
         for source in sources:
             source_url = str(source.get("url", "")).strip()
