@@ -584,14 +584,27 @@ def _host_matches_root(host: str, root_host: str) -> bool:
     return bool(host and root and (host == root or host.endswith("." + root)))
 
 
+def _is_public_unicast_address(address: Any) -> bool:
+    """Reject special-purpose and multicast IPs even when ipaddress marks them global."""
+    return bool(
+        address.is_global
+        and not address.is_multicast
+        and not address.is_unspecified
+        and not address.is_loopback
+        and not address.is_link_local
+        and not address.is_private
+        and not address.is_reserved
+    )
+
+
 def resolve_public_ips(host: str, port: int) -> list[str]:
     host = host.rstrip(".")
     # Block numeric encodings which some stacks interpret as alternate IPv4 forms.
     if re.fullmatch(r"[0-9.]+", host) or re.fullmatch(r"0[xX][0-9a-fA-F]+", host):
         try:
             literal = ipaddress.ip_address(host)
-            if not literal.is_global:
-                raise SafeNetworkError("Private or non-public IP addresses are blocked.")
+            if not _is_public_unicast_address(literal):
+                raise SafeNetworkError("Private, reserved, or non-unicast IP addresses are blocked.")
             return [str(literal)]
         except ValueError:
             raise SafeNetworkError("Obfuscated or invalid numeric hostnames are blocked.")
@@ -599,8 +612,8 @@ def resolve_public_ips(host: str, port: int) -> list[str]:
         literal = ipaddress.ip_address(host)
         if isinstance(literal, ipaddress.IPv6Address) and literal.ipv4_mapped:
             literal = literal.ipv4_mapped
-        if not literal.is_global:
-            raise SafeNetworkError("Private, loopback, link-local, or reserved IP addresses are blocked.")
+        if not _is_public_unicast_address(literal):
+            raise SafeNetworkError("Private, reserved, or non-unicast IP addresses are blocked.")
         return [str(literal)]
     except ValueError:
         pass
@@ -614,8 +627,8 @@ def resolve_public_ips(host: str, port: int) -> list[str]:
         ip = ipaddress.ip_address(raw_ip)
         if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped:
             ip = ip.ipv4_mapped
-        if not ip.is_global:
-            raise SafeNetworkError(f"Host {host} resolves to a non-public address; request blocked.")
+        if not _is_public_unicast_address(ip):
+            raise SafeNetworkError(f"Host {host} resolves to a non-public or non-unicast address; request blocked.")
         if str(ip) not in ips:
             ips.append(str(ip))
     if not ips:
