@@ -1,5 +1,7 @@
 import tempfile
 import json
+import csv
+import http.client
 import unittest
 import zipfile
 import zlib
@@ -231,13 +233,44 @@ class PersistenceHardeningTests(unittest.TestCase):
         stamps = {tool.report_stamp() for _ in range(20)}
         self.assertEqual(len(stamps), 20)
 
-    def test_load_json_falls_back_to_backup_after_invalid_utf8(self):
+    def test_load_json_preserves_corrupt_primary_and_fails_closed_even_with_backup(self):
         with tempfile.TemporaryDirectory() as d:
             path = Path(d) / "state.json"
-            path.write_bytes(b"\xff\xfe\x80")
+            original = b"\xff\xfe\x80"
+            path.write_bytes(original)
             backup = path.with_suffix(path.suffix + ".bak")
-            backup.write_text('{"preserved": true}', encoding="utf-8")
+            backup_bytes = b'{"preserved": true}'
+            backup.write_bytes(backup_bytes)
+            with self.assertRaises(tool.DataIntegrityError):
+                tool.load_json(path, {})
+            self.assertEqual(path.read_bytes(), original)
+            self.assertEqual(backup.read_bytes(), backup_bytes)
+            corrupt_copies = list(Path(d).glob("state.json.corrupt-*"))
+            self.assertEqual(len(corrupt_copies), 1)
+            self.assertEqual(corrupt_copies[0].read_bytes(), original)
+
+    def test_load_json_accepts_utf8_bom(self):
+        with tempfile.TemporaryDirectory() as d:
+            path = Path(d) / "state.json"
+            path.write_bytes(b"\xef\xbb\xbf{\"preserved\": true}")
             self.assertEqual(tool.load_json(path, {}), {"preserved": True})
+
+    def test_atomic_json_never_rotates_corrupt_primary_over_valid_backup(self):
+        with tempfile.TemporaryDirectory() as d:
+            path = Path(d) / "state.json"
+            original = b'{"broken": '
+            path.write_bytes(original)
+            backup = path.with_suffix(path.suffix + ".bak")
+            backup_bytes = b'{"known_good": true}'
+            backup.write_bytes(backup_bytes)
+            with self.assertRaises(tool.DataIntegrityError):
+                tool.atomic_json(path, {"replacement": True})
+            self.assertEqual(path.read_bytes(), original)
+            self.assertEqual(backup.read_bytes(), backup_bytes)
+            self.assertEqual(
+                [p.read_bytes() for p in Path(d).glob("state.json.corrupt-*")],
+                [original],
+            )
 
     def test_atomic_json_writes_use_unique_temporary_files(self):
         with tempfile.TemporaryDirectory() as d:
@@ -259,6 +292,68 @@ class PersistenceHardeningTests(unittest.TestCase):
             self.assertIn(value["writer"], range(4))
             self.assertIn(value["iteration"], range(10))
             self.assertEqual(list(Path(d).glob("*.tmp")), [])
+
+class SafeFetcherTransferTests(unittest.TestCase):
+    class FakeConnection:
+        sock = None
+        def close(self):
+            pass
+
+    class FakeResponse:
+        status = 200
+        reason = "OK"
+        def __init__(self, headers, body=b"", incomplete=None):
+            self.headers = headers
+            self.body = body
+            self.incomplete = incomplete
+        def getheaders(self):
+            return list(self.headers.items())
+        def read(self, size=-1):
+            if self.incomplete is not None:
+                exc = self.incomplete
+                self.incomplete = None
+                raise exc
+            if not self.body:
+                return b""
+            if size < 0:
+                value, self.body = self.body, b""
+                return value
+            value, self.body = self.body[:size], self.body[size:]
+            return value
+
+    def _fetcher(self, response):
+        fetcher = tool.SafeFetcher(timeout=5)
+        connection = self.FakeConnection()
+        fetcher._request = lambda url, headers: (response, connection)
+        return fetcher
+
+    def test_fetch_bytes_requires_exact_content_length(self):
+        response = self.FakeResponse({"content-type": "application/octet-stream", "content-length": "8"}, b"123")
+        with self.assertRaisesRegex(tool.SafeNetworkError, "Content-Length was 8"):
+            self._fetcher(response).fetch_bytes("https://example.test/game.gba")
+
+    def test_fetch_to_path_deletes_incomplete_content_length_body(self):
+        with tempfile.TemporaryDirectory() as d:
+            destination = Path(d) / "game.gba"
+            response = self.FakeResponse({"content-type": "application/octet-stream", "content-length": "8"}, b"123")
+            with self.assertRaisesRegex(tool.SafeNetworkError, "received 3"):
+                self._fetcher(response).fetch_to_path("https://example.test/game.gba", destination, 100)
+            self.assertFalse(destination.exists())
+
+    def test_fetch_bytes_rejects_incomplete_chunked_body(self):
+        response = self.FakeResponse(
+            {"content-type": "text/html", "transfer-encoding": "chunked"},
+            incomplete=http.client.IncompleteRead(b"partial", 20),
+        )
+        with self.assertRaisesRegex(tool.SafeNetworkError, "Incomplete HTTP response body"):
+            self._fetcher(response).fetch_bytes("https://example.test/catalog", accept_html=True)
+
+    def test_fetch_bytes_accepts_exact_content_length(self):
+        response = self.FakeResponse({"content-type": "application/octet-stream", "content-length": "3"}, b"123")
+        result = self._fetcher(response).fetch_bytes("https://example.test/game.gba")
+        self.assertEqual(result.data, b"123")
+        self.assertEqual(result.size, 3)
+
 
 class ArchiveTests(unittest.TestCase):
     def test_valid_zip_member_is_extracted_for_validation(self):
@@ -503,6 +598,50 @@ class MatchingTests(unittest.TestCase):
 
 
 class SafetyTests(unittest.TestCase):
+    def test_n64_signature_only_is_not_structural_validation(self):
+        with tempfile.TemporaryDirectory() as d:
+            path = Path(d) / "signature-only.z64"
+            path.write_bytes(b"\x80\x37\x12\x40" + bytes(0x1010 - 4))
+            result = tool.validate_rom(path)
+            self.assertTrue(result.valid)
+            self.assertEqual(result.level, "signature_detected")
+            self.assertTrue(any("Held from automatic import" in item for item in result.details))
+
+    def test_second_nuge_instance_cannot_lock_the_same_data_folder(self):
+        with tempfile.TemporaryDirectory() as d:
+            path = Path(d) / ".nuge-instance.lock"
+            with tool.SingleInstanceLock(path):
+                with self.assertRaises(RuntimeError):
+                    with tool.SingleInstanceLock(path):
+                        pass
+            with tool.SingleInstanceLock(path):
+                self.assertTrue(path.is_file())
+
+    def test_menu_action_error_does_not_hide_keyboard_interrupt_or_close_caller(self):
+        output = StringIO()
+        with redirect_stdout(output):
+            tool._run_menu_action("Fixture action", lambda: (_ for _ in ()).throw(ValueError("bad fixture")))
+        self.assertIn("Fixture action failed: ValueError", output.getvalue())
+        with self.assertRaises(KeyboardInterrupt):
+            tool._run_menu_action("Interrupted", lambda: (_ for _ in ()).throw(KeyboardInterrupt()))
+
+    def test_csv_export_neutralizes_formula_cells(self):
+        with tempfile.TemporaryDirectory() as d:
+            with patch.object(tool, "REPORT_DIR", Path(d)):
+                tool.write_batch_report([{
+                    "game_title": "=HYPERLINK(\"https://evil.test\")",
+                    "filename": "+cmd|' /C calc'!A0",
+                    "result": "normal text",
+                    "status": "failed",
+                    "url": "-https://example.test/file",
+                }])
+            report = next(Path(d).glob("batch_*.csv"))
+            with report.open("r", encoding="utf-8-sig", newline="") as stream:
+                row = next(csv.DictReader(stream))
+            self.assertTrue(row["game_title"].startswith("'="))
+            self.assertTrue(row["filename"].startswith("'+"))
+            self.assertTrue(row["url"].startswith("'-"))
+            self.assertEqual(row["result"], "normal text")
     def test_obfuscated_numeric_hosts_blocked(self):
         for host in ("2130706433", "0177.0.0.1", "0x7f000001"):
             with self.assertRaises(tool.SafeNetworkError):
@@ -526,7 +665,6 @@ class SafetyTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d:
             root = Path(d) / "library"
             root.mkdir()
-            # Use a valid GBA fixture from FormatTests.
             fixture = FormatTests()._gba_fixture()
             staged = Path(d) / "one.gba"
             staged.write_bytes(fixture)
@@ -537,6 +675,14 @@ class SafetyTests(unittest.TestCase):
             self.assertEqual(status, "imported")
             status2, _ = tool.import_validated_file(staged, "Test Game", validation, {"source_label": "fixture"}, root, manifest, hashes)
             self.assertEqual(status2, "duplicate")
+            imported_path = next((root / "GameBoyAdvance").glob("*.gba"))
+            imported_path.unlink()
+            self.assertNotIn(tool.sha256_file(staged), tool.existing_hashes(root, manifest))
+            status3, _ = tool.import_validated_file(
+                staged, "Test Game", validation, {"source_label": "fixture"}, root,
+                manifest, tool.existing_hashes(root, manifest),
+            )
+            self.assertEqual(status3, "imported")
             self.assertEqual(len(list((root / "GameBoyAdvance").glob("*.gba"))), 1)
 
 
@@ -726,6 +872,17 @@ class WishlistIntegrityRegressionTests(unittest.TestCase):
             self.assertEqual(restored, 4)
             self.assertEqual(len(loaded), 246)
             self.assertEqual(len({tool.wishlist_entry_key(x) for x in loaded}), 246)
+
+            # Once the migration is marked complete, intentional removals persist.
+            current = tool.load_json(wishlist_file, {"games": []})
+            removed_key = tool.wishlist_entry_key(current["games"][0])
+            current["games"] = current["games"][1:]
+            tool.atomic_json(wishlist_file, current)
+            with patch.object(tool, "APP_DIR", app_dir), patch.object(tool, "WISHLIST_PATH", wishlist_file):
+                self.assertEqual(tool.reconcile_legacy_wishlist(), 0)
+                after_removal = tool.load_wishlist()
+            self.assertEqual(len(after_removal), 245)
+            self.assertNotIn(removed_key, {tool.wishlist_entry_key(item) for item in after_removal})
 
     def test_current_canonical_user_wishlist_imports_all_246_entries(self):
         source_path = Path(__file__).parent / "NUGE_Game_Wishlist.json"

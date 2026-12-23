@@ -21,9 +21,7 @@ from typing import Any
 FREE_DEFAULTS = {
     "free_discovery_engine": "catalog_first",
     "catalog_cache_ttl_hours": 24,
-    "catalog_max_wp_pages": 5,
-    "catalog_max_sitemap_files": 8,
-    "catalog_max_index_pages": 8,
+    "catalog_failure_cache_ttl_minutes": 60,
     "catalog_max_requests_per_source": 60,
     "catalog_max_leads_per_source": 500,
     "catalog_request_delay_ms": 250,
@@ -97,8 +95,10 @@ def run_free_scan(core: Any, config: dict[str, Any]) -> tuple[int, list[dict[str
         "and a small number of relevant HTML index pages."
     )
     print(
-        "The scanner caches extracted metadata for 24 hours by default, checkpoints "
-        "each source, and does not recursively crawl the site's entire link graph."
+        "Successful metadata is cached for 24 hours; failed endpoints are cached for "
+        "60 minutes by default (with longer negative caching for not-found endpoints). "
+        "Each source is checkpointed, and the scanner does not recursively crawl the "
+        "site's entire link graph."
     )
     print(
         "Each page is classified separately: exact title, variant, related edition, "
@@ -291,6 +291,6 @@ def install(core: Any) -> None:
         return
     core.scan_sources = lambda config: run_free_scan(core, config)
     core.extract_zip_safely = extract_zip_safely
-    core.VERSION = "1.4.16"
-    core.USER_AGENT = "NUGE-Collection-Tool/1.4.16 (+local library manager)"
+    core.VERSION = "1.4.17"
+    core.USER_AGENT = "NUGE-Collection-Tool/1.4.17 (+local library manager)"
     core._nuge_free_mode_installed = True

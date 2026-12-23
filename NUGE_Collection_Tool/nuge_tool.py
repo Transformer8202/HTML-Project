@@ -2711,6 +2711,7 @@ def process_downloads(config: dict[str, Any]) -> None:
                     for warning in warnings[:5]:
                         print("  Archive: " + warning)
                 imported_count = 0
+                duplicate_count = 0
                 wishlist = load_wishlist()
                 if not members:
                     reason = "Archive contained no supported game files or could not be extracted safely. " + " ".join(warnings[:3])
@@ -2730,12 +2731,22 @@ def process_downloads(config: dict[str, Any]) -> None:
                         status, message = import_validated_file(member.path, resolved_title, validation, candidate, root, manifest, hashes, result.final_url, member.original_name)
                         print(f"  {status.upper()}: {member.path.name} — {message}")
                         imported_count += status == "imported"
+                        duplicate_count += status == "duplicate"
                         continue
                     quarantine_file(member.path, candidate["game_title"], validation, candidate, root, result.final_url)
                     print(f"  QUARANTINED: {member.path.name} — {validation.summary}")
-                candidate["status"] = "imported" if imported_count else "quarantined"
-                candidate["result"] = (f"{imported_count} member(s) imported; {len(members)-imported_count} member(s) quarantined or skipped."
-                                       if members else "Archive preserved in quarantine because no supported game files were extracted.")
+                if imported_count:
+                    candidate["status"] = "imported"
+                elif members and duplicate_count == len(members):
+                    candidate["status"] = "duplicate"
+                else:
+                    candidate["status"] = "quarantined"
+                candidate["result"] = (
+                    f"{imported_count} member(s) imported; {duplicate_count} duplicate(s); "
+                    f"{len(members) - imported_count - duplicate_count} member(s) quarantined or skipped."
+                    if members else
+                    "Archive preserved in quarantine because no supported game files were extracted."
+                )
                 # Extraction folders are cleaned in the per-candidate finally
                 # block, so failures cannot leave staging debris and parallel
                 # NUGE instances cannot delete each other's work directories.
@@ -2812,20 +2823,22 @@ def quarantine_file(path: Path, title: str, validation: Validation, candidate: d
     atomic_json(quarantine / "quarantine-manifest.json", log)
 
 
+def _spreadsheet_safe_cell(value: Any) -> Any:
+    """Neutralize untrusted text that spreadsheet programs may execute as formulas."""
+    if not isinstance(value, str):
+        return value
+    if value.lstrip(" \t\r\n").startswith(("=", "+", "-", "@")):
+        return "'" + value
+    return value
+
+
 def write_batch_report(rows: list[dict[str, Any]]) -> None:
     stamp = report_stamp()
     csv_path = REPORT_DIR / f"batch_{stamp}.csv"
     txt_path = REPORT_DIR / f"batch_{stamp}.txt"
     REPORT_DIR.mkdir(parents=True, exist_ok=True)
     fields = list(rows[0].keys()) if rows else ["status", "result"]
-    def spreadsheet_safe(value: Any) -> Any:
-        if not isinstance(value, str):
-            return value
-        if value.lstrip(" \t\r\n").startswith(("=", "+", "-", "@")):
-            return "'" + value
-        return value
-
-    safe_rows = [{key: spreadsheet_safe(value) for key, value in row.items()} for row in rows]
+    safe_rows = [{key: _spreadsheet_safe_cell(value) for key, value in row.items()} for row in rows]
     with csv_path.open("w", encoding="utf-8-sig", newline="") as stream:
         writer = csv.DictWriter(stream, fieldnames=fields)
         writer.writeheader()
@@ -2987,7 +3000,10 @@ def audit_library(config: dict[str, Any]) -> None:
         fields = ["relative_path", "size", "sha256", "platform", "valid", "level", "summary"]
         writer = csv.DictWriter(stream, fieldnames=fields)
         writer.writeheader()
-        writer.writerows(rows)
+        writer.writerows([
+            {key: _spreadsheet_safe_cell(value) for key, value in row.items()}
+            for row in rows
+        ])
     counts: dict[str, int] = {}
     for row in rows:
         counts[row["level"]] = counts.get(row["level"], 0) + 1

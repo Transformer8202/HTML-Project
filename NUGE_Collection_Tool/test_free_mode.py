@@ -31,6 +31,10 @@ class FreeModeTests(unittest.TestCase):
             effective = catalog_scan.call_args.args[1]
             self.assertEqual(effective["free_discovery_engine"], "catalog_first")
             self.assertEqual(effective["catalog_max_requests_per_source"], 60)
+            self.assertEqual(effective["catalog_failure_cache_ttl_minutes"], 60)
+            self.assertNotIn("catalog_max_wp_pages", effective)
+            self.assertNotIn("catalog_max_sitemap_files", effective)
+            self.assertNotIn("catalog_max_index_pages", effective)
             self.assertEqual(config["max_pages_per_source"], 25)
             self.assertEqual(config["max_crawl_depth"], 2)
             self.assertTrue(config_path.is_file())
@@ -100,8 +104,8 @@ class FreeModeTests(unittest.TestCase):
             dummy = DummyCore()
             with patch.object(free_mode, "scan_catalog_sources", return_value=(0, [])) as catalog_scan:
                 free_mode.install(dummy)
-                self.assertEqual(dummy.VERSION, "1.4.16")
-                self.assertIn("1.4.16", dummy.USER_AGENT)
+                self.assertEqual(dummy.VERSION, "1.4.17")
+                self.assertIn("1.4.17", dummy.USER_AGENT)
                 self.assertIs(dummy.extract_zip_safely, free_mode.extract_zip_safely)
                 self.assertTrue(dummy._nuge_free_mode_installed)
                 self.assertEqual(dummy.scan_sources({}), (0, []))
@@ -214,6 +218,26 @@ class FreeModeTests(unittest.TestCase):
             self.assertEqual(imported.read_bytes(), bytes(rom))
             saved = json.loads(discoveries.read_text(encoding="utf-8"))
             self.assertEqual(saved["candidates"][0]["status"], "imported")
+
+            # A second archive containing only the already-imported image is
+            # a duplicate, not a quarantined archive.
+            duplicate_candidate = dict(candidate)
+            duplicate_candidate.update({
+                "id": "fixture-zip-duplicate",
+                "status": "discovered",
+            })
+            discoveries.write_text(json.dumps({"candidates": [duplicate_candidate]}), encoding="utf-8")
+            core.process_downloads({
+                "library_dir": str(library),
+                "max_download_mb": 4,
+                "max_unpacked_mb": 4,
+                "max_archive_ratio": 120,
+                "auto_import_structurally_valid": True,
+                "request_delay_ms": 0,
+            })
+            duplicate_saved = json.loads(discoveries.read_text(encoding="utf-8"))
+            self.assertEqual(duplicate_saved["candidates"][0]["status"], "duplicate")
+            self.assertIn("1 duplicate(s)", duplicate_saved["candidates"][0]["result"])
             self.assertFalse(list(stage.glob("*.part.zip")))
             self.assertTrue(other_instance_stage.is_dir())
             self.assertEqual(list(stage.glob("extract_*")), [other_instance_stage])

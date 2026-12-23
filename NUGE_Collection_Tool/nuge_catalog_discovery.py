@@ -1949,6 +1949,53 @@ class CatalogScanner:
         scan_keys: set[str] = set()
         run_leads = []
         started = datetime.now(timezone.utc).strftime("%Y%m%d_%H%M%S_%f")
+        active_source_ids = {
+            str(source.get("id", "")).strip()
+            for source in sources
+            if source.get("authorized_by_user")
+            and str(source.get("id", "")).strip()
+            and urllib.parse.urlsplit(str(source.get("url", "")).strip()).scheme in {"http", "https"}
+            and urllib.parse.urlsplit(str(source.get("url", "")).strip()).hostname
+        }
+        # Reclassify persisted page identities under the corrected classifier,
+        # but keep them historical until the source is seen again this scan.
+        historical_reclassified = 0
+        for record in self.index_entries.values():
+            if not isinstance(record, dict):
+                continue
+            record.pop("last_seen_scan_id", None)
+            record["identity_revalidation_status"] = "historical_not_revisited_this_scan"
+            source_id = str(record.get("source_id", ""))
+            if source_id not in active_source_ids:
+                record["identity_revalidation_status"] = "historical_source_inactive_or_unauthorized"
+                continue
+            game = wishlist_by_key.get(str(record.get("wishlist_key", "")))
+            if not isinstance(game, dict):
+                record["identity_revalidation_status"] = "historical_wishlist_entry_removed"
+                continue
+            reassessed = classify_catalog_page(
+                self.core, [game],
+                str(record.get("page_title", "")),
+                str(record.get("page_url", "")),
+            )
+            new_classification = str(reassessed.get("classification", "no_match"))
+            previous_classification = str(record.get("match_classification", "historical_unverified"))
+            if new_classification == "no_match":
+                record["historical_previous_classification"] = previous_classification
+                record["match_classification"] = "historical_unconfirmed"
+                record["identity_revalidation_status"] = "classifier_no_longer_confirms"
+            elif new_classification in {"exact", "variant", "related", "supporting", "platform_mismatch"}:
+                if new_classification != previous_classification:
+                    record["historical_previous_classification"] = previous_classification
+                    historical_reclassified += 1
+                record["match_classification"] = new_classification
+                record["underlying_classification"] = reassessed.get("underlying_classification", new_classification)
+                record["page_type"] = reassessed.get("page_type", record.get("page_type", "unknown"))
+                record["candidate_platform"] = reassessed.get("candidate_platform", "")
+                record["platform_status"] = reassessed.get("platform_status", "unspecified")
+                record["variant_markers"] = reassessed.get("variant_markers", [])
+                record["confidence"] = int(reassessed.get("confidence", record.get("confidence", 0)))
+                record["identity_revalidation_status"] = "historical_reclassified_not_revisited_this_scan"
         report_path = Path(self.core.REPORT_DIR) / f"catalog_discovery_{started}.json"
         for source in sources:
             source_url = str(source.get("url", "")).strip()
@@ -1971,7 +2018,17 @@ class CatalogScanner:
                 "feed_records_examined": 0,
                 "html_index_pages_examined": 0,
                 "external_urls_skipped": 0,
+                "robots_status": "not_checked",
+                "robots_disallowed_urls_skipped": 0,
                 "ambiguous_records": 0,
+                "ambiguous_examples": [],
+                "successful_responses": 0,
+                "failed_requests": 0,
+                "unsupported_endpoints": 0,
+                "cached_failures": 0,
+                "rate_limited": False,
+                "retry_after": None,
+                "scan_id": started,
                 "matches": 0,
                 "variant_references": 0,
                 "related_title_references": 0,
@@ -2005,7 +2062,20 @@ class CatalogScanner:
             origin = _origin(source_url)
             self.fetcher = self._make_fetcher(root_host)
             try:
-                wp_ok = self._wordpress(source, wishlist, origin, summary)
+                # robots.txt is checked before any other request, including
+                # WordPress API URLs, so disallowed paths are never requested.
+                robots_url = urllib.parse.urljoin(origin, "robots.txt")
+                robots, robots_outcome = self._fetch_parsed(
+                    robots_url, "robots_sitemaps_v3", _parse_robots,
+                    summary, summary["root_host"],
+                )
+                summary["_robots_payload"] = robots if isinstance(robots, dict) else None
+                summary["robots_status"] = "available" if isinstance(robots, dict) else (
+                    "disallowed" if robots_outcome == "robots_disallowed" else "unavailable"
+                )
+                wp_ok = False
+                if not summary["access_blocked_http_status"] and not summary["rate_limited"]:
+                    wp_ok = self._wordpress(source, wishlist, origin, summary)
                 if wp_ok:
                     summary["adapters_used"].append("wordpress_rest")
                 # A complete WordPress post index with exact matches is already a
@@ -2016,15 +2086,15 @@ class CatalogScanner:
                     or not summary["matches"]
                     or summary["wordpress_pages_truncated"]
                 )
-                if need_fallback_indexes and not summary["access_blocked_http_status"]:
+                if need_fallback_indexes and not summary["access_blocked_http_status"] and not summary["rate_limited"]:
                     sitemap_ok = self._sitemaps(source, wishlist, origin, summary)
                     if sitemap_ok or summary["sitemap_files_examined"]:
                         summary["adapters_used"].append("robots_sitemap")
-                    if not summary["access_blocked_http_status"]:
+                    if not summary["access_blocked_http_status"] and not summary["rate_limited"]:
                         feed_ok = self._feed(source, wishlist, origin, summary)
                         if feed_ok or summary["feed_status"] == "available":
                             summary["adapters_used"].append("rss_atom")
-                    if not summary["access_blocked_http_status"]:
+                    if not summary["access_blocked_http_status"] and not summary["rate_limited"]:
                         html_ok = self._html_indexes(source, wishlist, source_url, summary)
                         if html_ok or summary["html_index_pages_examined"]:
                             summary["adapters_used"].append("html_indexes")
@@ -2085,21 +2155,41 @@ class CatalogScanner:
                     "restriction, not evidence that wishlist titles are absent; no access-control "
                     "bypass is attempted."
                 )
+            elif summary["rate_limited"]:
+                summary["status"] = "partial_scan" if summary["successful_responses"] else "scan_failed"
+                summary["diagnosis"] = (
+                    "The source returned HTTP 429. NUGE stopped requests for this source and "
+                    "will respect the supplied Retry-After value on a later run; it will not retry "
+                    "or wait out the limit automatically."
+                )
+                if summary["retry_after"]:
+                    summary["diagnosis"] += f" Retry-After: {summary['retry_after']}."
+            elif summary["failed_requests"]:
+                summary["status"] = "partial_scan" if summary["successful_responses"] else "scan_failed"
+                summary["diagnosis"] = (
+                    "The source could not be scanned reliably because requests failed. "
+                    "This is not evidence that wishlist titles are absent. "
+                    + (summary["errors"][0] if summary["errors"] else "No detailed error was retained.")
+                )
             else:
-                if summary["status"] != "partial_scan":
-                    summary["status"] = (
-                        "catalog_matches_found" if summary["matches"]
-                        else "catalog_references_found" if final_source_records
-                        else "no_catalog_matches"
-                    )
+                summary["status"] = (
+                    "catalog_matches_found" if summary["matches"]
+                    else "catalog_references_found" if final_source_records
+                    else "no_catalog_matches"
+                )
                 summary["diagnosis"] = (
                     "Exact wishlist-title page metadata was found. Modified variants, "
-                "related editions, and supporting pages are classified separately; "
+                    "related editions, and supporting pages are classified separately; "
                     "none of these references verifies a game file."
                     if summary["matches"] else
                     "No exact wishlist-title metadata was found through the supported public catalog indexes. "
                     "The site may require JavaScript, an unsupported custom API, or manual inspection."
                 )
+                if summary["unsupported_endpoints"] and not summary["successful_responses"]:
+                    summary["diagnosis"] += (
+                        f" {summary['unsupported_endpoints']} expected catalog endpoints returned "
+                        "not-found/not-supported responses."
+                    )
             if summary["request_budget_reached"]:
                 summary["diagnosis"] += " The per-source request budget was reached."
             keys = final_exact_keys
@@ -2110,6 +2200,9 @@ class CatalogScanner:
                     run_leads.append(item)
             summary["matched_wishlist_keys"] = sorted(keys)
             summary["catalog_record_ids"] = sorted(summary["catalog_record_ids"])
+            if summary["errors"]:
+                print(f"    First scan error: {summary['errors'][0]}", flush=True)
+            summary.pop("_robots_payload", None)
             del summary["root_host"]
             print(
                 f"  {summary['source_label']}: {summary['status']} | "
@@ -2129,8 +2222,15 @@ class CatalogScanner:
             self._save_index()
             summaries.append(summary)
             # Checkpoint the report after each completed source.
-            saved_index_keys = self._saved_exact_wishlist_keys(wishlist)
+            saved_index_keys = self._saved_exact_wishlist_keys(wishlist, active_source_ids, started)
             current_wishlist_keys = {self.core.wishlist_entry_key(item) for item in wishlist}
+            historical_exact_keys = sorted({
+                str(record.get("wishlist_key", ""))
+                for record in self.index_entries.values()
+                if isinstance(record, dict)
+                and record.get("match_classification") == "exact"
+                and str(record.get("wishlist_key", "")) in current_wishlist_keys
+            })
             saved_index_unmatched_keys = sorted(current_wishlist_keys - set(saved_index_keys))
             self.core.atomic_json(report_path, {
                 "mode": "catalog_metadata_only",
@@ -2159,9 +2259,13 @@ class CatalogScanner:
                 "wishlist_matched_keys_in_saved_index": saved_index_keys,
                 "wishlist_unmatched_count_in_saved_index": len(saved_index_unmatched_keys),
                 "wishlist_unmatched_keys_in_saved_index": saved_index_unmatched_keys,
+                "catalog_historical_exact_wishlist_entries_in_saved_index": len(historical_exact_keys),
+                "wishlist_historical_exact_keys_in_saved_index": historical_exact_keys,
+                "historical_reclassified_records_this_scan": historical_reclassified,
                 "saved_index_coverage_note": (
-                    "Saved-index matches are historical exact-title page references from this and prior scans; "
-                    "they may not have been revisited or revalidated in the current scan."
+                    "Saved-index coverage counts exact page records re-confirmed during this scan by currently "
+                    "enabled and authorized sources. Historical exact records are listed separately and are "
+                    "not treated as current coverage."
                 ),
                 "wishlist_unmatched_count_this_scan": len(wishlist) - len(scan_keys),
                 "wishlist_unmatched_keys_this_scan": [
@@ -2185,11 +2289,11 @@ class CatalogScanner:
             for item in wishlist
             if self.core.wishlist_entry_key(item) not in scan_keys
         ]
-        saved_index_keys = self._saved_exact_wishlist_keys(wishlist)
+        saved_index_keys = self._saved_exact_wishlist_keys(wishlist, active_source_ids, started)
         print(
             f"\nCatalog discovery complete: {len(scan_keys)}/{len(wishlist)} wishlist entries "
-            f"matched in this scan; {len(saved_index_keys)}/{len(wishlist)} have exact-title "
-            f"references in the saved index. {len(run_leads)} catalog references reported."
+            f"matched in this scan; {len(saved_index_keys)}/{len(wishlist)} were re-confirmed "
+            f"by active sources. {len(run_leads)} catalog references reported."
         )
         print(f"Saved catalog index: {self.index_path}")
         print(f"Catalog report: {report_path}")
