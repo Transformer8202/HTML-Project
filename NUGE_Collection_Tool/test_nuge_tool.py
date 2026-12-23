@@ -516,7 +516,7 @@ class WishlistImportTests(unittest.TestCase):
             with patch.object(tool, "WISHLIST_PATH", path), \
                  patch("builtins.input", side_effect=["2", "y"]):
                 tool.remove_wishlist_title()
-            self.assertEqual([x["title"] for x in tool.load_wishlist()], ["Keep this"])
+                self.assertEqual([x["title"] for x in tool.load_wishlist()], ["Keep this"])
 
 
     def test_imports_list_of_titles_and_game_objects_without_platform_names(self):
