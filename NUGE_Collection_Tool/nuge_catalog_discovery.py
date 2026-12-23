@@ -303,6 +303,12 @@ def _identity_suffix_tokens(tokens: list[str], *, is_url: bool) -> list[str]:
     return result
 
 
+def _http_access_denial_status(detail: str) -> int | None:
+    """Return explicit HTTP authentication/authorization denial codes."""
+    match = re.search(r"\bHTTP\s+(401|403)\b", str(detail), flags=re.IGNORECASE)
+    return int(match.group(1)) if match else None
+
+
 def _reliable_catalog_label(value: str) -> str:
     """Reject numeric pagination/rating badges as game titles."""
     label = " ".join(str(value or "").split())[:600]
@@ -1116,6 +1122,9 @@ class CatalogScanner:
             return payload, "network"
         except Exception as exc:
             detail = f"{type(exc).__name__}: {exc}"
+            denied_status = _http_access_denial_status(detail)
+            if denied_status is not None:
+                summary["access_blocked_http_status"] = denied_status
             if len(summary["errors"]) < 12:
                 summary["errors"].append(f"{self.core.safe_report_url(url)}: {detail}")
             return None, "error"
@@ -1772,6 +1781,7 @@ class CatalogScanner:
                 "_no_match_page_urls": set(),
                 "_no_match_candidate_samples_by_url": {},
                 "errors": [],
+                "access_blocked_http_status": None,
                 "request_budget_reached": False,
                 "lead_limit_reached": False,
                 "adapters_used": [],
@@ -1805,7 +1815,7 @@ class CatalogScanner:
                     or not summary["matches"]
                     or summary["wordpress_pages_truncated"]
                 )
-                if need_fallback_indexes:
+                if need_fallback_indexes and not summary["access_blocked_http_status"]:
                     sitemap_ok = self._sitemaps(source, wishlist, origin, summary)
                     if sitemap_ok or summary["sitemap_files_examined"]:
                         summary["adapters_used"].append("robots_sitemap")
@@ -1816,11 +1826,17 @@ class CatalogScanner:
                     if html_ok or summary["html_index_pages_examined"]:
                         summary["adapters_used"].append("html_indexes")
                 summary["status"] = (
-                    "catalog_matches_found" if summary["matches"]
+                    "access_blocked" if summary["access_blocked_http_status"]
+                    else "catalog_matches_found" if summary["matches"]
                     else "catalog_references_found" if summary["catalog_record_ids"]
                     else "no_catalog_matches"
                 )
                 summary["diagnosis"] = (
+                    f"The source returned HTTP {summary['access_blocked_http_status']}. "
+                    "NUGE stopped probing alternate catalog endpoints. This is an access "
+                    "restriction, not evidence that wishlist titles are absent; no access-control "
+                    "bypass is attempted."
+                    if summary["access_blocked_http_status"] else
                     "Exact wishlist-title page metadata was found. Modified variants, "
                     "related editions, and supporting pages are classified separately; "
                     "none of these references verifies a game file."
@@ -1858,20 +1874,29 @@ class CatalogScanner:
             )
             summary["matched_wishlist_keys"] = final_exact_keys
             self._finalize_no_match_audit(summary)
-            if summary["status"] != "partial_scan":
-                summary["status"] = (
-                    "catalog_matches_found" if summary["matches"]
-                    else "catalog_references_found" if final_source_records
-                    else "no_catalog_matches"
+            if summary["access_blocked_http_status"]:
+                summary["status"] = "access_blocked" if not final_source_records else "partial_scan"
+                summary["diagnosis"] = (
+                    f"The source returned HTTP {summary['access_blocked_http_status']}. "
+                    "NUGE stopped probing alternate catalog endpoints. This is an access "
+                    "restriction, not evidence that wishlist titles are absent; no access-control "
+                    "bypass is attempted."
                 )
-            summary["diagnosis"] = (
-                "Exact wishlist-title page metadata was found. Modified variants, "
+            else:
+                if summary["status"] != "partial_scan":
+                    summary["status"] = (
+                        "catalog_matches_found" if summary["matches"]
+                        else "catalog_references_found" if final_source_records
+                        else "no_catalog_matches"
+                    )
+                summary["diagnosis"] = (
+                    "Exact wishlist-title page metadata was found. Modified variants, "
                 "related editions, and supporting pages are classified separately; "
-                "none of these references verifies a game file."
-                if summary["matches"] else
-                "No exact wishlist-title metadata was found through the supported public catalog indexes. "
-                "The site may require JavaScript, an unsupported custom API, or manual inspection."
-            )
+                    "none of these references verifies a game file."
+                    if summary["matches"] else
+                    "No exact wishlist-title metadata was found through the supported public catalog indexes. "
+                    "The site may require JavaScript, an unsupported custom API, or manual inspection."
+                )
             if summary["request_budget_reached"]:
                 summary["diagnosis"] += " The per-source request budget was reached."
             keys = final_exact_keys

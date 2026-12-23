@@ -1,7 +1,7 @@
 NUGE COLLECTION TOOL — LIGHTWEIGHT EDITION
 =========================================
 
-CURRENT DEFAULT: FREE CATALOG MODE (V1.4.13)
+CURRENT DEFAULT: FREE CATALOG MODE (V1.4.14)
 ---------------------------------------------
 The normal Windows launcher uses a local, standard-library catalog indexer. It
 does not call the OpenAI API, read OPENAI_API_KEY, or require paid credits.
@@ -62,6 +62,16 @@ POKÉMON VARIANT IDENTITY (V1.4.13)
   rescanning the full wishlist for each catalog page.
 - Cached metadata is reclassified on the next scan. No cache/index reset,
   request-budget change, or data migration is required.
+
+SOURCE ACCESS DIAGNOSIS (V1.4.14)
+--------------------------------
+- Explicit HTTP 401/403 responses stop the remaining catalog adapters for that
+  source instead of probing more endpoints that are being denied.
+- Reports use access_blocked (or partial_scan when earlier records were already
+  found) and preserve the HTTP status. An access denial is not reported as
+  no_catalog_matches.
+- Unsupported endpoints and ordinary not-found responses still allow the other
+  catalog adapters to run. NUGE never attempts to bypass access controls.
 
 A minimalist Windows command-line utility. No desktop app, local web server,
 Edge window, browser automation, or third-party Python packages.

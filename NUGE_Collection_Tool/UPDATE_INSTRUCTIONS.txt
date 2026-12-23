@@ -1,4 +1,4 @@
-NUGE COLLECTION TOOL v1.4.13 UPDATE
+NUGE COLLECTION TOOL v1.4.14 UPDATE
 ====================================
 
 1. Close the running NUGE Collection Tool.
@@ -15,11 +15,18 @@ NUGE COLLECTION TOOL v1.4.13 UPDATE
    saved sources, wishlist, discovery history, catalog index/cache, reports,
    and library settings.
 5. Keep E:\ROM_Downloader\NUGE_Game_Wishlist.json in place.
-6. Launch Run_NUGE_Collection_Tool.bat and confirm the header reports v1.4.13.
+6. Launch Run_NUGE_Collection_Tool.bat and confirm the header reports v1.4.14.
 7. Run option 2 to rebuild catalog classifications. No cache reset is needed.
 
 WHAT CHANGED
 ------------
+- Explicit HTTP 401/403 responses now stop further catalog adapter requests
+  for that source. The report shows access_blocked (or partial_scan if earlier
+  records were found), preserves the HTTP status, and does not mislabel a
+  blocked source as no_catalog_matches. Ordinary unsupported/not-found
+  endpoints still fall through to other adapters.
+- The free-mode application version and User-Agent now report v1.4.14.
+
 - New audited Pokémon rules cover Boundless/Infinite Black 2, Aether/Volt White
   2, Volt White 2 Redux, Blaze Black 2 Redux, Origin Heart Gold, Polished
   Crystal, more Emerald/Platinum hacks, Dark Diamond, and Super Glazed.
