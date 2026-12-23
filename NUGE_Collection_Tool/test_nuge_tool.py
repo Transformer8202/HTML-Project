@@ -235,11 +235,11 @@ class PersistenceHardeningTests(unittest.TestCase):
     def test_load_json_accepts_utf8_bom(self):
         with tempfile.TemporaryDirectory() as d:
             path = Path(d) / "state.json"
-            path.write_bytes(b"\\xef\\xbb\\xbf" + b'{"preserved": true}')
+            path.write_bytes(b"\xef\xbb\xbf" + b'{"preserved": true}')
             self.assertEqual(tool.load_json(path, {}), {"preserved": True})
 
     def test_load_json_fails_closed_and_preserves_invalid_data_with_or_without_backup(self):
-        bad_inputs = (b'{"truncated": ', b"\\xff\\xfe\\x80")
+        bad_inputs = (b'{"truncated": ', b"\xff\xfe\x80")
         for bad_bytes in bad_inputs:
             for with_backup in (False, True):
                 with self.subTest(bad_bytes=bad_bytes, with_backup=with_backup):
@@ -332,7 +332,7 @@ class NetworkTransferIntegrityTests(unittest.TestCase):
                     self.send_header("Content-Type", "application/octet-stream")
                     self.send_header("Transfer-Encoding", "chunked")
                     self.end_headers()
-                    self.wfile.write(b"8\\r\\npartial\\r\\n")
+                    self.wfile.write(b"8\r\npartial\r\n")
                     self.wfile.flush()
                     self.close_connection = True
                 elif self.path == "/exact":
