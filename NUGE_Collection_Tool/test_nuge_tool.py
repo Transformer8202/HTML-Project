@@ -73,6 +73,46 @@ class FormatTests(unittest.TestCase):
             self.assertEqual(result.level, "structurally_valid")
             self.assertTrue(any("non-cryptographic" in x for x in result.details))
 
+    def test_gb_checksum_validation_uses_bounded_reads(self):
+        with tempfile.TemporaryDirectory() as d:
+            p = Path(d) / "streamed.gb"
+            data = bytearray(32 * 1024)
+            data[0x104:0x134] = tool.GB_LOGO
+            data[0x134:0x13B] = b"TESTGB "
+            data[0x148] = 0
+            checksum = 0
+            for value in data[0x134:0x14D]:
+                checksum = (checksum - value - 1) & 0xFF
+            data[0x14D] = checksum
+            p.write_bytes(data)
+            original_open = Path.open
+
+            class GuardedReader:
+                def __init__(self, wrapped):
+                    self.wrapped = wrapped
+                def __enter__(self):
+                    self.wrapped.__enter__()
+                    return self
+                def __exit__(self, *args):
+                    return self.wrapped.__exit__(*args)
+                def read(self, size=-1):
+                    if size < 0:
+                        raise AssertionError("Validator must not read the entire ROM into memory.")
+                    return self.wrapped.read(size)
+                def __getattr__(self, name):
+                    return getattr(self.wrapped, name)
+
+            def guarded_open(path, *args, **kwargs):
+                stream = original_open(path, *args, **kwargs)
+                if Path(path) == p and args and args[0] == "rb":
+                    return GuardedReader(stream)
+                return stream
+
+            with patch.object(Path, "open", new=guarded_open):
+                result = tool.validate_rom(p)
+            self.assertTrue(result.valid)
+            self.assertEqual(result.level, "structurally_valid")
+
     def test_gb_rejects_truncated_declared_size(self):
         with tempfile.TemporaryDirectory() as d:
             p = Path(d) / "short.gbc"
@@ -92,6 +132,133 @@ class FormatTests(unittest.TestCase):
             p.write_bytes(b"NES\x1a" + bytes([2, 0]) + bytes(10) + bytes(16 * 1024))
             self.assertFalse(tool.validate_rom(p).valid)
 
+
+    def test_nds_rejects_blank_header_even_when_extension_and_size_look_valid(self):
+        with tempfile.TemporaryDirectory() as d:
+            p = Path(d) / "blank.nds"
+            p.write_bytes(bytes(0x10000))
+            result = tool.validate_rom(p)
+            self.assertFalse(result.valid)
+            self.assertIn("title", result.summary.casefold())
+
+    def test_nds_accepts_synthetic_header_with_bounded_nonoverlapping_arm_sections(self):
+        with tempfile.TemporaryDirectory() as d:
+            p = Path(d) / "valid.nds"
+            data = bytearray(0x10000)
+            data[:12] = b"TEST NDS    "
+            data[0x0C:0x10] = b"TNDS"
+            data[0x10:0x12] = b"01"
+            data[0x12] = 0
+            data[0x80:0x84] = len(data).to_bytes(4, "little")
+            data[0x20:0x24] = (0x4000).to_bytes(4, "little")
+            data[0x2C:0x30] = (0x1000).to_bytes(4, "little")
+            data[0x30:0x34] = (0x8000).to_bytes(4, "little")
+            data[0x3C:0x40] = (0x1000).to_bytes(4, "little")
+            p.write_bytes(data)
+            result = tool.validate_rom(p)
+            self.assertTrue(result.valid)
+            self.assertEqual(result.level, "structurally_valid")
+
+    def test_nds_rejects_overlapping_arm_sections(self):
+        with tempfile.TemporaryDirectory() as d:
+            p = Path(d) / "overlap.nds"
+            data = bytearray(0x10000)
+            data[:12] = b"TEST NDS    "
+            data[0x0C:0x10] = b"TNDS"
+            data[0x10:0x12] = b"01"
+            data[0x12] = 0
+            data[0x80:0x84] = len(data).to_bytes(4, "little")
+            data[0x20:0x24] = (0x4000).to_bytes(4, "little")
+            data[0x2C:0x30] = (0x5000).to_bytes(4, "little")
+            data[0x30:0x34] = (0x6000).to_bytes(4, "little")
+            data[0x3C:0x40] = (0x1000).to_bytes(4, "little")
+            p.write_bytes(data)
+            result = tool.validate_rom(p)
+            self.assertFalse(result.valid)
+            self.assertIn("overlap", result.summary.casefold())
+
+class DownloadAuthorizationTests(unittest.TestCase):
+    def setUp(self):
+        self.game = {"id": "homebrew-1", "title": "Example Homebrew", "aliases": [], "platform": "GameBoyAdvance", "distribution_type": "homebrew"}
+        self.candidate = {
+            "id": "../../outside-directory/escape",
+            "url": "https://catalog.example.test/files/example-homebrew.gba",
+            "source_id": "source-1", "game_id": "homebrew-1",
+            "wishlist_key": tool.wishlist_entry_key(self.game),
+            "game_title": "Example Homebrew", "platform_hint": "GameBoyAdvance",
+            "distribution_type": "unspecified", "filename": "example-homebrew.gba",
+            "extension": ".gba", "confidence": 95,
+        }
+
+    def reason(self, game=None, candidate=None, hosts=None):
+        selected = game or self.game
+        return tool._download_candidate_block_reason(
+            candidate or self.candidate, {"source-1"},
+            hosts if hosts is not None else {"catalog.example.test"},
+            {tool.wishlist_entry_key(selected): selected},
+        )
+
+    def test_saved_candidate_cannot_grant_rights_disallowed_by_canonical_wishlist(self):
+        game = dict(self.game, distribution_type="unspecified")
+        candidate = dict(self.candidate, distribution_type="homebrew")
+        self.assertIn("Automatic downloads are disabled", self.reason(game, candidate))
+
+    def test_candidate_metadata_does_not_override_canonical_permission(self):
+        self.assertEqual(self.reason(), "")
+
+    def test_external_file_host_requires_separate_authorization(self):
+        candidate = dict(self.candidate, url="https://files.other.test/example-homebrew.gba")
+        self.assertIn("file host", self.reason(candidate=candidate).casefold())
+
+    def test_saved_extension_and_filename_must_match_url(self):
+        candidate = dict(self.candidate, extension=".zip")
+        self.assertIn("extension", self.reason(candidate=candidate).casefold())
+        candidate = dict(self.candidate, filename="other.gba")
+        self.assertIn("filename", self.reason(candidate=candidate).casefold())
+
+    def test_host_allowlist_blocks_redirect_destination_before_dns(self):
+        fetcher = tool.SafeFetcher(allowed_hosts={"catalog.example.test"})
+        with patch("nuge_tool.resolve_public_ips") as resolve:
+            with self.assertRaises(tool.SafeNetworkError):
+                fetcher._request("https://evil.example.test/file.gba", {})
+            resolve.assert_not_called()
+        self.assertFalse(tool.is_same_site_or_subdomain(
+            "https://catalog.example.test.evil.invalid/file.gba", "catalog.example.test",
+        ))
+
+class PersistenceHardeningTests(unittest.TestCase):
+    def test_report_stamps_have_microsecond_uniqueness(self):
+        stamps = {tool.report_stamp() for _ in range(20)}
+        self.assertEqual(len(stamps), 20)
+
+    def test_load_json_falls_back_to_backup_after_invalid_utf8(self):
+        with tempfile.TemporaryDirectory() as d:
+            path = Path(d) / "state.json"
+            path.write_bytes(b"\xff\xfe\x80")
+            backup = path.with_suffix(path.suffix + ".bak")
+            backup.write_text('{"preserved": true}', encoding="utf-8")
+            self.assertEqual(tool.load_json(path, {}), {"preserved": True})
+
+    def test_atomic_json_writes_use_unique_temporary_files(self):
+        with tempfile.TemporaryDirectory() as d:
+            path = Path(d) / "state.json"
+            errors = []
+            def write(index):
+                try:
+                    for iteration in range(10):
+                        tool.atomic_json(path, {"writer": index, "iteration": iteration})
+                except Exception as exc:
+                    errors.append(exc)
+            threads = [threading.Thread(target=write, args=(i,)) for i in range(4)]
+            for thread in threads:
+                thread.start()
+            for thread in threads:
+                thread.join()
+            self.assertEqual(errors, [])
+            value = json.loads(path.read_text(encoding="utf-8"))
+            self.assertIn(value["writer"], range(4))
+            self.assertIn(value["iteration"], range(10))
+            self.assertEqual(list(Path(d).glob("*.tmp")), [])
 
 class ArchiveTests(unittest.TestCase):
     def test_valid_zip_member_is_extracted_for_validation(self):
@@ -118,6 +285,23 @@ class ArchiveTests(unittest.TestCase):
         found, summary = tool.discover_source(source, [{"title": "Example Game", "aliases": []}], {}, tool.SafeFetcher())
         self.assertEqual(found, [])
         self.assertEqual(summary["status"], "blocked")
+
+    def test_sensitive_source_url_is_rejected_before_fetching(self):
+        class NeverFetcher:
+            def set_allowed_hosts(self, hosts):
+                raise AssertionError("Sensitive source URL must be rejected before fetch setup.")
+            def fetch_bytes(self, *args, **kwargs):
+                raise AssertionError("Sensitive source URL must not be fetched.")
+        source = {
+            "id": "private", "url": "https://example.test/?access_token=secret",
+            "authorized_by_user": True,
+        }
+        found, summary = tool.discover_source(
+            source, [{"title": "Example Game", "aliases": []}], {}, NeverFetcher(),
+        )
+        self.assertEqual(found, [])
+        self.assertEqual(summary["status"], "failed")
+        self.assertIn("HTTP(S)", summary["reason"])
 
 
 class ArchiveBatchIdentityTests(unittest.TestCase):
@@ -171,17 +355,23 @@ class ArchiveBatchIdentityTests(unittest.TestCase):
                 candidate = {
                     "id": "collection01", "url": url, "source_id": "local",
                     "source_label": "local test source", "game_title": "Pokemon Collection",
-                    "filename": "Pokemon Collection.zip", "extension": ".zip",
+                    "filename": "collection.zip", "extension": ".zip",
                     "confidence": 100, "evidence": "test fixture", "status": "discovered",
                     "distribution_type": "homebrew",
                 }
                 discoveries_file.write_text(json.dumps({"candidates": [candidate]}), encoding="utf-8")
-                sources_file.write_text(json.dumps({"sources": [{"id": "local", "authorized_by_user": True, "enabled": True}]}), encoding="utf-8")
+                sources_file.write_text(json.dumps({"sources": [{
+                    "id": "local", "url": f"http://127.0.0.1:{server.server_port}/",
+                    "authorized_by_user": True, "enabled": True,
+                }]}), encoding="utf-8")
                 wishlist = [
                     {"title": "Pokemon Collection", "aliases": [], "distribution_type": "homebrew"},
                     {"title": "Pokemon Red", "aliases": [], "distribution_type": "homebrew"},
                     {"title": "Pokemon Blue", "aliases": [], "distribution_type": "homebrew"},
                 ]
+                candidate["wishlist_key"] = tool.wishlist_entry_key(wishlist[0])
+                candidate["game_id"] = str(wishlist[0].get("id", ""))
+                discoveries_file.write_text(json.dumps({"candidates": [candidate]}), encoding="utf-8")
                 config = {"library_dir": str(library), "max_download_mb": 4, "max_unpacked_mb": 8,
                           "max_archive_ratio": 120, "auto_import_structurally_valid": True}
                 real_fetcher = tool.SafeFetcher
@@ -371,7 +561,8 @@ class LocalEndToEndTests(unittest.TestCase):
                     body = (b'<html><body><article class="game-card">'
                             b'<h2>Pokemon Test Homebrew</h2>'
                             b'<a href="/files/pokemon_test_homebrew.gba">Download</a>'
-                            b'</article></body></html>')
+                            + f'<a href="http://localhost:{server.server_port}/files/pokemon_test_homebrew.gba">External mirror</a>'.encode()
+                            + b'</article></body></html>')
                     self.send_response(200)
                     self.send_header("Content-Type", "text/html; charset=utf-8")
                     self.send_header("Content-Length", str(len(body)))
@@ -408,6 +599,7 @@ class LocalEndToEndTests(unittest.TestCase):
                 self.assertEqual(summary["status"], "candidates_found")
                 self.assertEqual(len(candidates), 1)
                 self.assertEqual(candidates[0]["game_title"], "Pokemon Test Homebrew")
+                self.assertGreater(summary["external_intermediate_links_not_followed"], 0)
                 staged = Path(tempfile.gettempdir()) / "nuge_local_fixture.part.gba"
                 try:
                     result = tool.SafeFetcher(allow_nonstandard_ports=True).fetch_to_path(candidates[0]["url"], staged, 2 * 1024 * 1024)
@@ -426,8 +618,12 @@ class LocalEndToEndTests(unittest.TestCase):
                     reports = work_root / "reports"
                     discoveries_file = work_root / "discoveries.json"
                     sources_file = work_root / "sources.json"
+                    wishlist_file = work_root / "wishlist.json"
+                    candidates[0]["id"] = f"../../{work_root.name}/escape"
+                    candidates[0]["distribution_type"] = "unspecified"
                     discoveries_file.write_text(__import__("json").dumps({"candidates": candidates}), encoding="utf-8")
                     sources_file.write_text(__import__("json").dumps({"sources": [source]}), encoding="utf-8")
+                    wishlist_file.write_text(__import__("json").dumps({"games": wishlist}), encoding="utf-8")
                     candidate_config = {
                         "library_dir": str(library), "request_timeout_seconds": 10,
                         "max_download_mb": 2, "max_unpacked_mb": 4,
@@ -439,6 +635,7 @@ class LocalEndToEndTests(unittest.TestCase):
                          patch("builtins.input", return_value="y"), \
                          patch.object(tool, "DISCOVERIES_PATH", discoveries_file), \
                          patch.object(tool, "SOURCES_PATH", sources_file), \
+                          patch.object(tool, "WISHLIST_PATH", wishlist_file), \
                          patch.object(tool, "STAGING_DIR", staging), \
                          patch.object(tool, "REPORT_DIR", reports):
                         tool.process_downloads(candidate_config)
@@ -446,6 +643,8 @@ class LocalEndToEndTests(unittest.TestCase):
                     self.assertEqual(len(imported), 1)
                     saved = __import__("json").loads(discoveries_file.read_text(encoding="utf-8"))
                     self.assertEqual(saved["candidates"][0]["status"], "imported")
+                    self.assertEqual(list(staging.iterdir()), [])
+                    self.assertFalse((work_root / "escape.part.gba").exists())
                     self.assertTrue((library / tool.MANIFEST_NAME).is_file())
                     self.assertTrue(list(reports.glob("batch_*.txt")))
 

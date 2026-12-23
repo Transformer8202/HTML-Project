@@ -18,6 +18,7 @@ import shutil
 import socket
 import ssl
 import sys
+import tempfile
 import time
 import unicodedata
 import urllib.parse
@@ -31,7 +32,7 @@ from pathlib import Path, PurePosixPath
 from typing import Any
 import http.client
 
-VERSION = "1.4.8"
+VERSION = "1.4.15"
 APP_DIR = Path(__file__).resolve().parent
 DATA_DIR = APP_DIR / "data"
 REPORT_DIR = APP_DIR / "reports"
@@ -41,7 +42,7 @@ SOURCES_PATH = DATA_DIR / "sources.json"
 WISHLIST_PATH = DATA_DIR / "wishlist.json"
 DISCOVERIES_PATH = DATA_DIR / "discoveries.json"
 MANIFEST_NAME = "nuge-lite-manifest.json"
-USER_AGENT = "NUGE-Collection-Tool/1.4.8 (+local library manager)"
+USER_AGENT = "NUGE-Collection-Tool/1.4.15 (+local library manager)"
 
 ROM_PLATFORM: dict[str, str] = {
     ".gba": "GameBoyAdvance",
@@ -107,6 +108,11 @@ GB_LOGO = bytes.fromhex(
 
 def now_iso() -> str:
     return datetime.now(timezone.utc).astimezone().isoformat(timespec="seconds")
+
+
+def report_stamp() -> str:
+    """Microsecond precision prevents rapid reports from overwriting one another."""
+    return datetime.now().strftime("%Y%m%d_%H%M%S_%f")
 
 
 def pretty_bytes(n: int) -> str:
@@ -195,10 +201,16 @@ def platform_group(hint: str) -> str:
 
 
 def atomic_write(path: Path, data: bytes) -> None:
+    """Use a unique same-directory temp file so concurrent writers cannot collide."""
     path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_name(path.name + f".{os.getpid()}.tmp")
+    fd, temporary_name = tempfile.mkstemp(
+        prefix=f".{path.name}.", suffix=".tmp", dir=str(path.parent),
+    )
+    tmp = Path(temporary_name)
     try:
-        with tmp.open("wb") as stream:
+        stream = os.fdopen(fd, "wb")
+        fd = -1  # ownership transferred to the file object
+        with stream:
             stream.write(data)
             stream.flush()
             os.fsync(stream.fileno())
@@ -210,6 +222,11 @@ def atomic_write(path: Path, data: bytes) -> None:
                 pass
         os.replace(tmp, path)
     finally:
+        if fd >= 0:
+            try:
+                os.close(fd)
+            except OSError:
+                pass
         tmp.unlink(missing_ok=True)
 
 
@@ -223,7 +240,7 @@ def load_json(path: Path, default: Any) -> Any:
         return json.loads(path.read_text(encoding="utf-8"))
     except FileNotFoundError:
         return default
-    except (OSError, json.JSONDecodeError):
+    except (OSError, UnicodeError, json.JSONDecodeError):
         backup = path.with_suffix(path.suffix + ".bak")
         try:
             return json.loads(backup.read_text(encoding="utf-8"))
@@ -469,6 +486,12 @@ def has_sensitive_query(url: str) -> bool:
     return any(key.casefold() in SENSITIVE_QUERY_KEYS for key, _ in urllib.parse.parse_qsl(parsed.query, keep_blank_values=True))
 
 
+def _host_matches_root(host: str, root_host: str) -> bool:
+    host = str(host or "").casefold().rstrip(".").strip("[]")
+    root = str(root_host or "").casefold().rstrip(".").strip("[]")
+    return bool(host and root and (host == root or host.endswith("." + root)))
+
+
 def resolve_public_ips(host: str, port: int) -> list[str]:
     host = host.rstrip(".")
     # Block numeric encodings which some stacks interpret as alternate IPv4 forms.
@@ -543,10 +566,23 @@ class SafeFetcher:
     Only public IPs and standard HTTP(S) ports are permitted. Redirects are
     followed manually so every hop is revalidated. No cookies or auth are used.
     """
-    def __init__(self, timeout: int = 20, max_redirects: int = 8, allow_nonstandard_ports: bool = False):
+    def __init__(
+        self,
+        timeout: int = 20,
+        max_redirects: int = 8,
+        allow_nonstandard_ports: bool = False,
+        allowed_hosts: set[str] | None = None,
+    ):
         self.timeout = max(5, min(int(timeout), 90))
         self.max_redirects = max(0, min(int(max_redirects), 12))
         self.allow_nonstandard_ports = bool(allow_nonstandard_ports)
+        self.set_allowed_hosts(allowed_hosts)
+
+    def set_allowed_hosts(self, allowed_hosts: set[str] | None) -> None:
+        self.allowed_hosts = {
+            str(host).casefold().rstrip(".").strip("[]")
+            for host in (allowed_hosts or set()) if str(host).strip()
+        }
 
     def _request(self, url: str, headers: dict[str, str]) -> tuple[http.client.HTTPResponse, http.client.HTTPConnection]:
         parsed = urllib.parse.urlsplit(url)
@@ -559,7 +595,14 @@ class SafeFetcher:
         port = parsed.port or (443 if parsed.scheme == "https" else 80)
         if not self.allow_nonstandard_ports and (port not in {80, 443} or (parsed.scheme == "https" and port != 443) or (parsed.scheme == "http" and port != 80)):
             raise SafeNetworkError("Non-standard destination ports are blocked.")
-        host = parsed.hostname.encode("idna").decode("ascii")
+        request_host = parsed.hostname or ""
+        if self.allowed_hosts and not any(
+            _host_matches_root(request_host, approved) for approved in self.allowed_hosts
+        ):
+            raise SafeNetworkError(
+                "Destination host or redirect is not covered by a currently authorized source."
+            )
+        host = request_host.encode("idna").decode("ascii")
         ips = resolve_public_ips(host, port)
         ip = ips[0]
         conn: http.client.HTTPConnection
@@ -925,9 +968,13 @@ def match_game(link_text: str, filename: str, context: str, wishlist: list[dict[
 
 
 def is_same_site_or_subdomain(url: str, root_host: str) -> bool:
-    host = (urllib.parse.urlsplit(url).hostname or "").casefold().rstrip(".")
-    root = root_host.casefold().rstrip(".")
-    return host == root or host.endswith("." + root)
+    try:
+        parsed = urllib.parse.urlsplit(str(url))
+        if parsed.scheme not in {"http", "https"} or parsed.username or parsed.password:
+            return False
+        return _host_matches_root(parsed.hostname or "", root_host)
+    except (TypeError, ValueError):
+        return False
 
 
 CRAWL_CONTENT_TERMS = {
@@ -1003,8 +1050,19 @@ def detect_platform_hint(text: str) -> str:
 def discover_source(source: dict[str, Any], wishlist: list[dict[str, Any]], config: dict[str, Any], fetcher: SafeFetcher) -> tuple[list[dict[str, Any]], dict[str, Any]]:
     if not source.get("authorized_by_user"):
         return [], {"source": safe_report_url(str(source.get("url", ""))), "status": "blocked", "reason": "Source authorization was not confirmed."}
-    root = source["url"]
-    root_host = urllib.parse.urlsplit(root).hostname or ""
+    root = str(source.get("url", "")).strip()
+    try:
+        root_parts = urllib.parse.urlsplit(root)
+        root_host = root_parts.hostname or ""
+    except ValueError as exc:
+        return [], {"source": safe_report_url(root), "status": "failed",
+                    "reason": f"Invalid source URL: {type(exc).__name__}: {exc}"}
+    if (root_parts.scheme not in {"http", "https"} or not root_host or root_parts.username
+            or root_parts.password or has_sensitive_query(root)):
+        return [], {"source": safe_report_url(root), "status": "failed",
+                    "reason": "Source URL must be an absolute HTTP(S) URL without embedded credentials."}
+    if hasattr(fetcher, "set_allowed_hosts"):
+        fetcher.set_allowed_hosts({root_host})
     max_pages = max(1, min(int(config.get("max_pages_per_source", 25)), 5000))
     max_depth = max(0, min(int(config.get("max_crawl_depth", 2)), 12))
     queue: list[tuple[int, int, str, int]] = [(-100, 0, root, 0)]
@@ -1211,6 +1269,8 @@ def discover_source(source: dict[str, Any], wishlist: list[dict[str, Any]], conf
             result = prefetched_pages.pop(page_key, None)
             if result is None:
                 result = fetcher.fetch_bytes(page_url, MAX_PAGE_BYTES, accept_html=True)
+            if not is_same_site_or_subdomain(result.final_url, root_host):
+                raise SafeNetworkError("Page redirected outside the authorized source hostname.")
             ctype = result.headers.get("content-type", "").split(";", 1)[0].strip().casefold() or "(not supplied)"
             content_types[ctype] = content_types.get(ctype, 0) + 1
             body = result.data or b""
@@ -1272,6 +1332,20 @@ def discover_source(source: dict[str, Any], wishlist: list[dict[str, Any]], conf
                     continue
                 ext = Path(urllib.parse.unquote(parsed.path)).suffix.casefold()
                 if ext in DOWNLOAD_EXTENSIONS:
+                    if not is_same_site_or_subdomain(absolute, root_host):
+                        stats["external_links_not_followed"] += 1
+                        stats["external_intermediate_links_not_followed"] += 1
+                        external_host = (parsed.hostname or "(unknown)").casefold()
+                        external_hosts[external_host] = external_hosts.get(external_host, 0) + 1
+                        if len(samples["external_intermediate_links"]) < 12:
+                            samples["external_intermediate_links"].append({
+                                "page": safe_report_url(page_url),
+                                "destination_host": parsed.hostname or "",
+                                "link_text": (link.get("text", "") + " " + link.get("title", "")).strip()[:140],
+                                "listing_context": (link.get("context", "") or "")[:240],
+                                "reason": "Direct file host is not covered by the current source authorization; add it as a separate authorized source before processing it.",
+                            })
+                        continue
                     stats["direct_file_links_seen"] += 1
                     stats["supported_download_links"] += 1
                     # Canonicalize only URL components that are safe to normalize.
@@ -1549,9 +1623,14 @@ def validate_rom(path: Path) -> Validation:
         expected_size = declared.get(size_code)
         if expected_size is not None and size < expected_size:
             return Validation(False, platform, "invalid", f"File is truncated: header declares {pretty_bytes(expected_size)}, file has {pretty_bytes(size)}.", [])
+        global_sum = (sum(head[0:0x14E]) + sum(head[0x150:])) & 0xFFFF
         with path.open("rb") as stream:
-            raw = stream.read()
-        global_sum = (sum(raw[0:0x14E]) + sum(raw[0x150:])) & 0xFFFF
+            stream.seek(len(head))
+            while True:
+                chunk = stream.read(1024 * 1024)
+                if not chunk:
+                    break
+                global_sum = (global_sum + sum(chunk)) & 0xFFFF
         actual_global = int.from_bytes(head[0x14E:0x150], "big")
         details = ["Header complement checksum passed.", f"Global additive checksum: {'matches' if global_sum == actual_global else 'does not match'} (16-bit, non-cryptographic).", "No SHA-256 reference match was performed."]
         return Validation(True, platform, "structurally_valid", "Game Boy header/logo and declared-size lower bound passed.", details)
@@ -1610,8 +1689,18 @@ def validate_rom(path: Path) -> Validation:
     if ext in {".nds", ".dsi"}:
         if size < 0x200:
             return Validation(False, platform, "invalid", "Nintendo DS file is shorter than the 512-byte header.", [])
-        # Header title and declared size are sanity checks only; full partition/ARM validation is not claimed.
-        title = head[:12].decode("ascii", errors="replace").strip("\x00 ")
+        # Validate key identity fields and both executable sections. Full NDS
+        # logo/header CRC and partition filesystem verification are not claimed.
+        title_bytes = head[:12]
+        title = title_bytes.decode("ascii", errors="replace").strip("\x00 ")
+        game_code = head[0x0C:0x10]
+        maker_code = head[0x10:0x12]
+        if not any(0x21 <= value <= 0x7E for value in title_bytes):
+            return Validation(False, platform, "invalid", "Nintendo DS header title is blank or not printable ASCII.", [])
+        if not all(0x21 <= value <= 0x7E for value in game_code + maker_code):
+            return Validation(False, platform, "invalid", "Nintendo DS game or maker code is blank or not printable ASCII.", [])
+        if head[0x12] not in {0, 2, 3}:
+            return Validation(False, platform, "invalid", "Nintendo DS unit code is not a recognized DS/DSi value.", [])
         used = int.from_bytes(head[0x80:0x84], "little")
         if used and (used < 0x200 or used > size):
             return Validation(False, platform, "invalid", "Nintendo DS declared used-size is outside the file bounds.", [])
@@ -1620,9 +1709,12 @@ def validate_rom(path: Path) -> Validation:
         arm7_off = int.from_bytes(head[0x30:0x34], "little")
         arm7_size = int.from_bytes(head[0x3C:0x40], "little")
         for name, off, length in (("ARM9", arm9_off, arm9_size), ("ARM7", arm7_off, arm7_size)):
-            if length and (off < 0x200 or off + length > size):
-                return Validation(False, platform, "invalid", f"Nintendo DS {name} section is outside file bounds.", [])
-        return Validation(True, platform, "structurally_valid", "Nintendo DS header, declared-size and ARM section bounds passed.", [f"Header title: {title or 'unknown'}", "Header/logo CRCs and FAT filesystem were not fully validated."])
+            section_end = off + length
+            if not off or not length or off < 0x200 or section_end > size or (used and section_end > used):
+                return Validation(False, platform, "invalid", f"Nintendo DS {name} section is missing or outside declared file bounds.", [])
+        if max(arm9_off, arm7_off) < min(arm9_off + arm9_size, arm7_off + arm7_size):
+            return Validation(False, platform, "invalid", "Nintendo DS ARM9 and ARM7 executable sections overlap.", [])
+        return Validation(True, platform, "structurally_valid", "Nintendo DS identity fields, declared-size and non-overlapping ARM section bounds passed.", [f"Header title: {title}", "Header/logo CRCs and ROM filesystem were not fully validated."])
 
     # Formats without a deep validator are kept out of the auto-import path.
     # These formats are only recognized when their actual container signature
@@ -1834,7 +1926,7 @@ def import_validated_file(
             "identity_status": str(source_info.get("identity_status") or ("matched_to_source_listing_not_content_proven" if source_info.get("source_id") else "local_filename_unconfirmed")),
             "source_authorization": "user_declared_authorized" if source_info.get("source_id") else "local_user_supplied",
             "source_label": source_info.get("source_label", "Local import"),
-            "source_url": original_url,
+            "source_url": safe_report_url(original_url) if original_url else "",
             "archive_member": archive_member,
             "imported_at": now_iso(),
         }
@@ -2235,7 +2327,7 @@ def apply_local_patch(config: dict[str, Any]) -> None:
                 subfolder=PATCH_OUTPUT_SUBFOLDER,
                 extra_entry=extra,
             )
-            stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+            stamp = report_stamp()
             report_path = REPORT_DIR / f"patch_apply_{stamp}.json"
             report = {
                 "status": status,
@@ -2347,7 +2439,65 @@ def scan_sources(config: dict[str, Any]) -> tuple[int, list[dict[str, Any]]]:
 
 
 def _candidate_file_type(candidate: dict[str, Any]) -> str:
-    return candidate.get("extension", Path(candidate.get("filename", "")).suffix.casefold())
+    try:
+        parsed = urllib.parse.urlsplit(str(candidate.get("url", "")))
+        return Path(urllib.parse.unquote(parsed.path)).suffix.casefold()
+    except (TypeError, ValueError):
+        return ""
+
+
+def _download_candidate_block_reason(
+    candidate: dict[str, Any],
+    authorized_source_ids: set[str],
+    approved_hosts: set[str],
+    wishlist_by_key: dict[str, dict[str, Any]],
+) -> str:
+    """Recheck a mutable discovery record against current authority before downloading."""
+    if not isinstance(candidate, dict):
+        return "Discovery record is not an object."
+    if str(candidate.get("source_id", "")) not in authorized_source_ids:
+        return "The listing source is no longer enabled and authorized."
+    try:
+        url = str(candidate.get("url", "")).strip()
+        parsed = urllib.parse.urlsplit(url)
+        host = parsed.hostname or ""
+        if (parsed.scheme not in {"http", "https"} or not host or parsed.username
+                or parsed.password or parsed.fragment or has_sensitive_query(url)):
+            return "The saved file URL is malformed or contains credentials/sensitive query data."
+    except (TypeError, ValueError):
+        return "The saved file URL is malformed."
+    if not approved_hosts or not any(_host_matches_root(host, root) for root in approved_hosts):
+        return "The file host is not covered by a current enabled/authorized source."
+    ext = Path(urllib.parse.unquote(parsed.path)).suffix.casefold()
+    if ext not in DOWNLOAD_EXTENSIONS:
+        return "The URL does not end in a supported direct game-file/archive extension."
+    stored_ext = str(candidate.get("extension", ext)).casefold()
+    if stored_ext != ext:
+        return "The saved extension does not match the URL extension."
+    filename = safe_filename(Path(urllib.parse.unquote(parsed.path)).name)
+    if not filename or str(candidate.get("filename", "")).casefold() != filename.casefold():
+        return "The saved filename does not match the direct file URL."
+    try:
+        confidence = int(candidate.get("confidence", 0))
+    except (TypeError, ValueError, OverflowError):
+        return "The candidate confidence score is invalid."
+    if isinstance(candidate.get("confidence"), bool) or not 85 <= confidence <= 100:
+        return "The candidate does not meet the high-confidence threshold."
+    game = wishlist_by_key.get(str(candidate.get("wishlist_key", "")))
+    if not isinstance(game, dict):
+        return "The candidate no longer maps to a current wishlist entry."
+    if normalize_text(str(candidate.get("game_title", ""))) != normalize_text(str(game.get("title", ""))):
+        return "The candidate title does not match the canonical wishlist entry."
+    canonical_id = str(game.get("id", "")).strip()
+    if canonical_id and str(candidate.get("game_id", "")).strip() != canonical_id:
+        return "The candidate game ID does not match the canonical wishlist entry."
+    if str(game.get("distribution_type", "unspecified")).casefold().strip() not in AUTO_DISTRIBUTABLE_TYPES:
+        return "Automatic downloads are disabled for this canonical wishlist entry."
+    game_platform = platform_group(str(game.get("platform", "")))
+    file_platform = platform_group(ROM_PLATFORM.get(ext, ""))
+    if game_platform and file_platform and file_platform not in {game_platform, "DiscImage"}:
+        return "The file extension does not match the canonical wishlist platform."
+    return ""
 
 
 def process_downloads(config: dict[str, Any]) -> None:
@@ -2356,27 +2506,69 @@ def process_downloads(config: dict[str, Any]) -> None:
     manifest = load_manifest(root)
     hashes = existing_hashes(root, manifest)
     state = load_json(DISCOVERIES_PATH, {"candidates": []})
-    candidates = state.get("candidates", [])
-    authorized = {
-        s.get("id") for s in load_json(SOURCES_PATH, {"sources": []}).get("sources", [])
-        if isinstance(s, dict) and s.get("authorized_by_user") and s.get("enabled", True)
-    }
-    pending = [c for c in candidates if isinstance(c, dict)
-               and c.get("status") in {"discovered", "failed"}
-               and c.get("source_id") in authorized
-               and c.get("confidence", 0) >= 85
-               and c.get("distribution_type") in AUTO_DISTRIBUTABLE_TYPES]
+    candidates = state.get("candidates", []) if isinstance(state, dict) else []
+    if not isinstance(candidates, list):
+        candidates = []
+    source_state = load_json(SOURCES_PATH, {"sources": []})
+    source_rows = source_state.get("sources", []) if isinstance(source_state, dict) else []
+    authorized_sources: dict[str, dict[str, Any]] = {}
+    approved_hosts: set[str] = set()
+    for source in source_rows if isinstance(source_rows, list) else []:
+        if not isinstance(source, dict) or not source.get("authorized_by_user") or not source.get("enabled", True):
+            continue
+        source_id = str(source.get("id", "")).strip()
+        try:
+            source_parsed = urllib.parse.urlsplit(str(source.get("url", "")).strip())
+            source_host = source_parsed.hostname or ""
+        except ValueError:
+            continue
+        if (source_id and source_parsed.scheme in {"http", "https"} and source_host
+                and not source_parsed.username and not source_parsed.password
+                and not has_sensitive_query(str(source.get("url", "")))):
+            authorized_sources[source_id] = source
+            approved_hosts.add(source_host.casefold().rstrip("."))
+    wishlist = load_wishlist()
+    wishlist_by_key = {wishlist_entry_key(game): game for game in wishlist}
+    authorized_source_ids = set(authorized_sources)
+    pending: list[dict[str, Any]] = []
+    held = 0
+    for candidate in candidates:
+        if not isinstance(candidate, dict) or candidate.get("status") not in {"discovered", "failed"}:
+            continue
+        try:
+            score = int(candidate.get("confidence", 0))
+        except (TypeError, ValueError, OverflowError):
+            held += 1
+            continue
+        if score < 85:
+            continue
+        reason = _download_candidate_block_reason(
+            candidate, authorized_source_ids, approved_hosts, wishlist_by_key,
+        )
+        if reason:
+            held += 1
+            continue
+        pending.append(candidate)
     if not pending:
-        print("No high-confidence pending downloads. Run discovery first.")
+        print("No eligible high-confidence pending downloads.")
+        if held:
+            print(f"Held {held} saved candidate(s) because current source authorization, wishlist identity, platform, or URL checks did not pass.")
         return
+    if held:
+        print(f"Held {held} saved candidate(s) pending current authorization/identity checks.")
     print(f"Eligible candidates: {len(pending)}")
     print("Only direct file links are processed. Interstitial pages, login gates and CAPTCHA pages are not bypassed.")
     confirm = input("Process this batch? [y/N]: ").strip().casefold()
     if confirm != "y":
         print("Batch cancelled; nothing downloaded.")
         return
-    fetcher = SafeFetcher(config.get("request_timeout_seconds", 20))
-    max_download = int(config.get("max_download_mb", 1024)) * 1024 * 1024
+    fetcher = SafeFetcher(config.get("request_timeout_seconds", 20), allowed_hosts=approved_hosts)
+    try:
+        max_download_mb = int(config.get("max_download_mb", 1024))
+    except (TypeError, ValueError, OverflowError):
+        max_download_mb = 1024
+    max_download = max(1, min(max_download_mb, 4096)) * 1024 * 1024
+    STAGING_DIR.mkdir(parents=True, exist_ok=True)
     batch_rows: list[dict[str, Any]] = []
     for number, candidate in enumerate(pending, 1):
         if number > 1:
@@ -2384,14 +2576,17 @@ def process_downloads(config: dict[str, Any]) -> None:
         label = f"{candidate.get('game_title')} ({candidate.get('filename')})"
         print(f"[{number}/{len(pending)}] {label}")
         ext = _candidate_file_type(candidate)
-        temp_path = STAGING_DIR / (candidate["id"] + ".part" + ext)
+        temp_path: Path | None = None
+        download_dir: Path | None = None
         extraction_dirs: set[Path] = set()
         candidate["status"] = "downloading"
         try:
             if ext not in DOWNLOAD_EXTENSIONS:
                 raise SafeNetworkError("Unsupported file extension; skipped.")
+            download_dir = Path(tempfile.mkdtemp(prefix="download_", dir=str(STAGING_DIR)))
+            temp_path = download_dir / ("payload.part" + ext)
             result = fetcher.fetch_to_path(candidate["url"], temp_path, max_download)
-            candidate["final_url"] = result.final_url
+            candidate["final_url"] = safe_report_url(result.final_url)
             if ext in ARCHIVE_EXTENSIONS:
                 members, warnings = extract_zip_safely(temp_path, STAGING_DIR, config)
                 extraction_dirs.update(member.path.parent for member in members)
@@ -2453,16 +2648,22 @@ def process_downloads(config: dict[str, Any]) -> None:
                     print(f"  {candidate['status'].upper()}: {validation.summary}")
             candidate["processed_at"] = now_iso()
         except Exception as exc:
-            temp_path.unlink(missing_ok=True)
+            if temp_path is not None:
+                temp_path.unlink(missing_ok=True)
             candidate["status"] = "failed"
             candidate["result"] = f"{type(exc).__name__}: {exc}"
             candidate["processed_at"] = now_iso()
             print(f"  FAILED: {exc}")
         finally:
-            temp_path.unlink(missing_ok=True)
+            if temp_path is not None:
+                temp_path.unlink(missing_ok=True)
             for extraction_dir in extraction_dirs:
                 shutil.rmtree(extraction_dir, ignore_errors=True)
-        batch_rows.append({k: candidate.get(k, "") for k in ("game_title", "filename", "extension", "platform_hint", "source_label", "url", "confidence", "evidence", "status", "result")})
+            if download_dir is not None:
+                shutil.rmtree(download_dir, ignore_errors=True)
+        batch_row = {k: candidate.get(k, "") for k in ("game_title", "filename", "extension", "platform_hint", "source_label", "confidence", "evidence", "status", "result")}
+        batch_row["url"] = safe_report_url(str(candidate.get("url", "")))
+        batch_rows.append(batch_row)
         atomic_json(DISCOVERIES_PATH, {"candidates": candidates, "updated_at": now_iso()})
     write_batch_report(batch_rows)
     print(f"\nFinished. Permanent library: {root}")
@@ -2488,14 +2689,14 @@ def quarantine_file(path: Path, title: str, validation: Validation, candidate: d
         "validation_summary": validation.summary,
         "details": validation.details,
         "source": candidate.get("source_label", ""),
-        "url": original_url,
+        "url": safe_report_url(original_url) if original_url else "",
         "created_at": now_iso(),
     })
     atomic_json(quarantine / "quarantine-manifest.json", log)
 
 
 def write_batch_report(rows: list[dict[str, Any]]) -> None:
-    stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+    stamp = report_stamp()
     csv_path = REPORT_DIR / f"batch_{stamp}.csv"
     txt_path = REPORT_DIR / f"batch_{stamp}.txt"
     REPORT_DIR.mkdir(parents=True, exist_ok=True)
@@ -2630,7 +2831,7 @@ def import_local_folder(config: dict[str, Any]) -> None:
             rows.append({"file": str(path), "status": "error", "reason": f"{type(exc).__name__}: {exc}"})
             print(f"  ERROR: {type(exc).__name__}: {exc}")
 
-    stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+    stamp = report_stamp()
     report = {"source_folder": str(source_root), "library_folder": str(root), "files_examined": len(files), "imported": imported, "duplicates": duplicate, "quarantined": quarantined, "rejected": rejected, "items": rows, "generated_at": now_iso()}
     report_path = REPORT_DIR / f"local_import_{stamp}.json"
     atomic_json(report_path, report)
@@ -2655,7 +2856,7 @@ def audit_library(config: dict[str, Any]) -> None:
             rows.append({"relative_path": str(path.relative_to(root)), "size": path.stat().st_size, "sha256": sha256_file(path), "platform": result.platform, "valid": result.valid, "level": result.level, "summary": result.summary})
         except Exception as exc:
             rows.append({"relative_path": str(path.relative_to(root)), "size": path.stat().st_size, "sha256": "", "platform": ROM_PLATFORM.get(path.suffix.casefold(), "Unknown"), "valid": False, "level": "error", "summary": str(exc)})
-    stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+    stamp = report_stamp()
     csv_path = REPORT_DIR / f"library_audit_{stamp}.csv"
     with csv_path.open("w", encoding="utf-8-sig", newline="") as stream:
         fields = ["relative_path", "size", "sha256", "platform", "valid", "level", "summary"]
