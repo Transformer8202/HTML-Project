@@ -793,10 +793,10 @@ class SafeFetcher:
                     if expected_length < 0:
                         raise ValueError("negative Content-Length")
                 except (TypeError, ValueError) as exc:
-                        conn.close()
+                    conn.close()
                     raise SafeNetworkError("Server returned an invalid Content-Length header.") from exc
                 if expected_length > limit:
-                        conn.close()
+                    conn.close()
                     raise SafeNetworkError(f"Response exceeds the configured limit ({pretty_bytes(limit)}).")
             chunks: list[bytes] = []
             total = 0
@@ -867,10 +867,10 @@ class SafeFetcher:
                     if expected_length < 0:
                         raise ValueError("negative Content-Length")
                 except (TypeError, ValueError) as exc:
-                        conn.close()
+                    conn.close()
                     raise SafeNetworkError("Server returned an invalid Content-Length header.") from exc
                 if expected_length > limit:
-                        conn.close()
+                    conn.close()
                     raise SafeNetworkError(f"File exceeds configured maximum ({pretty_bytes(limit)}).")
             destination.parent.mkdir(parents=True, exist_ok=True)
             total = 0
