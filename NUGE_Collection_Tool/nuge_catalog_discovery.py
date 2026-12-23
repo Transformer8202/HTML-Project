@@ -1605,6 +1605,9 @@ class CatalogScanner:
             summary["wordpress_records_examined"] += len(payload.get("items", []))
             for item in payload.get("items", []):
                 link = urllib.parse.urljoin(origin, str(item.get("link", "")))
+                if not _robots_url_allowed(link, summary.get("_robots_rules", [])):
+                    summary["robots_disallowed_urls"] += 1
+                    continue
                 self._match_record(
                     source, wishlist, str(item.get("title", "")), link,
                     str(item.get("excerpt", "")), "wordpress_rest", summary,
@@ -1626,14 +1629,26 @@ class CatalogScanner:
         robots, _ = self._fetch_parsed(robots_url, "robots_sitemaps_v2", _parse_robots, summary, summary["root_host"])
         if _source_stop_requested(summary):
             return False
+        robots_rules = robots.get("rules", []) if isinstance(robots, dict) else []
+        summary["_robots_rules"] = robots_rules
         sitemap_urls = []
         if robots:
             for raw in robots.get("sitemaps", []):
                 absolute = urllib.parse.urljoin(robots_url, str(raw))
-                if _same_host_url(absolute, summary["root_host"], self.core) and absolute not in sitemap_urls:
+                if not _same_host_url(absolute, summary["root_host"], self.core):
+                    summary["external_urls_skipped"] += 1
+                    continue
+                if not _robots_url_allowed(absolute, robots_rules):
+                    summary["robots_disallowed_urls"] += 1
+                    continue
+                if absolute not in sitemap_urls:
                     sitemap_urls.append(absolute)
         if not sitemap_urls:
-            sitemap_urls.append(urllib.parse.urljoin(origin, "sitemap.xml"))
+            fallback_sitemap = urllib.parse.urljoin(origin, "sitemap.xml")
+            if _robots_url_allowed(fallback_sitemap, robots_rules):
+                sitemap_urls.append(fallback_sitemap)
+            else:
+                summary["robots_disallowed_urls"] += 1
 
         page_urls: list[str] = []
         seen_page_urls: set[str] = set()
@@ -1672,6 +1687,9 @@ class CatalogScanner:
                     if not _same_host_url(absolute, summary["root_host"], self.core):
                         summary["external_urls_skipped"] += 1
                         continue
+                    if not _robots_url_allowed(absolute, robots_rules):
+                        summary["robots_disallowed_urls"] += 1
+                        continue
                     child_maps.append(_canonical_page_url(absolute))
                 child_maps.sort(key=lambda item: (
                     0 if set(self.core.normalize_text(urllib.parse.urlsplit(item).path).split()) & {"post", "game", "rom", "product"} else 1,
@@ -1685,6 +1703,9 @@ class CatalogScanner:
                 for raw in urls:
                     absolute = urllib.parse.urljoin(sitemap_url, str(raw))
                     if _same_host_url(absolute, summary["root_host"], self.core):
+                        if not _robots_url_allowed(absolute, robots_rules):
+                            summary["robots_disallowed_urls"] += 1
+                            continue
                         canonical = _canonical_page_url(absolute)
                         if canonical not in seen_page_urls:
                             seen_page_urls.add(canonical)
@@ -1729,6 +1750,9 @@ class CatalogScanner:
             summary["feed_records_examined"] += len(payload.get("items", []))
             for item in payload.get("items", []):
                 page_url = urllib.parse.urljoin(url, str(item.get("link", "")))
+                if not _robots_url_allowed(page_url, summary.get("_robots_rules", [])):
+                    summary["robots_disallowed_urls"] += 1
+                    continue
                 matched = self._match_record(
                     source, wishlist, str(item.get("title", "")), page_url,
                     str(item.get("description", "")), "rss_atom", summary,
@@ -1744,6 +1768,9 @@ class CatalogScanner:
         root: str,
         summary: dict[str, Any],
     ) -> bool:
+        if not _robots_url_allowed(root, summary.get("_robots_rules", [])):
+            summary["robots_disallowed_urls"] += 1
+            return False
         root_payload, _ = self._fetch_parsed(root, "html_index_v2", lambda result: _parse_html_index(result, self.core), summary, summary["root_host"])
         if not root_payload:
             return False
@@ -1760,6 +1787,10 @@ class CatalogScanner:
                 absolute = urllib.parse.urljoin(base_url, str(link.get("href", "")))
                 if not _same_host_url(absolute, summary["root_host"], self.core):
                     summary["external_urls_skipped"] += 1
+                    continue
+
+                if not _robots_url_allowed(absolute, summary.get("_robots_rules", [])):
+                    summary["robots_disallowed_urls"] += 1
                     continue
 
                 path = urllib.parse.urlsplit(absolute).path
@@ -2025,6 +2056,8 @@ class CatalogScanner:
                 "feed_records_examined": 0,
                 "html_index_pages_examined": 0,
                 "external_urls_skipped": 0,
+                "robots_disallowed_urls": 0,
+                "_robots_rules": [],
                 "ambiguous_records": 0,
                 "matches": 0,
                 "variant_references": 0,
