@@ -1515,6 +1515,51 @@ class CatalogDiscoveryTests(unittest.TestCase):
             {core.wishlist_entry_key(yellow)},
         )
 
+    def test_robots_rules_block_adapter_endpoints_before_requesting_them(self):
+        attempted = []
+
+        class AdapterEndpointFetcher:
+            handles_robots = True
+
+            def __init__(self, *args, **kwargs):
+                pass
+
+            def fetch_bytes(self, url, limit, accept_html=False):
+                parsed = core.urllib.parse.urlsplit(url)
+                attempted.append(parsed.path)
+                if parsed.path == "/robots.txt":
+                    return CatalogDiscoveryTests.result(
+                        url,
+                        "text/plain",
+                        (
+                            b"User-agent: NUGE-Collection-Tool\\n"
+                            b"Disallow: /wp-json/\\n"
+                            b"Disallow: /feed/\\n"
+                            b"Disallow: /rss.xml\\n"
+                            b"Disallow: /feed.xml\\n"
+                        ),
+                    )
+                if parsed.path == "/sitemap.xml":
+                    raise core.SafeNetworkError(
+                        "Server returned HTTP 404 (Not Found).", status_code=404,
+                    )
+                if parsed.path == "/":
+                    return CatalogDiscoveryTests.result(url, "text/html", b"<html></html>")
+                raise AssertionError(f"Robots-disallowed adapter endpoint was requested: {parsed.path}")
+
+        _, summaries = self.run_scan(AdapterEndpointFetcher, {
+            "catalog_cache_ttl_hours": 0,
+            "catalog_max_requests_per_source": 20,
+            "catalog_request_delay_ms": 0,
+            "catalog_request_timeout_seconds": 5,
+        })
+        self.assertNotIn("/wp-json/wp/v2/posts", attempted)
+        self.assertNotIn("/feed/", attempted)
+        self.assertNotIn("/rss.xml", attempted)
+        self.assertNotIn("/feed.xml", attempted)
+        self.assertEqual(summaries[0]["robots_disallowed_urls"], 4)
+        self.assertIn("/", attempted)
+
     def test_http_403_stops_fallback_adapters_and_is_reported_as_access_blocked(self):
         attempted = []
 
