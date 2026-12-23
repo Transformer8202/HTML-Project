@@ -1272,6 +1272,8 @@ class CatalogDiscoveryTests(unittest.TestCase):
                 b"User-agent: NUGE-Collection-Tool\n"
                 b"Disallow: /robot-private/\n"
                 b"Allow: /robot-private/public/\n"
+                b"Disallow: /private/\n"
+                b"Allow: /private/visible/\n"
                 b"User-agent: *\n"
                 b"Disallow: /private/\n"
                 b"Allow: /private/visible/\n"
@@ -1292,6 +1294,8 @@ class CatalogDiscoveryTests(unittest.TestCase):
             [
                 {"directive": "disallow", "path": "/robot-private/"},
                 {"directive": "allow", "path": "/robot-private/public/"},
+                {"directive": "disallow", "path": "/private/"},
+                {"directive": "allow", "path": "/private/visible/"},
             ],
         )
         self.assertFalse(catalog._robots_url_allowed(
