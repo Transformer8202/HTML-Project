@@ -1,92 +1,69 @@
 NUGE COLLECTION TOOL v1.4.17 UPDATE
 ====================================
 
-BEFORE UPDATING — PROTECT YOUR DATA
------------------------------------
-1. Close NUGE Collection Tool completely.
-2. Make a separate backup copy of:
-   - The complete data folder.
-   - config.json.
-   - The library manifest.
-   - E:\\ROM_Downloader\\NUGE_Game_Wishlist.json.
-   - Your library files themselves, or confirm your existing library backup.
-3. Keep the backup outside the NUGE installation directory.
+BACK UP FIRST
+-------------
+Close NUGE. Make an independent backup outside the installation directory of:
+- The full data folder (wishlist, sources, discoveries, catalog index/cache, reports).
+- config.json.
+- Library manifest and existing library files.
+- E:\ROM_Downloader\NUGE_Game_Wishlist.json.
 
-PROGRAM FILES TO REPLACE
-------------------------
-Replace these files in E:\\ROM_Downloader\\NUGE_Collection_Tool:
+FILES TO REPLACE
+----------------
+Replace these application files:
 - nuge_tool.py
 - nuge_free_mode.py
 - nuge_catalog_discovery.py
-- ai_discovery.py (only when using optional AI mode)
+- nuge_free_runner.py
 
-Optional documentation/test files:
-- README.txt
-- BUILD_INFO.txt
-- UPDATE_INSTRUCTIONS.txt
-- test_nuge_tool.py
-- test_catalog_discovery.py
-- test_free_mode.py
+Replace ai_discovery.py only if you intentionally maintain that disconnected
+legacy module. It is not used by the normal launcher or free scan path.
 
-Do not replace Run_NUGE_Collection_Tool.bat or nuge_free_runner.py; they were not
-changed in this release.
+Do not replace Run_NUGE_Collection_Tool.bat.
 
-DO NOT RESET OR DELETE USER DATA
---------------------------------
-Keep config.json, the entire data folder, sources, wishlist, discovery records,
-catalog_index.json, catalog_cache.json, reports, the library manifest, and all
-library files. Do not clear the cache or index. Existing records are preserved
-and reclassified as historical until the current scan processes them again.
+NEVER RESET USER DATA
+--------------------
+Keep the full data folder, config.json, catalog_index.json, catalog_cache.json,
+reports, wishlist, saved sources, discoveries, library manifest, and library
+files. Do not clear the cache or index to "start fresh". Existing catalog
+records are preserved; the current scanner reclassifies historical identity
+under the corrected classifier and reports historical exact references
+separately from metadata reprocessed in the current scan.
 
 FIRST LAUNCH
 ------------
-1. Launch Run_NUGE_Collection_Tool.bat.
-2. Confirm the header reports v1.4.17.
-3. Do not run a catalog scan until your backup is complete.
-4. Run option 2 only when ready. It will use existing cache/index data and
-   retain the normal 60-request per-source budget.
-5. Menu option 12 removes a wishlist entry. The legacy wishlist is merged only
-   once, so later removals are not silently restored.
+1. Confirm the program reports v1.4.17.
+2. Do not run a scan until the backup is complete.
+3. The request budget remains 60 per source.
+4. The old successful metadata cache default of 24 hours migrates once to
+   72 hours. Existing custom cache settings are preserved.
+5. Failed catalog endpoints are cached separately. HTTP 429 respects
+   Retry-After; HTTP 401/403 are not bypassed.
+6. Menu option 12 intentionally removes a wishlist entry. The canonical
+   legacy wishlist migration is one-time and no longer restores deleted entries.
 
-CONFIGURATION MIGRATIONS
-------------------------
-- If catalog_cache_ttl_hours is still the old default of 24 and its migration
-  marker is absent, NUGE migrates it once to 72 hours so scans separated by
-  more than one day can continue inspecting cached catalog pages. Non-default
-  cache settings are preserved. The value can be changed later in config.json.
-- Failed catalog endpoints are cached for 60 minutes by default. HTTP 404/410
-  receives longer negative caching, while HTTP 429 follows Retry-After. Access
-  denials (401/403) are not cached and are never bypassed.
-- Unused historical catalog_max_wp_pages, catalog_max_sitemap_files, and
-  catalog_max_index_pages keys are ignored; existing config entries are not
-  deleted.
+DATA RECOVERY
+-------------
+If NUGE reports malformed JSON, close the tool. Preserve the original
+timestamped *.corrupt-* file and the .bak file. The program intentionally stops
+rather than guessing which version is valid. Make another backup before
+manually restoring a verified good copy. Do not delete data, config, catalog
+cache/index, reports, wishlist, manifest, or library files to work around it.
 
-IMPORTANT DATA-RECOVERY BEHAVIOR
--------------------------------
-If NUGE finds malformed JSON, it now stops instead of silently substituting an
-empty default. It copies the damaged original to a timestamped *.corrupt-* file
-and leaves the .bak file untouched. Close NUGE, preserve both copies, and make
-another backup before manual recovery. Verify a known-good backup before
-restoring it. Do not delete data, catalog cache/index, reports, the wishlist,
-config.json, or the library manifest as a workaround.
-
-WHAT CHANGED IN V1.4.17
------------------------
-- More conservative sequel/prefix title identity and wishlist-order-independent
-  classification.
-- Honest scan_failed/partial_scan statuses, first-error visibility, HTTP 429
-  stop behavior, and Retry-After support.
-- robots.txt Allow/Disallow enforcement and cached-page processing after the
-  request budget is used.
-- Separate current-scan coverage from historical exact references; cached
-  metadata may count when it is within the configured TTL, so this is not a
-  claim that all pages were freshly fetched from the network.
-- Complete HTTP-body checks and total response-body deadlines.
-- Safer JSON recovery, one-time wishlist reconciliation, explicit wishlist
-  removal, verified library duplicates, CSV formula protection, duplicate-only
-  archive reporting, per-action menu recovery, and a single-instance lock.
-- N64 signature-only images are no longer treated as structurally verified
-  for automatic import.
-- No paid services or new dependencies; commercial game-file metadata remains
-  excluded from the default catalog scanner, and download authorization rules
-  are unchanged.
+V1.4.17 ALSO FIXES
+------------------
+- Sequel numbers and meaningful title prefixes in classifier identity; order
+  dependence removed.
+- Failed/partial/unsupported/rate-limited/budget-limited/robots-restricted
+  scan status; first error reported.
+- Cached sitemap/category pages remain eligible after the network budget is used.
+- robots.txt policy parsing and refresh limits, including fail-closed behavior.
+- Complete HTTP body checks and total response time limits.
+- N64 signature-only files held from automatic import.
+- Missing/corrupt manifest-backed files no longer count as verified duplicates.
+- Duplicate-only archives, CSV formula injection, per-action menu errors,
+  malformed candidate values, and concurrent-instance data writes hardened.
+- No added dependencies, paid service, wider network permission, or download
+  authorization changes. Commercial game-file URLs remain excluded from the
+  default catalog discovery workflow.
