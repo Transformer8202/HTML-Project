@@ -109,7 +109,7 @@ SAFE_PREFIX_TOKENS = {
     "version", "the", "usa", "us", "europe", "eur", "eu", "japan", "jpn",
     "world", "region", "gba", "gbc", "gb", "nds", "ds", "dsi", "3ds", "n64",
     "snes", "nes", "wii", "wiiu", "switch", "gameboy", "advance", "color",
-    "cube", "super", "entertainment", "system", "famicom", "sfc",
+    "cube", "entertainment", "system", "famicom", "sfc",
     "boy", "gamecube", "playstation", "add", "on",
 }
 SAFE_SUFFIX_TOKENS = {
@@ -299,8 +299,9 @@ def _identity_suffix_tokens(tokens: list[str], *, is_url: bool) -> list[str]:
             skip_version_number = False
             continue
         skip_version_number = False
-        if is_url and token.isdigit():
-            continue
+        # Numeric suffixes can be sequel identifiers (e.g. Paper Mario 2),
+        # not harmless release IDs. Exact visible title evidence can still
+        # establish identity when a URL carries an opaque numeric suffix.
         result.append(token)
     return result
 
@@ -686,6 +687,10 @@ def classify_catalog_page(
             key=lambda item: (
                 item[1]["alias_length"],
                 item[1]["attached_variant"],
+                # Visible listing titles are stronger than a conflicting
+                # slug: sequel numbers and edition words must not be erased
+                # merely because the URL looks like a base-game identity.
+                item[0] == "page_title_or_link_text",
                 2 if item[1]["relation"] == "exact" else 1,
                 item[0] == "url_slug",
             ),
@@ -786,8 +791,9 @@ def classify_catalog_page(
     # Words that are part of the selected wishlist title (e.g. "Yellow" in
     # Pokemon Yellow or "Radical" in Pokemon Radical Red) are not variant
     # markers. Keeping them here caused exact pages to be mislabeled as hacks.
+    chosen_alias_tokens = set(_normalized_tokens(core, chosen["alias"]))
     extra_variant_markers = sorted(
-        (set(global_markers) | set(chosen["markers"])) - alias_tokens
+        (set(global_markers) | set(chosen["markers"])) - chosen_alias_tokens
     )
     page_type = _classify_page_type(core, page_url, label, extra_variant_markers)
     identity_relation = (
@@ -1540,7 +1546,10 @@ class CatalogScanner:
             if not payload:
                 if outcome == "budget":
                     summary["request_budget_reached"] = True
-                    break
+                    # Continue through the queue: _fetch_parsed() checks
+                    # unexpired cache entries before the shared request budget,
+                    # so later cached pages can be inspected without new calls.
+                    continue
                 if summary["access_blocked_http_status"]:
                     break
                 continue
@@ -1694,7 +1703,10 @@ class CatalogScanner:
             if not payload:
                 if outcome == "budget":
                     summary["request_budget_reached"] = True
-                    break
+                    # Continue through the queue: _fetch_parsed() checks
+                    # unexpired cache entries before the shared request budget,
+                    # so later cached pages can be inspected without new calls.
+                    continue
                 if summary["access_blocked_http_status"]:
                     break
                 continue
