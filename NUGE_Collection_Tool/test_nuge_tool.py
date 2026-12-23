@@ -647,6 +647,36 @@ class SafetyTests(unittest.TestCase):
             self.assertEqual(status2, "duplicate")
             self.assertEqual(len(list((root / "GameBoyAdvance").glob("*.gba"))), 1)
 
+    def test_missing_manifest_file_does_not_block_reimport_of_owned_copy(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d) / "library"
+            root.mkdir()
+            fixture = FormatTests()._gba_fixture()
+            staged = Path(d) / "one.gba"
+            staged.write_bytes(fixture)
+            validation = tool.validate_rom(staged)
+            manifest = tool.load_manifest(root)
+            hashes = tool.existing_hashes(root, manifest)
+            status, _ = tool.import_validated_file(
+                staged, "Test Game", validation,
+                {"source_label": "fixture"}, root, manifest, hashes,
+            )
+            self.assertEqual(status, "imported")
+
+            saved_path = root / manifest["entries"][0]["relative_path"]
+            self.assertTrue(saved_path.is_file())
+            saved_path.unlink()
+
+            hashes_after_loss = tool.existing_hashes(root, manifest)
+            self.assertNotIn(tool.sha256_file(staged), hashes_after_loss)
+            status_again, message = tool.import_validated_file(
+                staged, "Test Game", validation,
+                {"source_label": "fixture"}, root, manifest, hashes_after_loss,
+            )
+            self.assertEqual(status_again, "imported", message)
+            self.assertEqual(len(list((root / "GameBoyAdvance").glob("*.gba"))), 1)
+
+
 
 class LocalEndToEndTests(unittest.TestCase):
     @staticmethod
