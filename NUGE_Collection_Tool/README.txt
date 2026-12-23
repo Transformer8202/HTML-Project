@@ -1,7 +1,7 @@
 NUGE COLLECTION TOOL — LIGHTWEIGHT EDITION
 =========================================
 
-CURRENT DEFAULT: FREE CATALOG MODE (V1.4.6)
+CURRENT DEFAULT: FREE CATALOG MODE (V1.4.7)
 ---------------------------------------------
 The normal Windows launcher uses a local, standard-library catalog indexer. It
 does not call the OpenAI API, read OPENAI_API_KEY, or require paid credits.
@@ -512,3 +512,13 @@ V1.4.6 DISCOVERY ACCURACY AND REPORT CLARITY
   references. Matched/unmatched wishlist keys are included for auditing.
 - No cache deletion, schema reset, or change to download authorization is
   required.
+
+
+V1.4.7 TITLE NORMALIZATION FIX
+-------------------------------
+- Preserve the leading article in canonical titles such as "The Legend of Zelda
+  The Wind Waker" while continuing to normalize catalog sort titles such as
+  "Legend of Zelda, The: The Wind Waker".
+- This corrects exact-title classification for matching Wind Waker catalog pages;
+  it does not change crawl limits, platform rules, or the metadata-only boundary.
+- No cache deletion, index reset, or wishlist change is required.
