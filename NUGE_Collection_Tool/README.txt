@@ -45,6 +45,9 @@ RELIABILITY AND DATA SAFETY (V1.4.17)
   launch is refused while the first process holds the lock.
 - Wishlist migration from the external canonical JSON is one-time. Menu option
   11 removes a saved entry without modifying the original canonical file.
+- N64 byte-order signatures are recognized but are not considered sufficient proof
+  of a complete image; N64 files are held from automatic import until a stronger
+  size/checksum validator is available.
 - Missing library files no longer count as valid duplicates, duplicate-only
   archives report duplicate, and spreadsheet-formula text is escaped in CSV.
 - Catalog cache metadata expires after 24 hours by default. Failed endpoints
