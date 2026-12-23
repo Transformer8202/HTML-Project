@@ -1094,6 +1094,52 @@ class CatalogDiscoveryTests(unittest.TestCase):
         self.assertEqual(len(cache_writes), 3)
         self.assertEqual(scanner.cache_updates_since_checkpoint, 0)
 
+    def test_malformed_cache_timestamp_is_stale_and_cache_trimming_is_resilient(self):
+        with patch.object(core, "DATA_DIR", self.data):
+            scanner = catalog.CatalogScanner(core, {
+                "catalog_cache_ttl_hours": 24,
+                "catalog_max_requests_per_source": 10,
+                "catalog_request_delay_ms": 0,
+                "catalog_request_timeout_seconds": 5,
+            })
+        url = "https://example.test/fresh/"
+        scanner.cache[url] = {
+            "parser": "html_index_v2",
+            "fetched_at": "not-a-timestamp",
+            "payload": {"page_title": "stale", "links": []},
+        }
+        calls = []
+        class FakeFetcher:
+            def fetch_bytes(self, request_url, limit, accept_html=False):
+                calls.append(request_url)
+                return CatalogDiscoveryTests.result(request_url, "text/html", b"<html><title>fresh</title></html>")
+        scanner.fetcher = FakeFetcher()
+        summary = {"requests": 0, "cache_hits": 0, "errors": []}
+        payload, outcome = scanner._fetch_parsed(
+            url, "html_index_v2",
+            lambda result: catalog._parse_html_index(result, core),
+            summary, "example.test",
+        )
+        self.assertEqual(outcome, "network")
+        self.assertEqual(payload["page_title"], "fresh")
+        self.assertEqual(calls, [url])
+        self.assertEqual(summary["requests"], 1)
+        self.assertEqual(summary["cache_hits"], 0)
+
+        scanner.cache = {
+            f"https://example.test/item-{i}/": {
+                "parser": "fixture",
+                "fetched_at": ("broken" if i == 0 else i),
+                "payload": {},
+            }
+            for i in range(4001)
+        }
+        scanner.cache_state["entries"] = scanner.cache
+        scanner._save_cache()
+        self.assertEqual(len(scanner.cache), 4000)
+        persisted = json.loads((self.data / "catalog_cache.json").read_text(encoding="utf-8"))
+        self.assertEqual(len(persisted["entries"]), 4000)
+
     def test_catalog_cache_skips_repeat_network_requests(self):
         calls = []
 
