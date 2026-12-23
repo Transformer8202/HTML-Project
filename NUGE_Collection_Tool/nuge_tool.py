@@ -268,25 +268,30 @@ def _preserve_corrupt_json(path: Path, cause: BaseException) -> DataFileCorrupti
     )
 
 
+_ATOMIC_JSON_LOCK = threading.RLock()
+
+
 def atomic_json(path: Path, value: Any) -> None:
     path = Path(path)
-    # Never rotate an unreadable primary over the last known-good backup.
-    # Another in-process writer may atomically replace the path between exists()
-    # and read_text(); a missing path in that narrow race is not corrupt data.
-    if path.exists():
-        try:
-            current_text = path.read_text(encoding="utf-8-sig")
-        except FileNotFoundError:
-            current_text = None
-        except (OSError, UnicodeError) as exc:
-            raise _preserve_corrupt_json(path, exc) from exc
-        if current_text is not None:
+    # Serialize in-process writers so backup rotation and primary validation
+    # cannot race. The application-level instance lock also excludes another
+    # NUGE process from writing this installation's shared state.
+    with _ATOMIC_JSON_LOCK:
+        # Never rotate an unreadable primary over the last known-good backup.
+        if path.exists():
             try:
-                json.loads(current_text)
-            except json.JSONDecodeError as exc:
+                current_text = path.read_text(encoding="utf-8-sig")
+            except FileNotFoundError:
+                current_text = None
+            except (OSError, UnicodeError) as exc:
                 raise _preserve_corrupt_json(path, exc) from exc
-    payload = json.dumps(value, ensure_ascii=False, indent=2).encode("utf-8") + b"\n"
-    atomic_write(path, payload)
+            if current_text is not None:
+                try:
+                    json.loads(current_text)
+                except json.JSONDecodeError as exc:
+                    raise _preserve_corrupt_json(path, exc) from exc
+        payload = json.dumps(value, ensure_ascii=False, indent=2).encode("utf-8") + b"\n"
+        atomic_write(path, payload)
 
 
 def load_json(path: Path, default: Any) -> Any:
