@@ -330,17 +330,22 @@ class ArchiveBatchIdentityTests(unittest.TestCase):
                 candidate = {
                     "id": "collection01", "url": url, "source_id": "local",
                     "source_label": "local test source", "game_title": "Pokemon Collection",
-                    "filename": "Pokemon Collection.zip", "extension": ".zip",
+                    "filename": "collection.zip", "extension": ".zip",
                     "confidence": 100, "evidence": "test fixture", "status": "discovered",
                     "distribution_type": "homebrew",
                 }
                 discoveries_file.write_text(json.dumps({"candidates": [candidate]}), encoding="utf-8")
-                sources_file.write_text(json.dumps({"sources": [{"id": "local", "authorized_by_user": True, "enabled": True}]}), encoding="utf-8")
+                sources_file.write_text(json.dumps({"sources": [{
+                    "id": "local", "url": f"http://127.0.0.1:{server.server_port}/",
+                    "authorized_by_user": True, "enabled": True,
+                }]}), encoding="utf-8")
                 wishlist = [
                     {"title": "Pokemon Collection", "aliases": [], "distribution_type": "homebrew"},
                     {"title": "Pokemon Red", "aliases": [], "distribution_type": "homebrew"},
                     {"title": "Pokemon Blue", "aliases": [], "distribution_type": "homebrew"},
                 ]
+                candidate["wishlist_key"] = tool.wishlist_entry_key(wishlist[0])
+                candidate["game_id"] = str(wishlist[0].get("id", ""))
                 config = {"library_dir": str(library), "max_download_mb": 4, "max_unpacked_mb": 8,
                           "max_archive_ratio": 120, "auto_import_structurally_valid": True}
                 real_fetcher = tool.SafeFetcher

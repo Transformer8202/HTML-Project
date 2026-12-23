@@ -208,7 +208,9 @@ def atomic_write(path: Path, data: bytes) -> None:
     )
     tmp = Path(temporary_name)
     try:
-        with os.fdopen(fd, "wb") as stream:
+        stream = os.fdopen(fd, "wb")
+        fd = -1  # ownership transferred to the file object
+        with stream:
             stream.write(data)
             stream.flush()
             os.fsync(stream.fileno())
@@ -220,10 +222,11 @@ def atomic_write(path: Path, data: bytes) -> None:
                 pass
         os.replace(tmp, path)
     finally:
-        try:
-            os.close(fd)
-        except OSError:
-            pass
+        if fd >= 0:
+            try:
+                os.close(fd)
+            except OSError:
+                pass
         tmp.unlink(missing_ok=True)
 
 
