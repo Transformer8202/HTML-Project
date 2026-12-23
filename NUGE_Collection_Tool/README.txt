@@ -1,7 +1,7 @@
 NUGE COLLECTION TOOL — LIGHTWEIGHT EDITION
 =========================================
 
-CURRENT DEFAULT: FREE CATALOG MODE (V1.4.11)
+CURRENT DEFAULT: FREE CATALOG MODE (V1.4.12)
 ---------------------------------------------
 The normal Windows launcher uses a local, standard-library catalog indexer. It
 does not call the OpenAI API, read OPENAI_API_KEY, or require paid credits.
@@ -36,6 +36,21 @@ PERFORMANCE WITHOUT MATCH-QUALITY TRADEOFFS
   source boundary instead of rewriting their complete JSON files per item.
 - Source traversal, the 60-request default, response-size bounds, exact-match
   rules, variant detection, and platform checks are unchanged.
+
+
+POKÉMON VARIANT IDENTITY (V1.4.12)
+----------------------------------
+- Recognize only audited hack modifiers inserted into specific Pokémon base
+  titles, such as "Pokemon Volt Yellow", "Pokemon Blaze Black 2", and
+  "Pokemon Super Fire Red". These pages are classified as variants, never as
+  exact original releases.
+- Modifier allowlists are tied to the exact base-title token sequence; words
+  such as "Super" are not global variant markers. Official "Pokemon Super
+  Mystery Dungeon" remains an exact, separate wishlist identity.
+- Preserve platform mismatches (for example, a GBA Light Platinum page remains
+  distinct from the Nintendo DS Pokémon Platinum release).
+- Cached catalog metadata is reclassified on the next scan. No cache/index
+  reset, wishlist edit, request-budget change, or data migration is required.
 
 A minimalist Windows command-line utility. No desktop app, local web server,
 Edge window, browser automation, or third-party Python packages.

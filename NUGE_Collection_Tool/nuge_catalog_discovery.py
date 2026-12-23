@@ -142,6 +142,27 @@ OFFICIAL_SUBTITLE_PREFIXES = {
 }
 
 
+POKEMON_HACK_INSERTIONS = {
+    # Explicit, title-bound evidence from catalog audits. These modifiers are
+    # recognized only when inserted into the named base-title token sequence;
+    # they are not global variant words and cannot match unrelated Pokémon games.
+    ("pokemon", "fire", "red"): frozenset({
+        "super", "personal", "master", "modern", "perfect",
+        "blazing", "unova", "aurora",
+    }),
+    ("pokemon", "leaf", "green"): frozenset({"perfect"}),
+    ("pokemon", "black", "2"): frozenset({"pitch", "primeval", "blaze"}),
+    ("pokemon", "white", "2"): frozenset({"hoenn", "cloud"}),
+    ("pokemon", "soul", "silver"): frozenset({"absolute"}),
+    ("pokemon", "yellow"): frozenset({"volt", "recharged"}),
+    ("pokemon", "ultra", "sun"): frozenset({"fire"}),
+    ("pokemon", "ruby"): frozenset({"pigment", "ancient"}),
+    ("pokemon", "sapphire"): frozenset({"ancient"}),
+    ("pokemon", "crystal"): frozenset({"quarantine"}),
+    ("pokemon", "emerald"): frozenset({"theta"}),
+    ("pokemon", "platinum"): frozenset({"light"}),
+}
+
 def _normalized_tokens(core: Any, value: str) -> list[str]:
     decoded = urllib.parse.unquote(str(value or "")).replace("&", " and ")
     tokens = core.normalize_text(decoded).split()
@@ -255,6 +276,61 @@ def _identity_alias_token_variants(tokens: list[str]) -> list[list[str]]:
                 if len(candidate) >= 2 and candidate not in variants:
                     variants.append(candidate)
     return variants
+
+
+def _pokemon_inserted_variant_identity(
+    core: Any,
+    value: str,
+    alias: str,
+    *,
+    is_url: bool,
+) -> dict[str, Any] | None:
+    """Recognize only audited Pokémon hack modifiers inserted inside a base title."""
+    tokens = _normalized_tokens(core, value)
+    if is_url:
+        # A hack-category path is metadata, not part of the game-title phrase.
+        tokens = [token for token in tokens if token not in HACK_PATH_MARKERS]
+    alias_tokens = _normalized_tokens(core, alias)
+    allowed_modifiers = POKEMON_HACK_INSERTIONS.get(tuple(alias_tokens))
+    if not allowed_modifiers:
+        return None
+
+    for index in range(1, len(tokens)):
+        modifier = tokens[index]
+        if modifier not in allowed_modifiers:
+            continue
+        reduced = tokens[:index] + tokens[index + 1:]
+        for start in _phrase_positions(reduced, alias_tokens):
+            before = reduced[:start]
+            after = reduced[start + len(alias_tokens):]
+            if is_url:
+                before = [
+                    token for token in before
+                    if token not in SAFE_PREFIX_TOKENS and not token.isdigit()
+                ]
+            else:
+                before = [token for token in before if token not in SAFE_PREFIX_TOKENS]
+            after = _identity_suffix_tokens(after, is_url=is_url)
+            # Theta Emerald EX is a known naming form. Permit only that
+            # specific trailing EX tag; all other extra title words still fail.
+            allowed_after = (
+                not after
+                or (
+                    tuple(alias_tokens) == ("pokemon", "emerald")
+                    and modifier == "theta"
+                    and after == ["ex"]
+                )
+            )
+            if before or not allowed_after:
+                continue
+            return {
+                "relation": "variant",
+                "markers": [modifier],
+                "extras": [modifier],
+                "alias_length": len(alias_tokens),
+                "attached_variant": True,
+            }
+    return None
 
 
 def _field_identity(
@@ -403,11 +479,21 @@ def classify_catalog_page(
             )
             if slug_result:
                 field_results.append(("url_slug", slug_result, alias))
+            slug_pokemon_variant = _pokemon_inserted_variant_identity(
+                core, path, alias, is_url=True,
+            )
+            if slug_pokemon_variant:
+                field_results.append(("url_slug", slug_pokemon_variant, alias))
             label_result = _field_identity(
                 core, label, alias, is_url=False, has_hack_path=has_hack_path,
             )
             if label_result:
                 field_results.append(("page_title_or_link_text", label_result, alias))
+            label_pokemon_variant = _pokemon_inserted_variant_identity(
+                core, label, alias, is_url=False,
+            )
+            if label_pokemon_variant:
+                field_results.append(("page_title_or_link_text", label_pokemon_variant, alias))
         if not field_results:
             continue
 

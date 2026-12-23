@@ -214,6 +214,91 @@ class CatalogDiscoveryTests(unittest.TestCase):
         self.assertEqual(guide["classification"], "supporting")
         self.assertEqual(guide["page_type"], "cheats_or_guide")
 
+    def test_audited_pokemon_inserted_hack_modifiers_are_variants_not_exact(self):
+        wishlist = [
+            {"id": "fire-red", "title": "Pokémon FireRed", "aliases": ["Pokemon Fire Red"],
+             "platform": "GameBoyAdvance", "distribution_type": "unspecified"},
+            {"id": "leaf-green", "title": "Pokémon LeafGreen", "aliases": ["Pokemon Leaf Green"],
+             "platform": "GameBoyAdvance", "distribution_type": "unspecified"},
+            {"id": "black-2", "title": "Pokémon Black 2", "aliases": ["Pokemon Black Version 2"],
+             "platform": "NintendoDS", "distribution_type": "unspecified"},
+            {"id": "white-2", "title": "Pokémon White 2", "aliases": ["Pokemon White Version 2"],
+             "platform": "NintendoDS", "distribution_type": "unspecified"},
+            {"id": "soul-silver", "title": "Pokémon SoulSilver", "aliases": ["Pokemon Soul Silver"],
+             "platform": "NintendoDS", "distribution_type": "unspecified"},
+            {"id": "yellow", "title": "Pokémon Yellow", "aliases": ["Pokemon Yellow Special Pikachu Edition"],
+             "platform": "GameBoy", "distribution_type": "unspecified"},
+            {"id": "ultra-sun", "title": "Pokémon Ultra Sun", "aliases": ["Pokemon Ultra Sun Version"],
+             "platform": "Nintendo3DS", "distribution_type": "unspecified"},
+            {"id": "ruby", "title": "Pokémon Ruby", "aliases": ["Pokemon Ruby Version"],
+             "platform": "GameBoyAdvance", "distribution_type": "unspecified"},
+            {"id": "sapphire", "title": "Pokémon Sapphire", "aliases": ["Pokemon Sapphire Version"],
+             "platform": "GameBoyAdvance", "distribution_type": "unspecified"},
+            {"id": "crystal", "title": "Pokémon Crystal", "aliases": ["Pokemon Crystal Version"],
+             "platform": "GameBoyColor", "distribution_type": "unspecified"},
+            {"id": "emerald", "title": "Pokémon Emerald", "aliases": ["Pokemon Emerald Version"],
+             "platform": "GameBoyAdvance", "distribution_type": "unspecified"},
+            {"id": "platinum", "title": "Pokémon Platinum", "aliases": ["Pokemon Platinum Version"],
+             "platform": "NintendoDS", "distribution_type": "unspecified"},
+            {"id": "super-mystery-dungeon", "title": "Pokémon Super Mystery Dungeon", "aliases": [],
+             "platform": "Nintendo3DS", "distribution_type": "unspecified"},
+        ]
+        cases = [
+            ("Pokemon Super Fire Red", "game-boy-advance", "fire-red"),
+            ("Pokemon Personal Fire Red", "game-boy-advance", "fire-red"),
+            ("Pokemon Master Fire Red", "game-boy-advance", "fire-red"),
+            ("Pokemon Modern Fire Red", "game-boy-advance", "fire-red"),
+            ("Pokemon Perfect Fire Red", "game-boy-advance", "fire-red"),
+            ("Pokemon Blazing Fire Red", "game-boy-advance", "fire-red"),
+            ("Pokemon Unova Fire Red", "game-boy-advance", "fire-red"),
+            ("Pokemon Aurora Fire Red", "game-boy-advance", "fire-red"),
+            ("Pokemon Perfect Leaf Green", "game-boy-advance", "leaf-green"),
+            ("Pokemon Pitch Black 2", "nintendo-ds", "black-2"),
+            ("Pokemon Primeval Black 2", "nintendo-ds", "black-2"),
+            ("Pokemon Blaze Black 2", "nintendo-ds", "black-2"),
+            ("Pokemon Hoenn White 2", "nintendo-ds", "white-2"),
+            ("Pokemon Cloud White 2", "nintendo-ds", "white-2"),
+            ("Pokemon Absolute Soul Silver", "nintendo-ds", "soul-silver"),
+            ("Pokemon Volt Yellow", "game-boy", "yellow"),
+            ("Pokemon Recharged Yellow", "game-boy", "yellow"),
+            ("Pokemon Ultra Fire Sun", "nintendo-3ds", "ultra-sun"),
+            ("Pokemon Pigment Ruby", "game-boy-advance", "ruby"),
+            ("Pokemon Ancient Ruby", "game-boy-advance", "ruby"),
+            ("Pokemon Ancient Sapphire", "game-boy-advance", "sapphire"),
+            ("Pokemon Quarantine Crystal", "game-boy-color", "crystal"),
+            ("Pokemon Theta Emerald EX", "game-boy-advance", "emerald"),
+        ]
+        for title, platform_path, expected_id in cases:
+            with self.subTest(title=title):
+                result = catalog.classify_catalog_page(
+                    core, wishlist, title,
+                    f"https://example.test/roms/{platform_path}/{title.lower().replace(' ', '-')}/",
+                )
+                self.assertEqual(result["classification"], "variant")
+                self.assertEqual(result["underlying_classification"], "variant")
+                self.assertEqual(result["game"]["id"], expected_id)
+                self.assertEqual(result["page_type"], "rom_hack_or_fan_game")
+                self.assertTrue(result["variant_markers"])
+
+        # Light Platinum remains explicitly cross-platform: it is a modified
+        # Pokémon Platinum reference on GBA, not an exact DS release.
+        light_platinum = catalog.classify_catalog_page(
+            core, wishlist, "Pokemon Light Platinum",
+            "https://example.test/roms/game-boy-advance/pokemon-light-platinum/",
+        )
+        self.assertEqual(light_platinum["classification"], "platform_mismatch")
+        self.assertEqual(light_platinum["page_type"], "rom_hack_or_fan_game")
+        self.assertIn("light", light_platinum["variant_markers"])
+        self.assertEqual(light_platinum["game"]["id"], "platinum")
+
+        # "Super" is not a global variant marker: this official game is still exact.
+        official_super_mystery_dungeon = catalog.classify_catalog_page(
+            core, wishlist, "Pokemon Super Mystery Dungeon",
+            "https://example.test/roms/nintendo-3ds/pokemon-super-mystery-dungeon/",
+        )
+        self.assertEqual(official_super_mystery_dungeon["classification"], "exact")
+        self.assertEqual(official_super_mystery_dungeon["game"]["id"], "super-mystery-dungeon")
+
     def test_single_token_titles_require_exact_or_explicit_variant_identity(self):
         wishlist = [{
             "id": "celeste-switch",
