@@ -146,8 +146,10 @@ WHAT IT DOES
 - Stores catalog title matches separately from downloadable candidates, with
   24-hour metadata caching and per-source checkpoints.
 - Keeps same-title releases on different consoles as separate wishlist entries.
-- Reconciles an older 242-entry import with the canonical 246-entry wishlist
-  without removing or overwriting any existing entries.
+- Imports the external legacy wishlist once, when the managed wishlist is
+  first initialized. After that, the editable managed wishlist is authoritative:
+  removals and edits are retained and are not silently re-merged from the legacy
+  file at each launch.
 - Supports read-only library audits and importing locally supplied files/folders.
 - Applies local IPS, BPS, and UPS patches to user-supplied base games and stores validated patched copies separately.
 - Validates selected ROM formats, detects byte-identical files, safely extracts
@@ -250,6 +252,17 @@ A patch application report and manifest provenance record are written on success
 
 This release does not implement xdelta/VCDIFF or PPF. It does not fetch base ROMs.
 The user must provide the base game and a patch obtained from an appropriate source.
+
+REPORTS
+-------
+Default free catalog discovery writes catalog_discovery_*.json reports and
+catalog_index.json / catalog_cache.json metadata checkpoints. It does not create
+AI source reports or make paid AI requests.
+
+The separate ai_discovery.py file is retained as legacy/experimental code for
+reference and its unit tests. It is not connected to the current free launcher
+or interactive menu. Do not treat its presence or old AI report documentation
+as an active feature of the default application.
 
 CATALOG DISCOVERY DIAGNOSTICS
 -----------------------------
