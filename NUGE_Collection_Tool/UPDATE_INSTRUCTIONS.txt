@@ -22,8 +22,9 @@ WHAT CHANGED
 ------------
 - A conservative wishlist-token prefilter narrows the titles considered for
   each catalog page; the existing full classifier still decides every match.
-- The index is written every 50 matched page records and at each source
-  checkpoint, rather than after every individual match.
+- Metadata cache is written every 10 network responses; the catalog index is
+  written every 50 matched page records. Both are flushed at source boundaries
+  and at the end, instead of being rewritten after every individual result.
 - Match-quality rules, source traversal, the 60-request default, cache/index
   schemas, and download behavior are unchanged.
 - No cache or index reset is needed. Existing sources, wishlist, catalog
