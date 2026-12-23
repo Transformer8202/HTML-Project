@@ -1,7 +1,7 @@
 NUGE COLLECTION TOOL — LIGHTWEIGHT EDITION
 =========================================
-Version: 1.4.8
-Build date: 2026-12-22
+Version: 1.4.9
+Build date: 2026-12-23
 Runtime: Python 3.11+ standard library only
 Interface: Interactive Windows terminal menu
 
@@ -336,3 +336,15 @@ Validation target:
 - Python 3.12 compilation and the complete unittest suite must pass in CI.
 - Regression fixtures verify the official title forms, non-exact edition cases,
   and bounded report-only no_match samples.
+
+
+V1.4.9 — NO-MATCH AUDIT PERFORMANCE AND INTERRUPT HANDLING
+------------------------------------------------------------
+- Replaced per-unmatched-page wishlist-wide alias normalization/comparison
+  with a one-time normalized alias index and inverted token lookup.
+- Candidate scoring and tie-breaking preserve the existing report semantics;
+  only aliases sharing meaningful page tokens are evaluated.
+- Added a regression test confirming wishlist aliases are normalized once
+  and reused across unmatched pages.
+- Windows launcher distinguishes intentional Ctrl+C exit code 130 from errors.
+- No persistent catalog/cache schema or user-data migration is required.
