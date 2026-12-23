@@ -431,6 +431,74 @@ class CatalogDiscoveryTests(unittest.TestCase):
         )
         self.assertEqual(explicit_variant["classification"], "variant")
 
+    def test_numbered_sequels_and_super_prefixes_are_not_base_game_exact_matches(self):
+        paper_mario = [{
+            "id": "paper-mario",
+            "title": "Paper Mario",
+            "aliases": [],
+            "platform": "Nintendo64",
+            "distribution_type": "unspecified",
+        }]
+        numbered_label = catalog.classify_catalog_page(
+            core, paper_mario, "Paper Mario 2",
+            "https://example.test/paper-mario-2/",
+        )
+        self.assertNotEqual(numbered_label["classification"], "exact")
+        self.assertEqual(numbered_label["classification"], "related")
+
+        numbered_label_with_base_slug = catalog.classify_catalog_page(
+            core, paper_mario, "Paper Mario 2",
+            "https://example.test/paper-mario/",
+        )
+        self.assertNotEqual(numbered_label_with_base_slug["classification"], "exact")
+        self.assertEqual(numbered_label_with_base_slug["classification"], "related")
+
+        metroid = [{
+            "id": "metroid",
+            "title": "Metroid",
+            "aliases": [],
+            "platform": "NES",
+            "distribution_type": "unspecified",
+        }]
+        super_metroid = catalog.classify_catalog_page(
+            core, metroid, "Super Metroid",
+            "https://example.test/metroid/",
+        )
+        self.assertNotEqual(super_metroid["classification"], "exact")
+
+        genuine_super_metroid = catalog.classify_catalog_page(
+            core,
+            [{**metroid[0], "id": "super-metroid", "title": "Super Metroid"}],
+            "Super Metroid",
+            "https://example.test/super-metroid/",
+        )
+        self.assertEqual(genuine_super_metroid["classification"], "exact")
+
+    def test_selected_alias_markers_do_not_depend_on_wishlist_order(self):
+        yellow = {
+            "id": "pokemon-yellow",
+            "title": "Pokemon Yellow",
+            "aliases": [],
+            "platform": "GameBoy",
+            "distribution_type": "unspecified",
+        }
+        metroid = {
+            "id": "metroid",
+            "title": "Metroid",
+            "aliases": [],
+            "platform": "NES",
+            "distribution_type": "unspecified",
+        }
+        results = [
+            catalog.classify_catalog_page(core, wishlist, "Pokemon Yellow",
+                                          "https://example.test/pokemon-yellow/")
+            for wishlist in ([yellow, metroid], [metroid, yellow])
+        ]
+        for result in results:
+            self.assertEqual(result["classification"], "exact")
+            self.assertNotIn("yellow", result["variant_markers"])
+        self.assertEqual(results[0]["variant_markers"], results[1]["variant_markers"])
+
     def test_supporting_page_type_overrides_variant_and_platform_classification(self):
         wishlist = [
             {"id": "crystal", "title": "Pokemon Crystal", "aliases": [],
