@@ -1268,6 +1268,29 @@ class CatalogDiscoveryTests(unittest.TestCase):
         self.assertEqual(summary["html_index_pages_examined"], 2)
         self.assertTrue(summary["request_budget_reached"])
 
+    def test_ambiguous_platform_matches_are_reported_with_candidate_details(self):
+        wishlist = [
+            {"id": "game-gb", "title": "Game", "aliases": [], "platform": "GameBoy"},
+            {"id": "game-nes", "title": "Game", "aliases": [], "platform": "NES"},
+        ]
+        with patch.object(core, "DATA_DIR", self.data):
+            scanner = catalog.CatalogScanner(core, {})
+        scanner._prepare_no_match_candidate_index(wishlist)
+        summary = {
+            "catalog_record_ids": set(), "root_host": "example.test",
+            "lead_limit_reached": False, "ambiguous_records": 0,
+            "ambiguous_examples": [],
+        }
+        matched = scanner._match_record(
+            self.source, wishlist, "Game", "https://example.test/game/",
+            "", "fixture", summary,
+        )
+        self.assertFalse(matched)
+        self.assertEqual(summary["ambiguous_records"], 1)
+        candidates = summary["ambiguous_examples"][0]["candidate_entries"]
+        self.assertEqual({item["platform"] for item in candidates}, {"GameBoy", "NES"})
+        self.assertTrue(all(item["wishlist_key"] for item in candidates))
+
     def test_http_403_stops_fallback_adapters_and_is_reported_as_access_blocked(self):
         attempted = []
 
