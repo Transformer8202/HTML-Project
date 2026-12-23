@@ -590,7 +590,11 @@ def _field_identity(
             after = [] if official_suffix_matched else _identity_suffix_tokens(after, is_url=is_url)
             extras = set(before + after)
             markers = sorted(extras & VARIANT_MARKERS)
-            relation = "exact" if not extras else ("variant" if markers or has_hack_path else "related")
+            # A /hacks/ category path alone is not enough to turn an
+            # otherwise exact named wishlist title into a variant. The outer
+            # classifier checks whether the wishlist entry itself names a
+            # distinct fan game or only a base game under that category.
+            relation = "exact" if not extras else ("variant" if markers else "related")
             assessments.append({
                 "relation": relation,
                 "markers": markers,
