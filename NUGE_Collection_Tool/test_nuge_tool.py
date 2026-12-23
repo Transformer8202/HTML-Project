@@ -1329,7 +1329,7 @@ class SafeFetcherCompletenessTests(unittest.TestCase):
                     self.send_response(200)
                     self.send_header("Transfer-Encoding", "chunked")
                     self.end_headers()
-                    self.wfile.write(b"A\\r\\nshort\\r\\n")
+                    self.wfile.write(bytes([0x41, 0x0D, 0x0A]) + b"short" + bytes([0x0D, 0x0A]))
                     self.wfile.flush()
                     self.close_connection = True
                 else:
