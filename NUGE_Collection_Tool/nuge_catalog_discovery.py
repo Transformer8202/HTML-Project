@@ -952,11 +952,47 @@ def _parse_robots(result: Any) -> dict[str, Any]:
         if "*" in group.get("agents", [])
         for rule in group.get("rules", [])
     ]
-    return {"sitemaps": sitemaps, "rules": wildcard_rules}
+    return {"sitemaps": sitemaps, "rules": wildcard_rules, "groups": groups}
+
+
+def _robots_rules_for_user_agent(
+    robots_payload: dict[str, Any] | None,
+    user_agent: str,
+) -> list[dict[str, str]]:
+    """Select the most-specific robots user-agent groups, else wildcard rules."""
+    if not isinstance(robots_payload, dict):
+        return []
+    groups = robots_payload.get("groups", [])
+    if not isinstance(groups, list):
+        groups = []
+
+    folded_agent = str(user_agent or "").split("/", 1)[0].casefold()
+    matching_specific: list[dict[str, Any]] = []
+    for group in groups:
+        if not isinstance(group, dict):
+            continue
+        agents = group.get("agents", [])
+        if not isinstance(agents, list):
+            continue
+        names = [str(agent).casefold() for agent in agents]
+        if any(name != "*" and name and name in folded_agent for name in names):
+            matching_specific.append(group)
+
+    if matching_specific:
+        return [
+            rule
+            for group in matching_specific
+            for rule in group.get("rules", [])
+            if isinstance(rule, dict)
+        ]
+    return [
+        rule for rule in robots_payload.get("rules", [])
+        if isinstance(rule, dict)
+    ]
 
 
 def _robots_url_allowed(url: str, rules: list[dict[str, str]]) -> bool:
-    """Apply the longest matching wildcard-agent robots rule; Allow wins ties."""
+    """Apply longest matching robots rule; Allow wins equally specific ties."""
     try:
         parsed = urllib.parse.urlsplit(url)
     except (TypeError, ValueError):
@@ -1706,7 +1742,9 @@ class CatalogScanner:
                 summary["robots_fetch_failed"] = bool(summary["request_errors"])
         if _source_stop_requested(summary):
             return False
-        robots_rules = robots.get("rules", []) if isinstance(robots, dict) else []
+        robots_rules = _robots_rules_for_user_agent(
+            robots, str(getattr(self.core, "USER_AGENT", "")),
+        )
         summary["_robots_rules"] = robots_rules
         sitemap_urls = []
         if robots:
@@ -2189,9 +2227,8 @@ class CatalogScanner:
                 )
                 summary["_robots_checked"] = True
                 summary["_robots_payload"] = robots_payload
-                summary["_robots_rules"] = (
-                    robots_payload.get("rules", [])
-                    if isinstance(robots_payload, dict) else []
+                summary["_robots_rules"] = _robots_rules_for_user_agent(
+                    robots_payload, str(getattr(self.core, "USER_AGENT", "")),
                 )
                 if robots_payload is None and not _source_stop_requested(summary):
                     summary["robots_fetch_failed"] = bool(summary["request_errors"])
