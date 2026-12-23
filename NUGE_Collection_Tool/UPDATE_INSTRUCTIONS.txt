@@ -1,4 +1,4 @@
-NUGE COLLECTION TOOL v1.4.15 UPDATE
+NUGE COLLECTION TOOL v1.4.16 UPDATE
 ====================================
 
 1. Close the running NUGE Collection Tool.
@@ -17,11 +17,20 @@ NUGE COLLECTION TOOL v1.4.15 UPDATE
    saved sources, wishlist, discovery history, catalog index/cache, reports,
    and library settings.
 5. Keep E:\ROM_Downloader\NUGE_Game_Wishlist.json in place.
-6. Launch Run_NUGE_Collection_Tool.bat and confirm the header reports v1.4.15.
+6. Launch Run_NUGE_Collection_Tool.bat and confirm the header reports v1.4.16.
 7. Run option 2 to rebuild catalog classifications. No cache reset is needed.
 
 WHAT CHANGED
 ------------
+- Optional public catalog source: add
+  `https://www.nintendolife.com/games/browse` through the normal source menu
+  and explicitly confirm authorization; no source is auto-authorized.
+- Follow explicit one-letter catalog indexes such as `/letter/p` on the same
+  host, while keeping the full title/edition/platform classifier in place.
+- Display current-scan exact matches separately from exact-title page references
+  retained in the persistent catalog index. No cache or index reset is needed.
+- The application version and User-Agent now report v1.4.16.
+
 - Revalidate queued downloads against the canonical wishlist and currently
   enabled/authorized source list. Candidate-supplied rights fields cannot grant
   download permission.

@@ -1,9 +1,19 @@
 NUGE COLLECTION TOOL — LIGHTWEIGHT EDITION
 =========================================
-Version: 1.4.15
-Build date: 2026-12-22
+Version: 1.4.16
+Build date: 2026-12-23
 Runtime: Python 3.11+ standard library only
 Interface: Interactive Windows terminal menu
+
+V1.4.16 — ALPHABETICAL CATALOGS AND STABLE COVERAGE REPORTING
+--------------------------------------------------------------
+- Follow explicit same-host one-letter catalog indexes such as `/letter/p`,
+  without broadening discovery to arbitrary site links.
+- Report exact-title matches encountered during the current scan separately
+  from exact-title page references already present in the saved catalog index.
+- Keep the 60-request default, cache/index schemas, download eligibility, and
+  metadata-only behavior unchanged.
+- Bump the application version and User-Agent to 1.4.16.
 
 V1.4.15 — DOWNLOAD, CACHE, AND VALIDATION HARDENING
 ---------------------------------------------------
