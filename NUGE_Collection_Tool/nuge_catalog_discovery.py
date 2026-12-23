@@ -1533,6 +1533,14 @@ class CatalogScanner:
                         str(value)[:160]
                         for value in classification.get("candidates", [])[:5]
                     ],
+                    "candidate_entries": [
+                        {
+                            "title": str(game.get("title", ""))[:160],
+                            "platform": str(game.get("platform", ""))[:80],
+                            "wishlist_key": self.core.wishlist_entry_key(game),
+                        }
+                        for game in candidate_wishlist[:5]
+                    ],
                     "adapter": adapter,
                 })
             return False
