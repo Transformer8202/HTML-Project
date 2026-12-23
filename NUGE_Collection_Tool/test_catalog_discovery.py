@@ -753,6 +753,8 @@ class CatalogDiscoveryTests(unittest.TestCase):
 
             def fetch_bytes(self, url, limit, accept_html=False):
                 parsed = core.urllib.parse.urlsplit(url)
+                if parsed.path == "/robots.txt":
+                    return CatalogDiscoveryTests.result(url, "text/plain", b"")
                 if parsed.path == "/wp-json/wp/v2/posts":
                     items = [
                         {
@@ -791,6 +793,8 @@ class CatalogDiscoveryTests(unittest.TestCase):
 
             def fetch_bytes(self, url, limit, accept_html=False):
                 parsed = core.urllib.parse.urlsplit(url)
+                if parsed.path == "/robots.txt":
+                    return CatalogDiscoveryTests.result(url, "text/plain", b"")
                 if parsed.path == "/wp-json/wp/v2/posts":
                     page = int(core.urllib.parse.parse_qs(parsed.query)["page"][0])
                     if page == 2:
@@ -856,6 +860,8 @@ class CatalogDiscoveryTests(unittest.TestCase):
             def fetch_bytes(self, url, limit, accept_html=False):
                 requests.append(url)
                 parsed = core.urllib.parse.urlsplit(url)
+                if parsed.path == "/robots.txt":
+                    return CatalogDiscoveryTests.result(url, "text/plain", b"")
                 if parsed.path != "/wp-json/wp/v2/posts":
                     raise core.SafeNetworkError("fixture miss")
                 page = int(core.urllib.parse.parse_qs(parsed.query)["page"][0])
@@ -882,6 +888,7 @@ class CatalogDiscoveryTests(unittest.TestCase):
         pages_requested = [
             int(core.urllib.parse.parse_qs(core.urllib.parse.urlsplit(url).query)["page"][0])
             for url in requests
+            if "page" in core.urllib.parse.parse_qs(core.urllib.parse.urlsplit(url).query)
         ]
         self.assertEqual(pages_requested, list(range(1, 10)))
         self.assertEqual(summary["wordpress_records_examined"], 9)
@@ -898,6 +905,8 @@ class CatalogDiscoveryTests(unittest.TestCase):
 
             def fetch_bytes(self, url, limit, accept_html=False):
                 parsed = core.urllib.parse.urlsplit(url)
+                if parsed.path == "/robots.txt":
+                    return CatalogDiscoveryTests.result(url, "text/plain", b"")
                 if parsed.path != "/wp-json/wp/v2/posts":
                     raise core.SafeNetworkError("fixture miss")
                 page = int(core.urllib.parse.parse_qs(parsed.query)["page"][0])
@@ -921,7 +930,7 @@ class CatalogDiscoveryTests(unittest.TestCase):
             "catalog_request_timeout_seconds": 5,
         })
         summary = summaries[0]
-        self.assertEqual(requested_pages, [1, 2, 3])
+        self.assertEqual(requested_pages, [1, 2])
         self.assertEqual(summary["requests"], 3)
         self.assertTrue(summary["wordpress_pages_truncated"])
         self.assertTrue(summary["request_budget_reached"])
@@ -936,6 +945,8 @@ class CatalogDiscoveryTests(unittest.TestCase):
             def fetch_bytes(self, url, limit, accept_html=False):
                 requests.append(url)
                 parsed = core.urllib.parse.urlsplit(url)
+                if parsed.path == "/robots.txt":
+                    return CatalogDiscoveryTests.result(url, "text/plain", b"")
                 if parsed.path == "/wp-json/wp/v2/posts":
                     page = int(core.urllib.parse.parse_qs(parsed.query)["page"][0])
                     items = [
@@ -969,7 +980,7 @@ class CatalogDiscoveryTests(unittest.TestCase):
         self.assertEqual(titles, {"Pokemon Red", "Pokemon Blue"})
         self.assertEqual(summaries[0]["wordpress_records_examined"], 3)
         self.assertEqual(summaries[0]["matches"], 2)
-        self.assertEqual(len(requests), 2)
+        self.assertEqual(len(requests), 3)
         # The index stores listing page URLs, never direct binary download URLs.
         self.assertTrue(all(url.endswith("/") for item in index["entries"] for url in item["page_urls"]))
         self.assertTrue(all(item["status"] == "catalog_only" for item in index["entries"]))
@@ -1064,6 +1075,8 @@ class CatalogDiscoveryTests(unittest.TestCase):
 
             def fetch_bytes(self, url, limit, accept_html=False):
                 parsed = core.urllib.parse.urlsplit(url)
+                if parsed.path == "/robots.txt":
+                    return CatalogDiscoveryTests.result(url, "text/plain", b"")
                 if parsed.path == "/wp-json/wp/v2/posts":
                     page = int(core.urllib.parse.parse_qs(parsed.query)["page"][0])
                     if page == 1:
@@ -1317,7 +1330,7 @@ class CatalogDiscoveryTests(unittest.TestCase):
             "catalog_request_timeout_seconds": 5,
         })
         summary = summaries[0]
-        self.assertEqual(attempted_paths, ["/wp-json/wp/v2/posts", "/robots.txt"])
+        self.assertEqual(attempted_paths, ["/robots.txt"])
         self.assertEqual(summary["requests"], 2)
         self.assertEqual(summary["status"], "access_blocked")
         self.assertEqual(summary["access_blocked_http_status"], 403)
@@ -1330,6 +1343,8 @@ class CatalogDiscoveryTests(unittest.TestCase):
 
             def fetch_bytes(self, url, limit, accept_html=False):
                 parsed = core.urllib.parse.urlsplit(url)
+                if parsed.path == "/robots.txt":
+                    return CatalogDiscoveryTests.result(url, "text/plain", b"")
                 if parsed.path == "/wp-json/wp/v2/posts":
                     return CatalogDiscoveryTests.result(
                         url, "application/json",
@@ -1615,6 +1630,8 @@ class CatalogDiscoveryTests(unittest.TestCase):
 
             def fetch_bytes(self, url, limit, accept_html=False):
                 parsed = core.urllib.parse.urlsplit(url)
+                if parsed.path == "/robots.txt":
+                    return CatalogDiscoveryTests.result(url, "text/plain", b"")
                 if parsed.path == "/wp-json/wp/v2/posts":
                     posts = [
                         {
@@ -1655,6 +1672,8 @@ class CatalogDiscoveryTests(unittest.TestCase):
 
             def fetch_bytes(self, url, limit, accept_html=False):
                 parsed = core.urllib.parse.urlsplit(url)
+                if parsed.path == "/robots.txt":
+                    return CatalogDiscoveryTests.result(url, "text/plain", b"")
                 if parsed.path == "/wp-json/wp/v2/posts":
                     post = [{
                         "title": {"rendered": "Pokemon LeafGreen"},
@@ -1872,6 +1891,8 @@ class CatalogDiscoveryTests(unittest.TestCase):
             def fetch_bytes(self, url, limit, accept_html=False):
                 requested.append(url)
                 parsed = core.urllib.parse.urlsplit(url)
+                if parsed.path == "/robots.txt":
+                    return CatalogDiscoveryTests.result(url, "text/plain", b"")
                 if parsed.path == "/wp-json/wp/v2/posts":
                     raise core.SafeNetworkError("not wordpress")
                 if parsed.path in {"/robots.txt", "/sitemap.xml", "/feed/", "/rss.xml", "/feed.xml"}:

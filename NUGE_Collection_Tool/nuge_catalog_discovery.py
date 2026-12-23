@@ -137,12 +137,21 @@ OFFICIAL_SUBTITLE_SUFFIXES = {
     "super mario advance 2": {("super", "mario", "world")},
     "super mario advance 4": {("super", "mario", "bros", "3")},
     "pokemon yellow": {("special", "pikachu", "edition")},
-    "donkey kong country 2": {("diddys", "kong", "quest")},
-    "donkey kong country 3": {("dixie", "kongs", "double", "trouble")},
+    "donkey kong country 2": {
+        ("diddys", "kong", "quest"),
+        ("diddy", "s", "kong", "quest"),
+    },
+    "donkey kong country 3": {
+        ("dixie", "kongs", "double", "trouble"),
+        ("dixie", "kong", "s", "double", "trouble"),
+    },
     "final fantasy vi": {("j",)},
 }
 OFFICIAL_SUBTITLE_PREFIXES = {
-    "super mario advance 3": {("yoshis", "island")},
+    "super mario advance 3": {
+        ("yoshis", "island"),
+        ("yoshi", "s", "island"),
+    },
 }
 
 
@@ -685,7 +694,7 @@ def classify_catalog_page(
         chosen_fields.sort(
             key=lambda item: (
                 item[1]["alias_length"],
-                item[0] == "page_title_or_link_text",
+                item[0] == "page_title_or_link_text" and item[1].get("numeric_suffix", False),
                 item[1].get("numeric_suffix", False),
                 item[1]["attached_variant"],
                 2 if item[1]["relation"] == "exact" else 1,
