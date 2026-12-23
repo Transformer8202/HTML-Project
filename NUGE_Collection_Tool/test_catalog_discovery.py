@@ -1492,10 +1492,13 @@ class CatalogDiscoveryTests(unittest.TestCase):
         report = json.loads(report_path.read_text(encoding="utf-8"))
 
         self.assertEqual(report["wishlist_matched"], 0)
-        self.assertEqual(report["catalog_unique_wishlist_entries_in_saved_index"], 1)
-        self.assertEqual(report["wishlist_matched_keys_in_saved_index"], [red_key])
+        self.assertEqual(report["catalog_unique_wishlist_entries_in_saved_index"], 0)
+        self.assertEqual(report["wishlist_matched_keys_in_saved_index"], [])
+        self.assertEqual(report["catalog_historical_exact_wishlist_entries_preserved"], 1)
+        self.assertEqual(report["historical_exact_wishlist_keys_preserved"], [red_key])
         self.assertEqual(report["wishlist_unmatched_count_in_saved_index"], 1)
-        self.assertIn("may not have been revisited", report["saved_index_coverage_note"])
+        self.assertIn("reobserved in this scan", report["saved_index_coverage_note"])
+        self.assertEqual(index["entries"][0]["historical"], True)
 
     def test_report_separates_unique_wishlist_entries_from_exact_page_references(self):
         self.wishlist = self.wishlist[:1]
