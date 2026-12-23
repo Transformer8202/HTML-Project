@@ -34,6 +34,8 @@ WHAT CHANGED
 - A second NUGE window is refused while another instance is running.
 - Legacy wishlist reconciliation runs only once; menu option 11 removes an
   entry from the saved wishlist without editing the canonical JSON.
+- N64 header magic alone no longer qualifies as structurally valid; N64 files
+  are held from automatic import until image completeness and CIC checks are added.
 - Re-import works after a manifest-tracked library file is missing. Duplicate-
   only archives are labeled duplicates, and CSV exports escape formula text.
 - The catalog metadata cache still expires after 24 hours by default; failed
