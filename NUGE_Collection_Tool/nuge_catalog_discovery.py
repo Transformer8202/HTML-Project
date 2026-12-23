@@ -1233,7 +1233,7 @@ class CatalogScanner:
             detail = f"{type(exc).__name__}: {exc}"
             status_code = getattr(exc, "status_code", None)
             if status_code is None:
-                status_match = re.search(r"\\bHTTP\\s+(\\d{3})\\b", detail, flags=re.IGNORECASE)
+                status_match = re.search(r"\bHTTP\s+(\d{3})\b", detail, flags=re.IGNORECASE)
                 status_code = int(status_match.group(1)) if status_match else None
             expected_missing = status_code in {404, 410}
             if expected_missing:
@@ -2208,6 +2208,9 @@ class CatalogScanner:
             )
             summary["matched_wishlist_keys"] = final_exact_keys
             self._finalize_no_match_audit(summary)
+            summary.pop("_robots_payload", None)
+            summary.pop("_robots_checked", None)
+            summary.pop("_robots_rules", None)
             if summary["access_blocked_http_status"]:
                 summary["status"] = (
                     "partial_scan" if summary["successful_fetches"] else "access_blocked"
@@ -2231,14 +2234,21 @@ class CatalogScanner:
                     "The source rate-limited this scan with HTTP 429. NUGE stopped all further "
                     "requests to this source for this run." + retry_note
                 )
-            elif summary["request_errors"]:
+            elif summary["request_errors"] or (
+                summary["requests"] and not summary["successful_fetches"]
+            ):
                 summary["status"] = (
                     "partial_scan" if summary["successful_fetches"] else "scan_failed"
                 )
-                first_error = summary["errors"][0] if summary["errors"] else "No error detail was retained."
+                first_error = summary["errors"][0] if summary["errors"] else (
+                    f"All {summary['http_not_found_responses']} probed endpoint(s) returned HTTP 404/410."
+                    if summary["http_not_found_responses"] else
+                    "No error detail was retained."
+                )
                 summary["diagnosis"] = (
                     f"{summary['request_errors']} catalog request(s) failed; "
-                    f"{summary['successful_fetches']} request(s) succeeded. "
+                    f"{summary['successful_fetches']} request(s) succeeded; "
+                    f"{summary['http_not_found_responses']} endpoint(s) were not found. "
                     f"First error: {first_error}"
                 )
             else:
