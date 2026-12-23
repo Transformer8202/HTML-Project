@@ -2682,6 +2682,89 @@ def _download_candidate_block_reason(
     return ""
 
 
+def _eligible_download_candidates(
+    candidates: list[Any],
+    source_rows: list[Any],
+    wishlist: list[dict[str, Any]],
+) -> tuple[list[dict[str, Any]], int]:
+    """Apply the exact download-time eligibility checks for both menu and processor."""
+    authorized_source_ids: set[str] = set()
+    approved_hosts: set[str] = set()
+    for source in source_rows:
+        if not isinstance(source, dict) or not source.get("authorized_by_user") or not source.get("enabled", True):
+            continue
+        source_id = str(source.get("id", "")).strip()
+        try:
+            source_parsed = urllib.parse.urlsplit(str(source.get("url", "")).strip())
+            source_host = source_parsed.hostname or ""
+        except ValueError:
+            continue
+        if (source_id and source_parsed.scheme in {"http", "https"} and source_host
+                and not source_parsed.username and not source_parsed.password
+                and not has_sensitive_query(str(source.get("url", "")))):
+            authorized_source_ids.add(source_id)
+            approved_hosts.add(source_host.casefold().rstrip("."))
+
+    wishlist_by_key = {wishlist_entry_key(game): game for game in wishlist}
+    pending: list[dict[str, Any]] = []
+    held = 0
+    for candidate in candidates:
+        if not isinstance(candidate, dict) or candidate.get("status") not in {"discovered", "failed"}:
+            continue
+        try:
+            score = int(candidate.get("confidence", 0))
+        except (TypeError, ValueError, OverflowError):
+            held += 1
+            continue
+        if score < 85:
+            continue
+        reason = _download_candidate_block_reason(
+            candidate, authorized_source_ids, approved_hosts, wishlist_by_key,
+        )
+        if reason:
+            held += 1
+            continue
+        pending.append(candidate)
+    return pending, held
+
+
+def _latest_catalog_report_summary() -> dict[str, Any] | None:
+    """Read the newest catalog checkpoint without confusing it with download candidates."""
+    report_paths = sorted(REPORT_DIR.glob("catalog_discovery_*.json"))
+    if not report_paths:
+        return None
+    report = load_json(report_paths[-1], None)
+    if not isinstance(report, dict) or report.get("mode") != "catalog_metadata_only":
+        return None
+
+    try:
+        total = int(report.get("wishlist_total"))
+        matched = int(report.get("catalog_matches_this_scan", report.get("wishlist_matched")))
+    except (TypeError, ValueError, OverflowError):
+        return None
+    if isinstance(report.get("wishlist_total"), bool) or isinstance(
+        report.get("catalog_matches_this_scan", report.get("wishlist_matched")), bool
+    ):
+        return None
+    if total <= 0 or matched < 0 or matched > total:
+        return None
+
+    references = report.get("catalog_references_this_scan")
+    try:
+        references = int(references) if references is not None else None
+    except (TypeError, ValueError, OverflowError):
+        references = None
+    if references is not None and references < 0:
+        references = None
+
+    return {
+        "wishlist_total": total,
+        "wishlist_matched": matched,
+        "catalog_references": references,
+        "scan_status": str(report.get("scan_status", "checkpoint")),
+    }
+
+
 def _archive_candidate_status(
     imported_count: int,
     duplicate_count: int,
@@ -2707,48 +2790,36 @@ def process_downloads(config: dict[str, Any]) -> None:
         candidates = []
     source_state = load_json(SOURCES_PATH, {"sources": []})
     source_rows = source_state.get("sources", []) if isinstance(source_state, dict) else []
-    authorized_sources: dict[str, dict[str, Any]] = {}
-    approved_hosts: set[str] = set()
-    for source in source_rows if isinstance(source_rows, list) else []:
-        if not isinstance(source, dict) or not source.get("authorized_by_user") or not source.get("enabled", True):
-            continue
-        source_id = str(source.get("id", "")).strip()
-        try:
-            source_parsed = urllib.parse.urlsplit(str(source.get("url", "")).strip())
-            source_host = source_parsed.hostname or ""
-        except ValueError:
-            continue
-        if (source_id and source_parsed.scheme in {"http", "https"} and source_host
-                and not source_parsed.username and not source_parsed.password
-                and not has_sensitive_query(str(source.get("url", "")))):
-            authorized_sources[source_id] = source
-            approved_hosts.add(source_host.casefold().rstrip("."))
     wishlist = load_wishlist()
-    wishlist_by_key = {wishlist_entry_key(game): game for game in wishlist}
-    authorized_source_ids = set(authorized_sources)
-    pending: list[dict[str, Any]] = []
-    held = 0
-    for candidate in candidates:
-        if not isinstance(candidate, dict) or candidate.get("status") not in {"discovered", "failed"}:
-            continue
-        try:
-            score = int(candidate.get("confidence", 0))
-        except (TypeError, ValueError, OverflowError):
-            held += 1
-            continue
-        if score < 85:
-            continue
-        reason = _download_candidate_block_reason(
-            candidate, authorized_source_ids, approved_hosts, wishlist_by_key,
-        )
-        if reason:
-            held += 1
-            continue
-        pending.append(candidate)
+    pending, held = _eligible_download_candidates(candidates, source_rows, wishlist)
     if not pending:
-        print("No eligible high-confidence pending downloads.")
+        print("No eligible direct-file downloads are queued.")
         if held:
             print(f"Held {held} saved candidate(s) because current source authorization, wishlist identity, platform, or URL checks did not pass.")
+        if str(config.get("free_discovery_engine", "catalog_first")).strip().casefold() == "catalog_first":
+            try:
+                catalog_summary = _latest_catalog_report_summary()
+            except Exception:
+                catalog_summary = None
+            if catalog_summary:
+                detail = (
+                    f"Latest catalog scan: {catalog_summary['wishlist_matched']:,}/"
+                    f"{catalog_summary['wishlist_total']:,} exact-title matches"
+                )
+                if catalog_summary["catalog_references"] is not None:
+                    detail += f"; {catalog_summary['catalog_references']:,} page references"
+                status = catalog_summary["scan_status"]
+                if status == "in_progress":
+                    detail += " (last checkpoint; scan may have been interrupted)"
+                elif status == "completed_with_source_warnings":
+                    detail += " (completed with source limitations)"
+                elif status == "complete":
+                    detail += " (complete)"
+                else:
+                    detail += " (completion status not recorded)"
+                print(detail + ".")
+            print("The free catalog scanner stores public page references only. It does not collect game-file URLs or add catalog pages to the direct-file download queue.")
+        print("To add game files already on your device, choose menu option 9: Import local files from a folder.")
         return
     if held:
         print(f"Held {held} saved candidate(s) pending current authorization/identity checks.")
@@ -3230,7 +3301,9 @@ def menu(config: dict[str, Any]) -> None:
     while True:
         root_display = str(config.get("library_dir", "(not configured)"))
         wishlist_display = "unavailable"
-        pending = 0
+        eligible_downloads = 0
+        catalog_summary = None
+        catalog_summary_unavailable = False
         try:
             root_display = str(library_root(config))
             candidates_state = load_json(DISCOVERIES_PATH, {"candidates": []})
@@ -3240,14 +3313,18 @@ def menu(config: dict[str, Any]) -> None:
             )
             if not isinstance(candidates, list):
                 candidates = []
-            pending = sum(
-                1 for candidate in candidates
-                if isinstance(candidate, dict)
-                and candidate.get("status") == "discovered"
-                and candidate.get("confidence", 0) >= 85
-                and candidate.get("distribution_type") in AUTO_DISTRIBUTABLE_TYPES
+            source_state = load_json(SOURCES_PATH, {"sources": []})
+            source_rows = source_state.get("sources", []) if isinstance(source_state, dict) else []
+            wishlist = load_wishlist()
+            pending_candidates, _held = _eligible_download_candidates(
+                candidates, source_rows, wishlist,
             )
-            wishlist_display = str(len(load_wishlist()))
+            eligible_downloads = len(pending_candidates)
+            wishlist_display = str(len(wishlist))
+            try:
+                catalog_summary = _latest_catalog_report_summary()
+            except Exception:
+                catalog_summary_unavailable = True
         except KeyboardInterrupt:
             raise
         except Exception as exc:
@@ -3258,7 +3335,25 @@ def menu(config: dict[str, Any]) -> None:
         print("\n" + "=" * 58)
         print(" NUGE COLLECTION TOOL")
         print("=" * 58)
-        print(f"Wishlist: {wishlist_display} games | Pending: {pending}")
+        print(f"Wishlist: {wishlist_display} games | Eligible direct-file downloads: {eligible_downloads}")
+        if catalog_summary:
+            coverage = (
+                f"{catalog_summary['wishlist_matched']:,}/"
+                f"{catalog_summary['wishlist_total']:,} exact-title matches"
+            )
+            if catalog_summary["catalog_references"] is not None:
+                coverage += f" | {catalog_summary['catalog_references']:,} page references"
+            status = catalog_summary["scan_status"]
+            status_label = {
+                "complete": "complete",
+                "completed_with_source_warnings": "completed with source limitations",
+                "in_progress": "checkpoint; scan may have been interrupted",
+            }.get(status, "completion status not recorded")
+            print(f"Latest catalog discovery: {coverage} ({status_label}).")
+        elif catalog_summary_unavailable:
+            print("Latest catalog discovery summary is unavailable; the saved report was not trusted.")
+        elif str(config.get("free_discovery_engine", "catalog_first")).strip().casefold() == "catalog_first":
+            print("Catalog discovery: no saved catalog report yet; select option 2 to scan page references.")
         print(f"Library: {root_display}")
         print("\n  1. Add an authorized source")
         print("  2. Discover wishlist matches")

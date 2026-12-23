@@ -2416,6 +2416,7 @@ class CatalogScanner:
             saved_index_unmatched_keys = sorted(current_wishlist_keys - set(saved_index_keys))
             self.core.atomic_json(report_path, {
                 "mode": "catalog_metadata_only",
+                "scan_status": "in_progress",
                 "summaries": summaries,
                 # "matches" counts unique wishlist entries; page-reference
                 # fields below count distinct catalog pages and may be larger.
@@ -2466,6 +2467,16 @@ class CatalogScanner:
 
         self._save_cache()
         self._save_index()
+        final_report = self.core.load_json(report_path, None)
+        if isinstance(final_report, dict) and final_report.get("mode") == "catalog_metadata_only":
+            source_warning_statuses = {"access_blocked", "blocked", "partial_scan", "scan_failed"}
+            final_report["scan_status"] = (
+                "completed_with_source_warnings"
+                if any(str(item.get("status", "")) in source_warning_statuses for item in summaries)
+                else "complete"
+            )
+            final_report["scan_completed_at"] = self.core.now_iso()
+            self.core.atomic_json(report_path, final_report)
         unmatched = [
             item.get("title", "Untitled")
             for item in wishlist

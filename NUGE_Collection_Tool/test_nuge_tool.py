@@ -250,6 +250,79 @@ class DownloadAuthorizationTests(unittest.TestCase):
             "https://catalog.example.test.evil.invalid/file.gba", "catalog.example.test",
         ))
 
+class DownloadQueueEligibilityTests(unittest.TestCase):
+    def setUp(self):
+        self.game = {
+            "id": "homebrew-1",
+            "title": "Example Homebrew",
+            "aliases": [],
+            "platform": "GameBoyAdvance",
+            "distribution_type": "homebrew",
+        }
+        self.source = {
+            "id": "source-1",
+            "url": "https://catalog.example.test/",
+            "authorized_by_user": True,
+            "enabled": True,
+        }
+        self.candidate = {
+            "id": "candidate-1",
+            "url": "https://catalog.example.test/files/example-homebrew.gba",
+            "source_id": "source-1",
+            "game_id": "homebrew-1",
+            "wishlist_key": tool.wishlist_entry_key(self.game),
+            "game_title": "Example Homebrew",
+            "platform_hint": "GameBoyAdvance",
+            "filename": "example-homebrew.gba",
+            "extension": ".gba",
+            "confidence": 95,
+            "status": "discovered",
+        }
+
+    def test_discovered_and_failed_candidates_share_download_eligibility(self):
+        failed = dict(self.candidate, id="candidate-2", status="failed")
+        eligible, held = tool._eligible_download_candidates(
+            [self.candidate, failed], [self.source], [self.game],
+        )
+        self.assertEqual(eligible, [self.candidate, failed])
+        self.assertEqual(held, 0)
+
+    def test_dashboard_excludes_candidates_rejected_by_current_download_checks(self):
+        low_confidence = dict(self.candidate, id="low", confidence=84)
+        unauthorized = dict(self.candidate, id="unauthorized", source_id="disabled-source")
+        restricted_game = dict(self.game, distribution_type="unspecified")
+        restricted = dict(self.candidate, id="restricted")
+        eligible, held = tool._eligible_download_candidates(
+            [low_confidence, unauthorized, restricted],
+            [self.source],
+            [self.game, restricted_game],
+        )
+        self.assertEqual(eligible, [])
+        self.assertEqual(held, 2)
+
+    def test_latest_catalog_summary_reads_scan_coverage_not_download_candidates(self):
+        with tempfile.TemporaryDirectory() as directory:
+            reports = Path(directory) / "reports"
+            reports.mkdir()
+            report = {
+                "mode": "catalog_metadata_only",
+                "scan_status": "complete",
+                "wishlist_total": 246,
+                "catalog_matches_this_scan": 230,
+                "catalog_references_this_scan": 1569,
+            }
+            (reports / "catalog_discovery_20261223_184116_388606.json").write_text(
+                json.dumps(report), encoding="utf-8",
+            )
+            with patch.object(tool, "REPORT_DIR", reports):
+                self.assertEqual(tool._latest_catalog_report_summary(), {
+                    "wishlist_total": 246,
+                    "wishlist_matched": 230,
+                    "catalog_references": 1569,
+                    "scan_status": "complete",
+                })
+
+
 class PersistenceHardeningTests(unittest.TestCase):
     def test_report_stamps_have_microsecond_uniqueness(self):
         stamps = {tool.report_stamp() for _ in range(20)}
@@ -363,6 +436,83 @@ class MenuResilienceTests(unittest.TestCase):
                 tool.menu({"library_dir": "C:/NUGE/library"})
         self.assertIn("Action failed: OSError: library drive unavailable", output.getvalue())
         self.assertIn("Goodbye.", output.getvalue())
+
+
+class CatalogDownloadStatusTests(unittest.TestCase):
+    def test_menu_shows_catalog_coverage_separately_from_direct_download_queue(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            reports = root / "reports"
+            reports.mkdir()
+            discoveries = root / "discoveries.json"
+            discoveries.write_text(json.dumps({"candidates": []}), encoding="utf-8")
+            sources = root / "sources.json"
+            sources.write_text(json.dumps({"sources": []}), encoding="utf-8")
+            (reports / "catalog_discovery_20261223_184116_388606.json").write_text(
+                json.dumps({
+                    "mode": "catalog_metadata_only",
+                    "scan_status": "complete",
+                    "wishlist_total": 246,
+                    "catalog_matches_this_scan": 230,
+                    "catalog_references_this_scan": 1569,
+                }),
+                encoding="utf-8",
+            )
+            output = StringIO()
+            with patch.multiple(
+                tool,
+                REPORT_DIR=reports,
+                DISCOVERIES_PATH=discoveries,
+                SOURCES_PATH=sources,
+                library_root=lambda _config: root / "library",
+                load_wishlist=lambda: [],
+            ), patch("builtins.input", side_effect=["12"]):
+                with redirect_stdout(output):
+                    tool.menu({"free_discovery_engine": "catalog_first"})
+            displayed = output.getvalue()
+            self.assertIn("Eligible direct-file downloads: 0", displayed)
+            self.assertIn(
+                "Latest catalog discovery: 230/246 exact-title matches | 1,569 page references (complete).",
+                displayed,
+            )
+            self.assertNotIn("| Pending:", displayed)
+
+    def test_empty_download_queue_explains_catalog_only_mode_without_scanning_or_fetching(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            reports = root / "reports"
+            reports.mkdir()
+            discoveries = root / "discoveries.json"
+            discoveries.write_text(json.dumps({"candidates": []}), encoding="utf-8")
+            sources = root / "sources.json"
+            sources.write_text(json.dumps({"sources": []}), encoding="utf-8")
+            (reports / "catalog_discovery_20261223_184116_388606.json").write_text(
+                json.dumps({
+                    "mode": "catalog_metadata_only",
+                    "scan_status": "complete",
+                    "wishlist_total": 246,
+                    "catalog_matches_this_scan": 230,
+                    "catalog_references_this_scan": 1569,
+                }),
+                encoding="utf-8",
+            )
+            output = StringIO()
+            with patch.multiple(
+                tool,
+                REPORT_DIR=reports,
+                DISCOVERIES_PATH=discoveries,
+                SOURCES_PATH=sources,
+                library_root=lambda _config: root / "library",
+                load_manifest=lambda _root: {"entries": []},
+                existing_hashes=lambda _root, _manifest: {},
+                load_wishlist=lambda: [],
+            ), redirect_stdout(output):
+                tool.process_downloads({"free_discovery_engine": "catalog_first"})
+            displayed = output.getvalue()
+            self.assertIn("No eligible direct-file downloads are queued.", displayed)
+            self.assertIn("Latest catalog scan: 230/246 exact-title matches; 1,569 page references (complete).", displayed)
+            self.assertIn("does not collect game-file URLs", displayed)
+            self.assertIn("menu option 9", displayed)
 
 
 class SingleInstanceLockTests(unittest.TestCase):

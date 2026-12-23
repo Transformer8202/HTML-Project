@@ -25,6 +25,15 @@ manual inspection. The previous broad static crawler remains available only
 as an explicit compatibility mode by setting free_discovery_engine to
 "legacy_static" in config.json.
 
+The main menu reports **eligible direct-file downloads** separately from the
+latest catalog scan's exact-title matches and page-reference count. A zero
+eligible-download count is expected when using catalog-first discovery: catalog
+page references are not files and never enter the direct-file download queue.
+Use menu option 9 to import game files already on your device. The direct-file
+queue continues to require a current authorized source, a matching canonical
+wishlist entry, a supported direct-file URL, high confidence, and an explicitly
+eligible distribution classification.
+
 RELIABILITY AND DATA SAFETY (V1.4.17)
 --------------------------------------
 - JSON state is read with UTF-8 BOM support. Unreadable/corrupt files now stop
