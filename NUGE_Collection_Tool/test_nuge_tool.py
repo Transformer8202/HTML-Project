@@ -231,13 +231,74 @@ class PersistenceHardeningTests(unittest.TestCase):
         stamps = {tool.report_stamp() for _ in range(20)}
         self.assertEqual(len(stamps), 20)
 
-    def test_load_json_falls_back_to_backup_after_invalid_utf8(self):
+    def test_load_json_fails_closed_and_preserves_corruption_without_rotating_backup(self):
         with tempfile.TemporaryDirectory() as d:
             path = Path(d) / "state.json"
-            path.write_bytes(b"\xff\xfe\x80")
+            corrupt = b'{"wishlist": ['
+            path.write_bytes(corrupt)
             backup = path.with_suffix(path.suffix + ".bak")
             backup.write_text('{"preserved": true}', encoding="utf-8")
+            backup_before = backup.read_bytes()
+
+            with self.assertRaises(tool.DataIntegrityError):
+                tool.load_json(path, {})
+
+            preserved = list(Path(d).glob("state.json.corrupt-*"))
+            self.assertTrue(preserved)
+            self.assertEqual(preserved[0].read_bytes(), corrupt)
+            self.assertEqual(path.read_bytes(), corrupt)
+            self.assertEqual(backup.read_bytes(), backup_before)
+
+            with self.assertRaises(tool.DataIntegrityError):
+                tool.atomic_json(path, {"wishlist": []})
+            self.assertEqual(path.read_bytes(), corrupt)
+            self.assertEqual(backup.read_bytes(), backup_before)
+
+    def test_load_json_accepts_utf8_bom(self):
+        with tempfile.TemporaryDirectory() as d:
+            path = Path(d) / "state.json"
+            path.write_bytes(b"\\xef\\xbb\\xbf" + b'{"preserved": true}')
             self.assertEqual(tool.load_json(path, {}), {"preserved": True})
+
+    def test_manifest_hashes_ignore_missing_files_and_reimportable_entries(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d) / "library"
+            root.mkdir()
+            existing = root / "valid.gba"
+            existing.write_bytes(b"owned local fixture")
+            digest = tool.sha256_file(existing)
+            manifest = {
+                "entries": [
+                    {"sha256": digest, "relative_path": "valid.gba"},
+                    {"sha256": "0" * 64, "relative_path": "missing.gba"},
+                    {"sha256": "1" * 64, "relative_path": "../outside.gba"},
+                ]
+            }
+            hashes = tool.existing_hashes(root, manifest)
+            self.assertEqual(hashes[digest], "valid.gba")
+            self.assertNotIn("0" * 64, hashes)
+            self.assertNotIn("1" * 64, hashes)
+
+    def test_csv_formula_cells_are_neutralized(self):
+        self.assertEqual(tool.csv_safe_cell("=HYPERLINK(\"https://evil.invalid\")"), "'=HYPERLINK(\"https://evil.invalid\")")
+        self.assertEqual(tool.csv_safe_cell("  +cmd"), "'  +cmd")
+        self.assertEqual(tool.csv_safe_cell("@SUM(A1:A2)"), "'@SUM(A1:A2)")
+        self.assertEqual(tool.csv_safe_cell("ordinary text"), "ordinary text")
+        self.assertEqual(tool.csv_safe_cell(42), 42)
+
+    def test_instance_lock_rejects_a_second_writer_and_releases(self):
+        with tempfile.TemporaryDirectory() as d:
+            path = Path(d) / "data" / ".nuge-instance.lock"
+            first = tool.NugeInstanceLock(path)
+            second = tool.NugeInstanceLock(path)
+            first.acquire()
+            try:
+                with self.assertRaises(RuntimeError):
+                    second.acquire()
+            finally:
+                first.release()
+            second.acquire()
+            second.release()
 
     def test_atomic_json_writes_use_unique_temporary_files(self):
         with tempfile.TemporaryDirectory() as d:
@@ -259,6 +320,16 @@ class PersistenceHardeningTests(unittest.TestCase):
             self.assertIn(value["writer"], range(4))
             self.assertIn(value["iteration"], range(10))
             self.assertEqual(list(Path(d).glob("*.tmp")), [])
+
+    def test_n64_magic_is_only_a_signature_not_auto_import_proof(self):
+        with tempfile.TemporaryDirectory() as d:
+            p = Path(d) / "possibly-truncated.z64"
+            p.write_bytes(b"\\x80\\x37\\x12\\x40" + bytes(0x2000 - 4))
+            result = tool.validate_rom(p)
+            self.assertTrue(result.valid)
+            self.assertEqual(result.level, "signature_detected")
+            self.assertIn("full image integrity is not established", result.summary)
+
 
 class ArchiveTests(unittest.TestCase):
     def test_valid_zip_member_is_extracted_for_validation(self):
@@ -396,6 +467,44 @@ class ArchiveBatchIdentityTests(unittest.TestCase):
 
 
 class WishlistImportTests(unittest.TestCase):
+    def test_existing_editable_wishlist_is_not_remerged_from_legacy_each_launch(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            app = root / "NUGE_Collection_Tool"
+            data = app / "data"
+            data.mkdir(parents=True)
+            legacy = root / "NUGE_Game_Wishlist.json"
+            legacy.write_text(json.dumps({"games": [{"title": "Deleted Legacy Entry"}]}), encoding="utf-8")
+            wishlist = data / "wishlist.json"
+            wishlist.write_text(json.dumps({"games": [{"title": "Kept Entry"}]}), encoding="utf-8")
+            config = app / "config.json"
+            sources = data / "sources.json"
+            discoveries = data / "discoveries.json"
+            with patch.object(tool, "APP_DIR", app), \\
+                 patch.object(tool, "DATA_DIR", data), \\
+                 patch.object(tool, "REPORT_DIR", app / "reports"), \\
+                 patch.object(tool, "STAGING_DIR", data / "staging"), \\
+                 patch.object(tool, "CONFIG_PATH", config), \\
+                 patch.object(tool, "WISHLIST_PATH", wishlist), \\
+                 patch.object(tool, "SOURCES_PATH", sources), \\
+                 patch.object(tool, "DISCOVERIES_PATH", discoveries):
+                tool.ensure_layout()
+                titles = [item["title"] for item in tool.load_wishlist()]
+            self.assertEqual(titles, ["Kept Entry"])
+
+    def test_remove_wishlist_title_persists_explicit_user_choice(self):
+        with tempfile.TemporaryDirectory() as d:
+            path = Path(d) / "wishlist.json"
+            path.write_text(json.dumps({"games": [
+                {"title": "Keep this", "platform": "GBA"},
+                {"title": "Remove this", "platform": "GBC"},
+            ]}), encoding="utf-8")
+            with patch.object(tool, "WISHLIST_PATH", path), \\
+                 patch("builtins.input", side_effect=["2", "y"]):
+                tool.remove_wishlist_title()
+            self.assertEqual([x["title"] for x in tool.load_wishlist()], ["Keep this"])
+
+
     def test_imports_list_of_titles_and_game_objects_without_platform_names(self):
         legacy = {
             "games": [
