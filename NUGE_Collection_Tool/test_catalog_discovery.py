@@ -860,6 +860,52 @@ class CatalogDiscoveryTests(unittest.TestCase):
         cache = json.loads((self.data / "catalog_cache.json").read_text(encoding="utf-8"))
         self.assertEqual(cache["entries"][stale_url]["parser"], "html_index_v2")
 
+    def test_metadata_cache_writes_are_batched_and_final_flush_persists_all_entries(self):
+        with patch.object(core, "DATA_DIR", self.data):
+            scanner = catalog.CatalogScanner(core, {
+                "catalog_cache_ttl_hours": 0,
+                "catalog_max_requests_per_source": 30,
+                "catalog_request_delay_ms": 0,
+                "catalog_request_timeout_seconds": 5,
+            })
+
+        class FakeFetcher:
+            def fetch_bytes(self, url, limit, accept_html=False):
+                return CatalogDiscoveryTests.result(url, "application/json", b"{}")
+
+        scanner.fetcher = FakeFetcher()
+        summary = {"requests": 0, "cache_hits": 0, "errors": []}
+        original_atomic_json = core.atomic_json
+        cache_writes = []
+
+        def counting_atomic_json(path, value):
+            if Path(path) == self.data / "catalog_cache.json":
+                cache_writes.append(path)
+            return original_atomic_json(path, value)
+
+        with patch.object(core, "atomic_json", side_effect=counting_atomic_json):
+            for index in range(25):
+                url = f"https://example.test/page-{index}/"
+                payload, outcome = scanner._fetch_parsed(
+                    url, "fixture_v1", lambda result: {"url": result.final_url},
+                    summary, "example.test",
+                )
+                self.assertEqual(outcome, "network")
+                self.assertEqual(payload["url"], url)
+
+            # 25 network responses are persisted in two periodic cache writes.
+            self.assertEqual(len(cache_writes), 2)
+            self.assertEqual(scanner.cache_updates_since_checkpoint, 5)
+
+            # The same explicit flush used at source/final boundaries saves
+            # the trailing entries even when fewer than 10 were accumulated.
+            scanner._save_cache()
+
+        cache = json.loads((self.data / "catalog_cache.json").read_text(encoding="utf-8"))
+        self.assertEqual(len(cache["entries"]), 25)
+        self.assertEqual(len(cache_writes), 3)
+        self.assertEqual(scanner.cache_updates_since_checkpoint, 0)
+
     def test_catalog_cache_skips_repeat_network_requests(self):
         calls = []
 
