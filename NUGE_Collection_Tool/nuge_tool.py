@@ -19,6 +19,7 @@ import socket
 import ssl
 import sys
 import tempfile
+import threading
 import time
 import unicodedata
 import urllib.parse
@@ -29,10 +30,10 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from html.parser import HTMLParser
 from pathlib import Path, PurePosixPath
-from typing import Any
+from typing import Any, Callable
 import http.client
 
-VERSION = "1.4.16"
+VERSION = "1.4.17"
 APP_DIR = Path(__file__).resolve().parent
 DATA_DIR = APP_DIR / "data"
 REPORT_DIR = APP_DIR / "reports"
@@ -42,7 +43,7 @@ SOURCES_PATH = DATA_DIR / "sources.json"
 WISHLIST_PATH = DATA_DIR / "wishlist.json"
 DISCOVERIES_PATH = DATA_DIR / "discoveries.json"
 MANIFEST_NAME = "nuge-lite-manifest.json"
-USER_AGENT = "NUGE-Collection-Tool/1.4.16 (+local library manager)"
+USER_AGENT = "NUGE-Collection-Tool/1.4.17 (+local library manager)"
 
 ROM_PLATFORM: dict[str, str] = {
     ".gba": "GameBoyAdvance",
@@ -110,9 +111,23 @@ def now_iso() -> str:
     return datetime.now(timezone.utc).astimezone().isoformat(timespec="seconds")
 
 
+# Windows clock resolution can be coarser than one microsecond. Serialize stamp
+# allocation and advance a monotonic microsecond counter when wall time repeats.
+_REPORT_STAMP_LOCK = threading.Lock()
+_LAST_REPORT_STAMP_US = 0
+
+
 def report_stamp() -> str:
-    """Microsecond precision prevents rapid reports from overwriting one another."""
-    return datetime.now().strftime("%Y%m%d_%H%M%S_%f")
+    """Return a process-unique, time-ordered UTC stamp with microsecond precision."""
+    global _LAST_REPORT_STAMP_US
+    with _REPORT_STAMP_LOCK:
+        current_us = time.time_ns() // 1000
+        if current_us <= _LAST_REPORT_STAMP_US:
+            current_us = _LAST_REPORT_STAMP_US + 1
+        _LAST_REPORT_STAMP_US = current_us
+    seconds, microseconds = divmod(current_us, 1_000_000)
+    timestamp = datetime.fromtimestamp(seconds, tz=timezone.utc)
+    return timestamp.strftime("%Y%m%d_%H%M%S_") + f"{microseconds:06d}"
 
 
 def pretty_bytes(n: int) -> str:
@@ -200,9 +215,50 @@ def platform_group(hint: str) -> str:
     return aliases.get(value, "")
 
 
-def atomic_write(path: Path, data: bytes) -> None:
-    """Use a unique same-directory temp file so concurrent writers cannot collide."""
+def _atomic_copy_file(source: Path, destination: Path) -> None:
+    """Replace a backup only after its complete contents have been flushed."""
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    fd, temporary_name = tempfile.mkstemp(
+        prefix=f".{destination.name}.", suffix=".tmp", dir=str(destination.parent),
+    )
+    temporary = Path(temporary_name)
+    try:
+        with source.open("rb") as incoming, os.fdopen(fd, "wb") as outgoing:
+            fd = -1
+            shutil.copyfileobj(incoming, outgoing)
+            outgoing.flush()
+            os.fsync(outgoing.fileno())
+        try:
+            shutil.copystat(source, temporary)
+        except OSError:
+            pass
+        os.replace(temporary, destination)
+    finally:
+        if fd >= 0:
+            try:
+                os.close(fd)
+            except OSError:
+                pass
+        temporary.unlink(missing_ok=True)
+
+
+def _atomic_write_unlocked(path: Path, data: bytes) -> None:
+    """Write atomically; never rotate malformed JSON over its last good backup."""
     path.parent.mkdir(parents=True, exist_ok=True)
+    if path.exists() and path.suffix.casefold() == ".json":
+        try:
+            json.loads(path.read_bytes().decode("utf-8-sig"))
+        except (OSError, UnicodeError, json.JSONDecodeError) as exc:
+            preserved = None
+            try:
+                preserved = _preserve_corrupt_json(path)
+            except OSError:
+                pass
+            detail = f"; evidence copy: {preserved}" if preserved else "; original left untouched"
+            raise DataIntegrityError(
+                f"Refusing to overwrite malformed JSON file {path}{detail}. Restore or repair it explicitly."
+            ) from exc
+
     fd, temporary_name = tempfile.mkstemp(
         prefix=f".{path.name}.", suffix=".tmp", dir=str(path.parent),
     )
@@ -216,10 +272,18 @@ def atomic_write(path: Path, data: bytes) -> None:
             os.fsync(stream.fileno())
         if path.exists():
             backup = path.with_suffix(path.suffix + ".bak")
-            try:
-                shutil.copy2(path, backup)
-            except OSError:
-                pass
+            if path.suffix.casefold() == ".json":
+                try:
+                    _atomic_copy_file(path, backup)
+                except OSError as exc:
+                    raise DataIntegrityError(
+                        f"Could not preserve the previous valid JSON before replacing {path}: {exc}"
+                    ) from exc
+            else:
+                try:
+                    shutil.copy2(path, backup)
+                except OSError:
+                    pass
         os.replace(tmp, path)
     finally:
         if fd >= 0:
@@ -230,6 +294,16 @@ def atomic_write(path: Path, data: bytes) -> None:
         tmp.unlink(missing_ok=True)
 
 
+# Serializing same-process writes avoids Windows' transient sharing violations
+# when independent threads concurrently replace the same destination path.
+_ATOMIC_WRITE_LOCK = threading.RLock()
+
+
+def atomic_write(path: Path, data: bytes) -> None:
+    with _ATOMIC_WRITE_LOCK:
+        _atomic_write_unlocked(path, data)
+
+
 def atomic_json(path: Path, value: Any) -> None:
     payload = json.dumps(value, ensure_ascii=False, indent=2).encode("utf-8") + b"\n"
     atomic_write(path, payload)
@@ -237,15 +311,20 @@ def atomic_json(path: Path, value: Any) -> None:
 
 def load_json(path: Path, default: Any) -> Any:
     try:
-        return json.loads(path.read_text(encoding="utf-8"))
+        return json.loads(path.read_bytes().decode("utf-8-sig"))
     except FileNotFoundError:
         return default
-    except (OSError, UnicodeError, json.JSONDecodeError):
-        backup = path.with_suffix(path.suffix + ".bak")
+    except (OSError, UnicodeError, json.JSONDecodeError) as exc:
+        preserved = None
         try:
-            return json.loads(backup.read_text(encoding="utf-8"))
-        except Exception:
-            return default
+            preserved = _preserve_corrupt_json(path)
+        except OSError:
+            pass
+        detail = f"; evidence copy: {preserved}" if preserved else "; original left untouched"
+        raise DataIntegrityError(
+            f"Cannot safely load {path}: malformed or unreadable JSON{detail}. "
+            "NUGE stopped before changing persistent data; restore a verified backup or repair the file."
+        ) from exc
 
 
 def default_config() -> dict[str, Any]:
@@ -294,10 +373,9 @@ def ensure_layout() -> dict[str, Any]:
             atomic_json(WISHLIST_PATH, imported)
         else:
             atomic_json(WISHLIST_PATH, {"games": []})
-    else:
-        restored = reconcile_legacy_wishlist()
-        if restored:
-            print(f"Restored {restored} previously omitted wishlist entries from the canonical JSON.")
+    # An existing editable wishlist is authoritative. The legacy external
+    # wishlist is imported only when the managed file is first created above;
+    # re-merging it on every launch resurrects entries the user deliberately removed.
     if not SOURCES_PATH.exists():
         atomic_json(SOURCES_PATH, {"sources": []})
     if not DISCOVERIES_PATH.exists():
@@ -475,7 +553,24 @@ def add_source(url: str, label: str, authorized: bool) -> dict[str, Any]:
 # ------------------------------ Safe HTTP ----------------------------------
 
 class SafeNetworkError(RuntimeError):
-    pass
+    def __init__(self, message: str, *, status_code: int | None = None, retry_after: str | None = None):
+        super().__init__(message)
+        self.status_code = status_code
+        self.retry_after = retry_after
+
+
+class DataIntegrityError(RuntimeError):
+    """A persistent JSON file is malformed and must not be silently replaced."""
+
+
+def _preserve_corrupt_json(path: Path) -> Path:
+    """Copy malformed bytes to a unique evidence file without moving the original."""
+    preserved = path.with_name(f"{path.name}.corrupt-{time.time_ns()}")
+    with path.open("rb") as source, preserved.open("xb") as target:
+        shutil.copyfileobj(source, target)
+        target.flush()
+        os.fsync(target.fileno())
+    return preserved
 
 
 SENSITIVE_QUERY_KEYS = {"token", "access_token", "api_key", "apikey", "authorization", "password", "passwd", "session", "signature", "sig", "auth"}
@@ -652,27 +747,44 @@ class SafeFetcher:
                 continue
             if response.status != 200:
                 detail = response.reason or "HTTP error"
+                retry_after = headers.get("retry-after")
                 response.read(4096)
                 conn.close()
-                raise SafeNetworkError(f"Server returned HTTP {response.status} ({detail}).")
+                raise SafeNetworkError(
+                    f"Server returned HTTP {response.status} ({detail}).",
+                    status_code=response.status,
+                    retry_after=retry_after,
+                )
             content_type = headers.get("content-type", "").split(";", 1)[0].strip().casefold()
             if not accept_html and content_type in {"text/html", "application/xhtml+xml", "application/json", "application/xml", "text/xml"}:
                 response.read(4096)
                 conn.close()
                 raise SafeNetworkError(f"Server returned a webpage/data response ({content_type}), not a game file.")
             length = headers.get("content-length")
-            if length:
+            expected_length = None
+            if length is not None:
                 try:
-                    if int(length) > limit:
-                        response.read(4096)
-                        conn.close()
-                        raise SafeNetworkError(f"Response exceeds the configured limit ({pretty_bytes(limit)}).")
-                except ValueError:
-                    pass
+                    expected_length = int(length)
+                except (TypeError, ValueError):
+                    conn.close()
+                    raise SafeNetworkError("Server sent an invalid Content-Length header.")
+                if expected_length < 0:
+                    conn.close()
+                    raise SafeNetworkError("Server sent a negative Content-Length header.")
+                if expected_length > limit:
+                    response.read(4096)
+                    conn.close()
+                    raise SafeNetworkError(f"Response exceeds the configured limit ({pretty_bytes(limit)}).")
             chunks: list[bytes] = []
             total = 0
+            deadline = time.monotonic() + self.timeout
             try:
                 while True:
+                    remaining = deadline - time.monotonic()
+                    if remaining <= 0:
+                        raise SafeNetworkError("Response exceeded the total per-request time limit.")
+                    if getattr(conn, "sock", None) is not None:
+                        conn.sock.settimeout(remaining)
                     chunk = response.read(64 * 1024)
                     if not chunk:
                         break
@@ -680,6 +792,14 @@ class SafeFetcher:
                     if total > limit:
                         raise SafeNetworkError(f"Response exceeded the configured limit ({pretty_bytes(limit)}).")
                     chunks.append(chunk)
+                if expected_length is not None and total != expected_length:
+                    raise SafeNetworkError(
+                        f"Incomplete response: server declared {expected_length} bytes but sent {total}."
+                    )
+            except SafeNetworkError:
+                raise
+            except (http.client.HTTPException, OSError, TimeoutError) as exc:
+                raise SafeNetworkError(f"Response body ended or failed before completion: {exc}") from exc
             finally:
                 conn.close()
             body = b"".join(chunks)
@@ -709,29 +829,46 @@ class SafeFetcher:
                 continue
             if response.status != 200:
                 detail = response.reason or "HTTP error"
+                retry_after = headers.get("retry-after")
                 response.read(4096)
                 conn.close()
-                raise SafeNetworkError(f"Server returned HTTP {response.status} ({detail}).")
+                raise SafeNetworkError(
+                    f"Server returned HTTP {response.status} ({detail}).",
+                    status_code=response.status,
+                    retry_after=retry_after,
+                )
             content_type = headers.get("content-type", "").split(";", 1)[0].strip().casefold()
             if content_type in {"text/html", "application/xhtml+xml", "application/json", "application/xml", "text/xml"}:
                 response.read(4096)
                 conn.close()
                 raise SafeNetworkError(f"Server returned a webpage/data response ({content_type}), not a game file.")
             length = headers.get("content-length")
-            if length:
+            expected_length = None
+            if length is not None:
                 try:
-                    if int(length) > limit:
-                        response.read(4096)
-                        conn.close()
-                        raise SafeNetworkError(f"File exceeds configured maximum ({pretty_bytes(limit)}).")
-                except ValueError:
-                    pass
+                    expected_length = int(length)
+                except (TypeError, ValueError):
+                    conn.close()
+                    raise SafeNetworkError("Server sent an invalid Content-Length header.")
+                if expected_length < 0:
+                    conn.close()
+                    raise SafeNetworkError("Server sent a negative Content-Length header.")
+                if expected_length > limit:
+                    response.read(4096)
+                    conn.close()
+                    raise SafeNetworkError(f"File exceeds configured maximum ({pretty_bytes(limit)}).")
             destination.parent.mkdir(parents=True, exist_ok=True)
             total = 0
             first = bytearray()
+            deadline = time.monotonic() + self.timeout
             try:
                 with destination.open("wb") as out:
                     while True:
+                        remaining = deadline - time.monotonic()
+                        if remaining <= 0:
+                            raise SafeNetworkError("Response exceeded the total per-request time limit.")
+                        if getattr(conn, "sock", None) is not None:
+                            conn.sock.settimeout(remaining)
                         chunk = response.read(256 * 1024)
                         if not chunk:
                             break
@@ -741,13 +878,23 @@ class SafeFetcher:
                         if len(first) < 2048:
                             first.extend(chunk[:2048 - len(first)])
                         out.write(chunk)
+                    if expected_length is not None and total != expected_length:
+                        raise SafeNetworkError(
+                            f"Incomplete response: server declared {expected_length} bytes but sent {total}."
+                        )
                     out.flush()
                     os.fsync(out.fileno())
-            except Exception:
+            except Exception as exc:
                 try:
                     destination.unlink(missing_ok=True)
                 finally:
                     conn.close()
+                if isinstance(exc, SafeNetworkError):
+                    raise
+                if isinstance(exc, (http.client.HTTPException, OSError, TimeoutError)):
+                    raise SafeNetworkError(
+                        f"Response body ended or failed before completion: {exc}"
+                    ) from exc
                 raise
             finally:
                 conn.close()
@@ -1663,7 +1810,9 @@ def validate_rom(path: Path) -> Validation:
         magic = head[:4]
         if magic not in {b"\x80\x37\x12\x40", b"\x37\x80\x40\x12", b"\x40\x12\x37\x80"}:
             return Validation(False, platform, "invalid", "N64 byte-order magic is invalid.", [])
-        return Validation(True, platform, "structurally_valid", "N64 byte-order signature and minimum bootcode/game-data bounds passed.", ["CIC-dependent checksum was not recomputed.", "No cryptographic reference match was performed."])
+        # The header does not declare a trustworthy full image length. Magic plus
+        # the minimum bootcode boundary is not enough to prove a complete ROM.
+        return Validation(True, platform, "signature_detected", "N64 byte-order signature detected; full image integrity is not established.", ["CIC-dependent checksum was not recomputed.", "No expected-size or cryptographic reference match was available.", "Manual review is required before treating this as a complete image."])
 
     if ext in {".sfc", ".smc"}:
         offset_base = 512 if ext == ".smc" and size % 1024 == 512 else 0
@@ -1851,10 +2000,23 @@ def save_manifest(root: Path, manifest: dict[str, Any]) -> None:
 
 
 def existing_hashes(root: Path, manifest: dict[str, Any]) -> dict[str, str]:
+    """Return hashes for existing files whose current bytes match their manifest digest."""
     hashes: dict[str, str] = {}
+    resolved_root = root.resolve()
     for entry in manifest.get("entries", []):
-        if isinstance(entry, dict) and entry.get("sha256") and entry.get("relative_path"):
-            hashes[str(entry["sha256"])] = str(entry["relative_path"])
+        if not isinstance(entry, dict) or not entry.get("sha256") or not entry.get("relative_path"):
+            continue
+        try:
+            candidate = (root / Path(str(entry["relative_path"]))).resolve(strict=True)
+            if resolved_root not in candidate.parents or not candidate.is_file():
+                continue
+            if candidate.suffix.casefold() not in ROM_PLATFORM:
+                continue
+            actual_digest = sha256_file(candidate)
+            if actual_digest.casefold() == str(entry["sha256"]).casefold():
+                hashes[actual_digest] = str(candidate.relative_to(resolved_root))
+        except (OSError, ValueError):
+            continue
     if root.exists():
         for path in root.rglob("*"):
             if not path.is_file() or path.name == MANIFEST_NAME or any(p.startswith(".") for p in path.relative_to(root).parts):
@@ -2500,6 +2662,15 @@ def _download_candidate_block_reason(
     return ""
 
 
+def archive_batch_status(imported_count: int, duplicate_count: int, member_count: int) -> str:
+    """Classify an extracted archive without calling a duplicate-only batch quarantine."""
+    if imported_count > 0:
+        return "imported"
+    if member_count > 0 and duplicate_count == member_count:
+        return "duplicate"
+    return "quarantined"
+
+
 def process_downloads(config: dict[str, Any]) -> None:
     root = library_root(config)
     root.mkdir(parents=True, exist_ok=True)
@@ -2594,6 +2765,8 @@ def process_downloads(config: dict[str, Any]) -> None:
                     for warning in warnings[:5]:
                         print("  Archive: " + warning)
                 imported_count = 0
+                duplicate_count = 0
+                quarantined_count = 0
                 wishlist = load_wishlist()
                 if not members:
                     reason = "Archive contained no supported game files or could not be extracted safely. " + " ".join(warnings[:3])
@@ -2613,12 +2786,20 @@ def process_downloads(config: dict[str, Any]) -> None:
                         status, message = import_validated_file(member.path, resolved_title, validation, candidate, root, manifest, hashes, result.final_url, member.original_name)
                         print(f"  {status.upper()}: {member.path.name} — {message}")
                         imported_count += status == "imported"
+                        duplicate_count += status == "duplicate"
                         continue
                     quarantine_file(member.path, candidate["game_title"], validation, candidate, root, result.final_url)
+                    quarantined_count += 1
                     print(f"  QUARANTINED: {member.path.name} — {validation.summary}")
-                candidate["status"] = "imported" if imported_count else "quarantined"
-                candidate["result"] = (f"{imported_count} member(s) imported; {len(members)-imported_count} member(s) quarantined or skipped."
-                                       if members else "Archive preserved in quarantine because no supported game files were extracted.")
+                candidate["status"] = archive_batch_status(
+                    imported_count, duplicate_count, len(members),
+                )
+                candidate["result"] = (
+                    f"{imported_count} member(s) imported; {duplicate_count} duplicate(s); "
+                    f"{quarantined_count} quarantined."
+                    if members else
+                    "Archive preserved in quarantine because no supported game files were extracted."
+                )
                 # Extraction folders are cleaned in the per-candidate finally
                 # block, so failures cannot leave staging debris and parallel
                 # NUGE instances cannot delete each other's work directories.
@@ -2695,6 +2876,19 @@ def quarantine_file(path: Path, title: str, validation: Validation, candidate: d
     atomic_json(quarantine / "quarantine-manifest.json", log)
 
 
+def csv_safe_cell(value: Any) -> Any:
+    """Neutralize spreadsheet formulas in untrusted text while preserving numbers."""
+    if not isinstance(value, str):
+        return value
+    if value.lstrip(" \t\r\n").startswith(("=", "+", "-", "@")):
+        return "'" + value
+    return value
+
+
+def csv_safe_rows(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    return [{key: csv_safe_cell(value) for key, value in row.items()} for row in rows]
+
+
 def write_batch_report(rows: list[dict[str, Any]]) -> None:
     stamp = report_stamp()
     csv_path = REPORT_DIR / f"batch_{stamp}.csv"
@@ -2704,7 +2898,7 @@ def write_batch_report(rows: list[dict[str, Any]]) -> None:
     with csv_path.open("w", encoding="utf-8-sig", newline="") as stream:
         writer = csv.DictWriter(stream, fieldnames=fields)
         writer.writeheader()
-        writer.writerows(rows)
+        writer.writerows(csv_safe_rows(rows))
     counts: dict[str, int] = {}
     for row in rows:
         counts[row.get("status", "unknown")] = counts.get(row.get("status", "unknown"), 0) + 1
@@ -2862,7 +3056,7 @@ def audit_library(config: dict[str, Any]) -> None:
         fields = ["relative_path", "size", "sha256", "platform", "valid", "level", "summary"]
         writer = csv.DictWriter(stream, fieldnames=fields)
         writer.writeheader()
-        writer.writerows(rows)
+        writer.writerows(csv_safe_rows(rows))
     counts: dict[str, int] = {}
     for row in rows:
         counts[row["level"]] = counts.get(row["level"], 0) + 1
@@ -2960,15 +3154,82 @@ def add_wishlist_title() -> None:
     print("Added to wishlist.")
 
 
+def _run_menu_action(label: str, action: Callable[[], Any]) -> None:
+    """Report an action failure without closing the interactive session."""
+    try:
+        action()
+    except KeyboardInterrupt:
+        raise
+    except Exception as exc:
+        print(f"{label} failed; the menu remains available: {type(exc).__name__}: {exc}")
+
+
+def remove_wishlist_title() -> None:
+    data = load_json(WISHLIST_PATH, {"games": []})
+    games = data.get("games", []) if isinstance(data, dict) else []
+    if not isinstance(games, list) or not games:
+        print("The wishlist is empty.")
+        return
+    print("\nWISHLIST")
+    for index, game in enumerate(games, 1):
+        if isinstance(game, dict):
+            print(f"  {index}. {game.get('title', '(untitled)')} — {game.get('platform', 'platform unspecified')}")
+        else:
+            print(f"  {index}. {game}")
+    choice = input("Enter a title number to remove, or press Enter to cancel: ").strip()
+    if not choice:
+        return
+    try:
+        index = int(choice) - 1
+        if not 0 <= index < len(games):
+            raise ValueError
+    except ValueError:
+        print("Invalid wishlist number; nothing changed.")
+        return
+    selected = games[index]
+    title = selected.get("title", "(untitled)") if isinstance(selected, dict) else str(selected)
+    if input(f"Remove '{title}' from the editable wishlist? [y/N]: ").strip().casefold() != "y":
+        print("Removal cancelled.")
+        return
+    games.pop(index)
+    data["games"] = games
+    data["updated_at"] = now_iso()
+    atomic_json(WISHLIST_PATH, data)
+    print(f"Removed '{title}'. The legacy wishlist will not restore it automatically.")
+
+
 def menu(config: dict[str, Any]) -> None:
     while True:
-        root = library_root(config)
-        candidates = load_json(DISCOVERIES_PATH, {"candidates": []}).get("candidates", [])
-        pending = sum(1 for c in candidates if c.get("status") == "discovered" and c.get("confidence", 0) >= 85 and c.get("distribution_type") in AUTO_DISTRIBUTABLE_TYPES)
+        try:
+            root = library_root(config)
+        except Exception as exc:
+            root = Path(str(config.get("library_dir", "(library unavailable)")))
+            print(f"Library setting could not be read: {type(exc).__name__}: {exc}")
+        try:
+            discoveries = load_json(DISCOVERIES_PATH, {"candidates": []})
+            candidates = discoveries.get("candidates", []) if isinstance(discoveries, dict) else []
+            if not isinstance(candidates, list):
+                raise ValueError("Discovery file must contain a candidates list.")
+            pending = sum(
+                1 for item in candidates
+                if isinstance(item, dict)
+                and item.get("status") == "discovered"
+                and item.get("confidence", 0) >= 85
+                and item.get("distribution_type") in AUTO_DISTRIBUTABLE_TYPES
+            )
+        except Exception as exc:
+            candidates = []
+            pending = 0
+            print(f"Discovery queue could not be read; no queue changes were made: {type(exc).__name__}: {exc}")
         print("\n" + "=" * 58)
         print(" NUGE COLLECTION TOOL")
         print("=" * 58)
-        print(f"Wishlist: {len(load_wishlist())} games | Pending: {pending}")
+        try:
+            wishlist_count: int | str = len(load_wishlist())
+        except Exception as exc:
+            wishlist_count = "unavailable"
+            print(f"Wishlist could not be read; no wishlist changes were made: {type(exc).__name__}: {exc}")
+        print(f"Wishlist: {wishlist_count} games | Pending: {pending}")
         print(f"Library: {root}")
         print("\n  1. Add an authorized source")
         print("  2. Discover wishlist matches")
@@ -2980,7 +3241,8 @@ def menu(config: dict[str, Any]) -> None:
         print("  8. Open reports folder")
         print("  9. Import local files from a folder")
         print(" 10. Apply a local IPS/BPS/UPS patch")
-        print(" 11. Exit")
+        print(" 11. Remove a wishlist title")
+        print(" 12. Exit")
         choice = input("\nSelect: ").strip()
         if choice == "1":
             url = input("Source page URL: ").strip()
@@ -2997,17 +3259,17 @@ def menu(config: dict[str, Any]) -> None:
             except Exception as exc:
                 print(f"Could not save source: {exc}")
         elif choice == "2":
-            scan_sources(config)
+            _run_menu_action("Discovery", lambda: scan_sources(config))
         elif choice == "3":
-            process_downloads(config)
+            _run_menu_action("Batch processing", lambda: process_downloads(config))
         elif choice == "4":
-            import_wishlist_file()
+            _run_menu_action("Wishlist import", import_wishlist_file)
         elif choice == "5":
-            add_wishlist_title()
+            _run_menu_action("Wishlist addition", add_wishlist_title)
         elif choice == "6":
-            manage_sources()
+            _run_menu_action("Source management", manage_sources)
         elif choice == "7":
-            audit_library(config)
+            _run_menu_action("Library audit", lambda: audit_library(config))
         elif choice == "8":
             REPORT_DIR.mkdir(parents=True, exist_ok=True)
             try:
@@ -3020,18 +3282,69 @@ def menu(config: dict[str, Any]) -> None:
             except Exception:
                 print(f"Reports are located at: {REPORT_DIR}")
         elif choice == "9":
-            import_local_folder(config)
+            _run_menu_action("Local import", lambda: import_local_folder(config))
         elif choice == "10":
-            apply_local_patch(config)
+            _run_menu_action("Local patch", lambda: apply_local_patch(config))
         elif choice == "11":
+            _run_menu_action("Wishlist removal", remove_wishlist_title)
+        elif choice == "12":
             print("Goodbye.")
             return
         else:
-            print("Choose a number from 1 to 11.")
+            print("Choose a number from 1 to 12.")
+
+
+class NugeInstanceLock:
+    """Cross-platform non-blocking lock preventing concurrent writes to one data folder."""
+    def __init__(self, path: Path):
+        self.path = path
+        self.stream = None
+        self.backend = ""
+
+    def acquire(self) -> None:
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        self.stream = self.path.open("a+b")
+        self.stream.seek(0, os.SEEK_END)
+        if self.stream.tell() == 0:
+            self.stream.write(b"0")
+            self.stream.flush()
+        self.stream.seek(0)
+        try:
+            if os.name == "nt":
+                import msvcrt
+                msvcrt.locking(self.stream.fileno(), msvcrt.LK_NBLCK, 1)
+                self.backend = "windows"
+            else:
+                import fcntl
+                fcntl.flock(self.stream.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+                self.backend = "posix"
+        except (OSError, BlockingIOError) as exc:
+            self.stream.close()
+            self.stream = None
+            raise RuntimeError(
+                "Another NUGE instance is already using this data folder. Close it before launching another copy."
+            ) from exc
+
+    def release(self) -> None:
+        if self.stream is None:
+            return
+        try:
+            self.stream.seek(0)
+            if self.backend == "windows":
+                import msvcrt
+                msvcrt.locking(self.stream.fileno(), msvcrt.LK_UNLCK, 1)
+            elif self.backend == "posix":
+                import fcntl
+                fcntl.flock(self.stream.fileno(), fcntl.LOCK_UN)
+        finally:
+            self.stream.close()
+            self.stream = None
 
 
 def main() -> int:
+    instance_lock = NugeInstanceLock(APP_DIR / "data" / ".nuge-instance.lock")
     try:
+        instance_lock.acquire()
         # Apply the free-mode scanner and hardened ZIP extraction regardless
         # of whether the user launched the .bat wrapper or this script directly.
         from nuge_free_mode import install as install_free_mode
@@ -3049,6 +3362,8 @@ def main() -> int:
     except Exception as exc:
         print(f"\nFatal error: {type(exc).__name__}: {exc}")
         return 1
+    finally:
+        instance_lock.release()
 
 
 if __name__ == "__main__":

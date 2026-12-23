@@ -6,6 +6,8 @@ import zlib
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from contextlib import redirect_stdout
+from io import StringIO
 from unittest.mock import patch
 
 import nuge_tool as tool
@@ -231,13 +233,89 @@ class PersistenceHardeningTests(unittest.TestCase):
         stamps = {tool.report_stamp() for _ in range(20)}
         self.assertEqual(len(stamps), 20)
 
-    def test_load_json_falls_back_to_backup_after_invalid_utf8(self):
+    def test_load_json_fails_closed_and_preserves_corruption_without_rotating_backup(self):
         with tempfile.TemporaryDirectory() as d:
             path = Path(d) / "state.json"
-            path.write_bytes(b"\xff\xfe\x80")
+            corrupt = b'{"wishlist": ['
+            path.write_bytes(corrupt)
             backup = path.with_suffix(path.suffix + ".bak")
             backup.write_text('{"preserved": true}', encoding="utf-8")
+            backup_before = backup.read_bytes()
+
+            with self.assertRaises(tool.DataIntegrityError):
+                tool.load_json(path, {})
+
+            preserved = list(Path(d).glob("state.json.corrupt-*"))
+            self.assertTrue(preserved)
+            self.assertEqual(preserved[0].read_bytes(), corrupt)
+            self.assertEqual(path.read_bytes(), corrupt)
+            self.assertEqual(backup.read_bytes(), backup_before)
+
+            with self.assertRaises(tool.DataIntegrityError):
+                tool.atomic_json(path, {"wishlist": []})
+            self.assertEqual(path.read_bytes(), corrupt)
+            self.assertEqual(backup.read_bytes(), backup_before)
+
+    def test_load_json_rejects_invalid_encoding_even_when_backup_exists(self):
+        with tempfile.TemporaryDirectory() as d:
+            path = Path(d) / "state.json"
+            path.write_bytes(b"\\xff\\xfe\\x80")
+            backup = path.with_suffix(path.suffix + ".bak")
+            backup.write_text('{"known_good": true}', encoding="utf-8")
+            before = backup.read_bytes()
+            with self.assertRaises(tool.DataIntegrityError):
+                tool.load_json(path, {})
+            self.assertEqual(path.read_bytes(), b"\\xff\\xfe\\x80")
+            self.assertEqual(backup.read_bytes(), before)
+            evidence = list(Path(d).glob("state.json.corrupt-*"))
+            self.assertTrue(evidence)
+            self.assertEqual(evidence[0].read_bytes(), b"\\xff\\xfe\\x80")
+
+    def test_load_json_accepts_utf8_bom(self):
+        with tempfile.TemporaryDirectory() as d:
+            path = Path(d) / "state.json"
+            path.write_bytes(bytes([0xEF, 0xBB, 0xBF]) + b'{"preserved": true}')
             self.assertEqual(tool.load_json(path, {}), {"preserved": True})
+
+    def test_manifest_hashes_ignore_missing_files_and_reimportable_entries(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d) / "library"
+            root.mkdir()
+            existing = root / "valid.gba"
+            existing.write_bytes(b"owned local fixture")
+            digest = tool.sha256_file(existing)
+            manifest = {
+                "entries": [
+                    {"sha256": digest, "relative_path": "valid.gba"},
+                    {"sha256": "0" * 64, "relative_path": "missing.gba"},
+                    {"sha256": "1" * 64, "relative_path": "../outside.gba"},
+                ]
+            }
+            hashes = tool.existing_hashes(root, manifest)
+            self.assertEqual(hashes[digest], "valid.gba")
+            self.assertNotIn("0" * 64, hashes)
+            self.assertNotIn("1" * 64, hashes)
+
+    def test_csv_formula_cells_are_neutralized(self):
+        self.assertEqual(tool.csv_safe_cell("=HYPERLINK(\"https://evil.invalid\")"), "'=HYPERLINK(\"https://evil.invalid\")")
+        self.assertEqual(tool.csv_safe_cell("  +cmd"), "'  +cmd")
+        self.assertEqual(tool.csv_safe_cell("@SUM(A1:A2)"), "'@SUM(A1:A2)")
+        self.assertEqual(tool.csv_safe_cell("ordinary text"), "ordinary text")
+        self.assertEqual(tool.csv_safe_cell(42), 42)
+
+    def test_instance_lock_rejects_a_second_writer_and_releases(self):
+        with tempfile.TemporaryDirectory() as d:
+            path = Path(d) / "data" / ".nuge-instance.lock"
+            first = tool.NugeInstanceLock(path)
+            second = tool.NugeInstanceLock(path)
+            first.acquire()
+            try:
+                with self.assertRaises(RuntimeError):
+                    second.acquire()
+            finally:
+                first.release()
+            second.acquire()
+            second.release()
 
     def test_atomic_json_writes_use_unique_temporary_files(self):
         with tempfile.TemporaryDirectory() as d:
@@ -259,6 +337,36 @@ class PersistenceHardeningTests(unittest.TestCase):
             self.assertIn(value["writer"], range(4))
             self.assertIn(value["iteration"], range(10))
             self.assertEqual(list(Path(d).glob("*.tmp")), [])
+
+    def test_n64_magic_is_only_a_signature_not_auto_import_proof(self):
+        with tempfile.TemporaryDirectory() as d:
+            p = Path(d) / "possibly-truncated.z64"
+            p.write_bytes(bytes([0x80, 0x37, 0x12, 0x40]) + bytes(0x2000 - 4))
+            result = tool.validate_rom(p)
+            self.assertTrue(result.valid)
+            self.assertEqual(result.level, "signature_detected")
+            self.assertIn("full image integrity is not established", result.summary)
+
+
+class MenuRecoveryTests(unittest.TestCase):
+    def test_run_menu_action_reports_errors_without_ending_session(self):
+        output = StringIO()
+        with redirect_stdout(output):
+            tool._run_menu_action(
+                "fixture action",
+                lambda: (_ for _ in ()).throw(OSError("fixture failure")),
+            )
+        self.assertIn("fixture action failed", output.getvalue())
+        self.assertIn("fixture failure", output.getvalue())
+
+
+class ArchiveResultClassificationTests(unittest.TestCase):
+    def test_duplicate_only_archive_is_not_reported_as_quarantined(self):
+        self.assertEqual(tool.archive_batch_status(0, 3, 3), "duplicate")
+        self.assertEqual(tool.archive_batch_status(1, 2, 3), "imported")
+        self.assertEqual(tool.archive_batch_status(0, 0, 0), "quarantined")
+        self.assertEqual(tool.archive_batch_status(0, 1, 3), "quarantined")
+
 
 class ArchiveTests(unittest.TestCase):
     def test_valid_zip_member_is_extracted_for_validation(self):
@@ -396,6 +504,44 @@ class ArchiveBatchIdentityTests(unittest.TestCase):
 
 
 class WishlistImportTests(unittest.TestCase):
+    def test_existing_editable_wishlist_is_not_remerged_from_legacy_each_launch(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            app = root / "NUGE_Collection_Tool"
+            data = app / "data"
+            data.mkdir(parents=True)
+            legacy = root / "NUGE_Game_Wishlist.json"
+            legacy.write_text(json.dumps({"games": [{"title": "Deleted Legacy Entry"}]}), encoding="utf-8")
+            wishlist = data / "wishlist.json"
+            wishlist.write_text(json.dumps({"games": [{"title": "Kept Entry"}]}), encoding="utf-8")
+            config = app / "config.json"
+            sources = data / "sources.json"
+            discoveries = data / "discoveries.json"
+            with patch.object(tool, "APP_DIR", app), \
+                 patch.object(tool, "DATA_DIR", data), \
+                 patch.object(tool, "REPORT_DIR", app / "reports"), \
+                 patch.object(tool, "STAGING_DIR", data / "staging"), \
+                 patch.object(tool, "CONFIG_PATH", config), \
+                 patch.object(tool, "WISHLIST_PATH", wishlist), \
+                 patch.object(tool, "SOURCES_PATH", sources), \
+                 patch.object(tool, "DISCOVERIES_PATH", discoveries):
+                tool.ensure_layout()
+                titles = [item["title"] for item in tool.load_wishlist()]
+            self.assertEqual(titles, ["Kept Entry"])
+
+    def test_remove_wishlist_title_persists_explicit_user_choice(self):
+        with tempfile.TemporaryDirectory() as d:
+            path = Path(d) / "wishlist.json"
+            path.write_text(json.dumps({"games": [
+                {"title": "Keep this", "platform": "GBA"},
+                {"title": "Remove this", "platform": "GBC"},
+            ]}), encoding="utf-8")
+            with patch.object(tool, "WISHLIST_PATH", path), \
+                 patch("builtins.input", side_effect=["2", "y"]):
+                tool.remove_wishlist_title()
+                self.assertEqual([x["title"] for x in tool.load_wishlist()], ["Keep this"])
+
+
     def test_imports_list_of_titles_and_game_objects_without_platform_names(self):
         legacy = {
             "games": [
@@ -1203,3 +1349,87 @@ class PatchAdditionalTests(unittest.TestCase):
             self.assertEqual(base_path.read_bytes(), original)
             self.assertFalse((root / "Library").exists())
             self.assertFalse((root / "reports").exists())
+
+
+class SafeFetcherCompletenessTests(unittest.TestCase):
+    def test_short_fixed_length_and_chunked_responses_are_rejected(self):
+        class Handler(BaseHTTPRequestHandler):
+            def do_GET(self):
+                if self.path == "/short":
+                    self.send_response(200)
+                    self.send_header("Content-Length", "100")
+                    self.end_headers()
+                    self.wfile.write(b"short")
+                    self.wfile.flush()
+                    self.close_connection = True
+                elif self.path == "/chunked":
+                    self.send_response(200)
+                    self.send_header("Transfer-Encoding", "chunked")
+                    self.end_headers()
+                    self.wfile.write(bytes([0x41, 0x0D, 0x0A]) + b"short" + bytes([0x0D, 0x0A]))
+                    self.wfile.flush()
+                    self.close_connection = True
+                else:
+                    body = b"exact"
+                    self.send_response(200)
+                    self.send_header("Content-Length", str(len(body)))
+                    self.end_headers()
+                    self.wfile.write(body)
+
+            def log_message(self, *args):
+                pass
+
+        server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        self.addCleanup(thread.join, 2)
+        base = f"http://127.0.0.1:{server.server_port}"
+        with patch("nuge_tool.resolve_public_ips", return_value=["127.0.0.1"]):
+            fetcher = tool.SafeFetcher(timeout=5, allow_nonstandard_ports=True)
+            with self.assertRaises(tool.SafeNetworkError):
+                fetcher.fetch_bytes(base + "/short", 1024)
+            with self.assertRaises(tool.SafeNetworkError):
+                fetcher.fetch_bytes(base + "/chunked", 1024)
+            exact = fetcher.fetch_bytes(base + "/exact", 1024)
+            self.assertEqual(exact.data, b"exact")
+
+            with tempfile.TemporaryDirectory() as d:
+                destination = Path(d) / "partial.gba"
+                with self.assertRaises(tool.SafeNetworkError):
+                    fetcher.fetch_to_path(base + "/short", destination, 1024)
+                self.assertFalse(destination.exists())
+                with self.assertRaises(tool.SafeNetworkError):
+                    fetcher.fetch_to_path(base + "/chunked", destination, 1024)
+                self.assertFalse(destination.exists())
+                complete = fetcher.fetch_to_path(base + "/exact", destination, 1024)
+                self.assertEqual(complete.size, 5)
+                self.assertEqual(destination.read_bytes(), b"exact")
+
+    def test_http_errors_preserve_retry_after_metadata(self):
+        class Handler(BaseHTTPRequestHandler):
+            def do_GET(self):
+                body = b"limited"
+                self.send_response(429, "Too Many Requests")
+                self.send_header("Retry-After", "90")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+            def log_message(self, *args):
+                pass
+
+        server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        self.addCleanup(thread.join, 2)
+        url = f"http://127.0.0.1:{server.server_port}/"
+        with patch("nuge_tool.resolve_public_ips", return_value=["127.0.0.1"]):
+            fetcher = tool.SafeFetcher(timeout=5, allow_nonstandard_ports=True)
+            with self.assertRaises(tool.SafeNetworkError) as raised:
+                fetcher.fetch_bytes(url, 1024)
+        self.assertEqual(raised.exception.status_code, 429)
+        self.assertEqual(raised.exception.retry_after, "90")

@@ -1,4 +1,4 @@
-NUGE COLLECTION TOOL v1.4.16 UPDATE
+NUGE COLLECTION TOOL v1.4.17 UPDATE
 ====================================
 
 1. Close the running NUGE Collection Tool.
@@ -6,7 +6,6 @@ NUGE COLLECTION TOOL v1.4.16 UPDATE
    - nuge_tool.py
    - nuge_free_mode.py
    - nuge_catalog_discovery.py
-   - ai_discovery.py (only needed when using optional paid AI mode)
 3. Optional documentation/test files to update:
    - README.txt
    - BUILD_INFO.txt
@@ -16,20 +15,35 @@ NUGE COLLECTION TOOL v1.4.16 UPDATE
 4. Do NOT delete, replace, or reset config.json or the data folder. Keep your
    saved sources, wishlist, discovery history, catalog index/cache, reports,
    and library settings.
-5. Keep E:\ROM_Downloader\NUGE_Game_Wishlist.json in place.
-6. Launch Run_NUGE_Collection_Tool.bat and confirm the header reports v1.4.16.
-7. Run option 2 to rebuild catalog classifications. No cache reset is needed.
+5. Keep E:\ROM_Downloader\NUGE_Game_Wishlist.json in place as the one-time import source. The managed data/wishlist.json becomes authoritative after first initialization; edits/removals are no longer re-merged from the external file at every launch.
+6. Launch Run_NUGE_Collection_Tool.bat and confirm the header reports v1.4.17.
+7. Launch the tool and review the new scan status/coverage notes. No cache or index reset is needed; old records are preserved as historical/unconfirmed until rechecked.
+8. The default free launcher does not call ai_discovery.py. That file remains for legacy/reference and tests; do not install or configure it for the free scanner.
 
 WHAT CHANGED
 ------------
 - Optional public catalog source: add
   `https://www.nintendolife.com/games/browse` through the normal source menu
   and explicitly confirm authorization; no source is auto-authorized.
-- Follow explicit one-letter catalog indexes such as `/letter/p` on the same
-  host, while keeping the full title/edition/platform classifier in place.
-- Display current-scan exact matches separately from exact-title page references
-  retained in the persistent catalog index. No cache or index reset is needed.
-- The application version and User-Agent now report v1.4.16.
+- Sequel identity is more conservative. Previous exact counts may decrease
+  because numbered sequels and similar titles are no longer accepted as base
+  game matches.
+- Current coverage counts only references reprocessed from enabled,
+  user-authorized sources in this scan. Old records remain preserved as
+  historical/unconfirmed records, not silently deleted.
+- Cached HTML and sitemap-index frontiers resume between runs. HTTP 429 pauses a
+  source according to Retry-After; repeated failures are temporarily cooled down.
+- robots.txt Allow/Disallow rules are honored. HTTP 401/403 access denials remain
+  respected; NUGE does not bypass source restrictions.
+- Malformed JSON stops the program before a replacement write. UTF-8 BOM is
+  accepted. Damaged bytes are preserved as a .corrupt-* evidence copy. Restore
+  a verified backup manually after inspecting the evidence; do not delete it.
+- Transfers must match Content-Length. Partial downloads are rejected and
+  removed from staging. N64 signature-only files require manual verification.
+- Existing editable wishlist entries are no longer re-added from the external
+  legacy wishlist at every launch. Menu option 11 removes titles explicitly.
+- A per-install process lock prevents two NUGE processes from writing at once.
+- The application version and User-Agent now report v1.4.17.
 
 - Revalidate queued downloads against the canonical wishlist and currently
   enabled/authorized source list. Candidate-supplied rights fields cannot grant

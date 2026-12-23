@@ -1,7 +1,7 @@
 NUGE COLLECTION TOOL — LIGHTWEIGHT EDITION
 =========================================
 
-CURRENT DEFAULT: FREE CATALOG MODE (V1.4.16)
+CURRENT DEFAULT: FREE CATALOG MODE (V1.4.17)
 ---------------------------------------------
 The normal Windows launcher uses a local, standard-library catalog indexer. It
 does not call the OpenAI API, read OPENAI_API_KEY, or require paid credits.
@@ -25,7 +25,7 @@ manual inspection. The previous broad static crawler remains available only
 as an explicit compatibility mode by setting free_discovery_engine to
 "legacy_static" in config.json.
 
-ALPHABETICAL CATALOG INDEXES (V1.4.16)
+ALPHABETICAL CATALOG INDEXES (V1.4.17)
 ---------------------------------------
 - Follow same-host one-letter catalog indexes such as `/letter/p` when a
   source exposes explicit alphabet navigation.
@@ -38,6 +38,39 @@ ALPHABETICAL CATALOG INDEXES (V1.4.16)
   Source authorization remains an explicit user decision.
 - No request-budget increase, cache/index reset, or user-data migration is needed.
 
+
+AUDIT HARDENING AND DATA INTEGRITY (V1.4.17)
+---------------------------------------------
+- Persistent JSON loads accept UTF-8 BOM. Malformed/unreadable JSON stops the
+  operation instead of silently substituting an empty default or rotating bad
+  bytes over a backup. A .corrupt-* evidence copy is created when possible.
+  Inspect the evidence and restore a verified backup manually before relaunch.
+- Do not reset or delete the data folder, config, wishlist, saved sources,
+  catalog cache/index, reports, library manifest, or library during an update.
+  Make a separate backup copy before installing a new version.
+- Current saved coverage counts exact records reprocessed during the current
+  scan from enabled, user-authorized sources. Unconfirmed old records remain in
+  the index as historical and are not reported as current coverage.
+- Title identity preserves short numeric sequel suffixes and identity-bearing
+  prefixes. Some previous exact match counts may decrease as false positives
+  are reclassified; this is an intentional accuracy correction.
+- Cached HTML and sitemap-index queues resume between runs. Endpoint failures
+  are temporarily cached; HTTP 429 halts requests to that source until
+  Retry-After. No access block is bypassed.
+- robots.txt Sitemap, Allow, and Disallow directives are parsed. Disallowed
+  pages are not fetched.
+- Downloads are checked against Content-Length and a total response deadline.
+  Partial transfers are rejected. An N64 byte-order signature alone is not
+  accepted as proof of a complete, structurally validated image.
+- The editable wishlist is imported from the legacy external file only when
+  first initialized. Use menu option 11 for intentional removal; removed entries
+  are not silently restored at later launches.
+- Missing or changed library files are no longer treated as valid manifest
+  duplicates. Missing files can be imported again.
+- The menu catches individual action errors; a per-install process lock blocks
+  concurrent writers. CSV exports neutralize spreadsheet formula cells.
+- Free mode remains Python-standard-library-only. No paid API, subscription,
+  package, or new source authorization is introduced.
 
 PERFORMANCE WITHOUT MATCH-QUALITY TRADEOFFS
 ----------------------------------------
@@ -113,8 +146,10 @@ WHAT IT DOES
 - Stores catalog title matches separately from downloadable candidates, with
   24-hour metadata caching and per-source checkpoints.
 - Keeps same-title releases on different consoles as separate wishlist entries.
-- Reconciles an older 242-entry import with the canonical 246-entry wishlist
-  without removing or overwriting any existing entries.
+- Imports the external legacy wishlist once, when the managed wishlist is
+  first initialized. After that, the editable managed wishlist is authoritative:
+  removals and edits are retained and are not silently re-merged from the legacy
+  file at each launch.
 - Supports read-only library audits and importing locally supplied files/folders.
 - Applies local IPS, BPS, and UPS patches to user-supplied base games and stores validated patched copies separately.
 - Validates selected ROM formats, detects byte-identical files, safely extracts
@@ -218,6 +253,17 @@ A patch application report and manifest provenance record are written on success
 This release does not implement xdelta/VCDIFF or PPF. It does not fetch base ROMs.
 The user must provide the base game and a patch obtained from an appropriate source.
 
+REPORTS
+-------
+Default free catalog discovery writes catalog_discovery_*.json reports and
+catalog_index.json / catalog_cache.json metadata checkpoints. It does not create
+AI source reports or make paid AI requests.
+
+The separate ai_discovery.py file is retained as legacy/experimental code for
+reference and its unit tests. It is not connected to the current free launcher
+or interactive menu. Do not treat its presence or old AI report documentation
+as an active feature of the default application.
+
 CATALOG DISCOVERY DIAGNOSTICS
 -----------------------------
 Each source report also counts unique page URLs that were classified as
@@ -284,8 +330,10 @@ Recommended folder:
    test_nuge_tool.py, test_free_mode.py, and test_catalog_discovery.py.
 2. Do NOT delete or replace the existing config.json or data folder. They contain
    your library path, saved sources, wishlist, and discovery history.
-3. Keep E:\ROM_Downloader\NUGE_Game_Wishlist.json in place. V1.1 reconciles
-   the existing 242-entry wishlist to the canonical 246 entries on launch.
+3. Keep E:\ROM_Downloader\NUGE_Game_Wishlist.json in place as the one-time
+   import source. The managed data/wishlist.json is authoritative after its
+   first initialization; later edits and removals are not re-merged from the
+   external legacy file.
 4. Double-click Run_NUGE_Collection_Tool.bat.
 5. Confirm the header now says 246 games.
 6. Run option 2 again. Read each source's diagnosis before processing anything.
@@ -307,7 +355,7 @@ Run_NUGE_Collection_Tool.bat    Windows launcher
 README.txt                      This guide
 BUILD_INFO.txt                  Build and test record
 AI_DEVELOPMENT_GUIDELINES.md    Neon implementation/review process
-NUGE_Game_Wishlist.json         Canonical 246-entry wishlist fallback
+NUGE_Game_Wishlist.json         First-initialization legacy wishlist import source
 test_nuge_tool.py               Core regression tests
 test_free_mode.py               Free-mode/archive regression tests
 

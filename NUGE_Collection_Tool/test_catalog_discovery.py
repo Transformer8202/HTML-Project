@@ -70,6 +70,142 @@ class CatalogDiscoveryTests(unittest.TestCase):
                     "catalog_request_timeout_seconds": 5,
                 })
 
+    def test_page_type_uses_selected_alias_not_last_wishlist_entry(self):
+        pokemon_yellow = {
+            "id": "pokemon-yellow", "title": "Pokemon Yellow",
+            "aliases": [], "platform": "GameBoy",
+        }
+        unrelated_last_entry = {
+            "id": "super-mario-world", "title": "Super Mario World",
+            "aliases": [], "platform": "SuperNintendo",
+        }
+        page = ("Pokemon Yellow", "https://example.test/pokemon-yellow/")
+        first_order = catalog.classify_catalog_page(
+            core, [pokemon_yellow, unrelated_last_entry], *page,
+        )
+        reversed_order = catalog.classify_catalog_page(
+            core, [unrelated_last_entry, pokemon_yellow], *page,
+        )
+        for result in (first_order, reversed_order):
+            self.assertEqual(result["classification"], "exact")
+            self.assertEqual(result["game"]["id"], "pokemon-yellow")
+            self.assertEqual(result["page_type"], "game_listing")
+            self.assertEqual(result["variant_markers"], [])
+        self.assertEqual(first_order["page_type"], reversed_order["page_type"])
+
+    def test_numeric_sequels_and_super_prefix_never_collapse_into_base_titles(self):
+        base = [{"id": "paper-mario", "title": "Paper Mario", "aliases": [], "platform": "Nintendo64"}]
+        cases = [
+            ("Paper Mario 2", "https://example.test/paper-mario/"),
+            ("Paper Mario", "https://example.test/paper-mario-2/"),
+        ]
+        for label, url in cases:
+            result = catalog.classify_catalog_page(core, base, label, url)
+            self.assertNotEqual(result["classification"], "exact", (label, url))
+
+        metroid = [{"id": "metroid", "title": "Metroid", "aliases": [], "platform": "NES"}]
+        sequel = catalog.classify_catalog_page(
+            core, metroid, "Super Metroid", "https://example.test/super-metroid/",
+        )
+        self.assertNotEqual(sequel["classification"], "exact")
+
+        black = [{"id": "black-2", "title": "Pokemon Black 2", "aliases": [], "platform": "NintendoDS"}]
+        true_numbered_title = catalog.classify_catalog_page(
+            core, black, "Pokemon Black 2", "https://example.test/pokemon-black-2/",
+        )
+        self.assertEqual(true_numbered_title["classification"], "exact")
+
+        numeric_content_id = catalog.classify_catalog_page(
+            core,
+            [{"id": "emerald", "title": "Pokemon Emerald", "aliases": [], "platform": "GameBoyAdvance"}],
+            "Pokemon Emerald",
+            "https://example.test/pokemon-emerald-12345/",
+        )
+        self.assertEqual(numeric_content_id["classification"], "exact")
+
+    def test_catalog_identity_is_independent_of_wishlist_order(self):
+        games = [
+            {"id": "paper-mario", "title": "Paper Mario", "aliases": [], "platform": "Nintendo64"},
+            {"id": "super-paper-mario", "title": "Super Paper Mario", "aliases": [], "platform": "Wii"},
+            {"id": "paper-mario-thousand-year-door", "title": "Paper Mario The Thousand Year Door", "aliases": [], "platform": "GameCube"},
+        ]
+        page = ("Super Paper Mario", "https://example.test/super-paper-mario/")
+        forward = catalog.classify_catalog_page(core, games, *page)
+        reverse = catalog.classify_catalog_page(core, list(reversed(games)), *page)
+        self.assertEqual(forward["classification"], "exact")
+        self.assertEqual(forward["game"]["id"], "super-paper-mario")
+        self.assertEqual(reverse["classification"], forward["classification"])
+        self.assertEqual(reverse["game"]["id"], forward["game"]["id"])
+        self.assertEqual(reverse["page_type"], forward["page_type"])
+
+    def test_robots_parser_obeys_disallow_and_more_specific_allow(self):
+        result = core.FetchResult(
+            status=200,
+            final_url="https://example.test/robots.txt",
+            headers={"content-type": "text/plain"},
+            data=(
+                b"User-agent: *" + bytes([10])
+                + b"Disallow: /private" + bytes([10])
+                + b"Allow: /private/public" + bytes([10])
+                + b"Disallow: /tmp/*" + bytes([10])
+                + b"Sitemap: https://example.test/sitemap.xml" + bytes([10])
+            ),
+        )
+        policy = catalog._parse_robots(result)
+        self.assertTrue(catalog._robots_disallows(policy, "https://example.test/private/item"))
+        self.assertFalse(catalog._robots_disallows(policy, "https://example.test/private/public/item"))
+        self.assertTrue(catalog._robots_disallows(policy, "https://example.test/tmp/cache"))
+        self.assertEqual(policy["sitemaps"], ["https://example.test/sitemap.xml"])
+
+    def test_cached_html_page_after_budget_is_still_processed_and_frontier_saved(self):
+        root_url = "https://example.test/"
+        uncached_url = "https://example.test/games/a-uncached/"
+        cached_url = "https://example.test/games/z-cached/"
+        now = __import__("time").time()
+        with patch.object(core, "DATA_DIR", self.data), patch.object(core, "load_json", wraps=core.load_json):
+            scanner = catalog.CatalogScanner(core, {
+                "catalog_cache_ttl_hours": 24,
+                "catalog_max_requests_per_source": 1,
+                "catalog_request_delay_ms": 0,
+                "catalog_request_timeout_seconds": 5,
+            })
+        scanner.cache[root_url] = {
+            "parser": "html_index_v2", "fetched_at": now,
+            "payload": {"links": [
+                {"href": "/games/a-uncached/", "text": "Games", "title": "", "context": ""},
+                {"href": "/games/z-cached/", "text": "Games", "title": "", "context": ""},
+            ]},
+        }
+        scanner.cache[cached_url] = {
+            "parser": "html_index_v2", "fetched_at": now,
+            "payload": {"links": [
+                {"href": "/pokemon-red/", "text": "Pokemon Red", "title": "", "context": ""},
+            ]},
+        }
+
+        class NoNetworkFetcher:
+            def fetch_bytes(self, *args, **kwargs):
+                raise AssertionError("No uncached page may be requested after the budget is spent.")
+
+        scanner.fetcher = NoNetworkFetcher()
+        summary = {
+            "root_host": "example.test", "requests": 1, "cache_hits": 0,
+            "successful_responses": 0, "cached_errors": 0, "rate_limited": False,
+            "access_blocked_http_status": None, "request_budget_reached": False,
+            "robots_disallowed_urls": 0, "_robots_policy": {},
+            "catalog_record_ids": set(), "matches": 0, "ambiguous_records": 0,
+            "ambiguous_record_samples": [], "errors": [],
+            "_no_match_page_urls": set(), "_no_match_candidate_samples_by_url": {},
+            "matched_wishlist_keys": set(),
+        }
+        source = dict(self.source)
+        scanner._html_indexes(source, self.wishlist, root_url, summary)
+        self.assertGreaterEqual(summary["cache_hits"], 2)
+        self.assertEqual(summary["matches"], 1)
+        self.assertEqual(summary["requests"], 1)
+        self.assertEqual(summary["frontier_pending"], 1)
+        self.assertIn(str(self.source["id"]), scanner.frontiers)
+
     def test_catalog_identity_separates_variants_related_titles_platforms_and_guides(self):
         wishlist = [
             {"id": "crystal", "title": "Pokemon Crystal", "aliases": [], "platform": "GameBoyColor", "distribution_type": "unspecified"},
@@ -752,6 +888,227 @@ class CatalogDiscoveryTests(unittest.TestCase):
         self.assertEqual(report["wishlist_unmatched_count_this_scan"], 2)
         self.assertEqual(report["catalog_supporting_references_this_scan"], 1)
 
+    def test_cached_sitemap_after_budget_is_processed_and_frontier_saved(self):
+        root_url = "https://example.test/"
+        sitemap_root = "https://example.test/sitemap-index.xml"
+        uncached_map = "https://example.test/a-uncached.xml"
+        cached_map = "https://example.test/z-cached.xml"
+        now = __import__("time").time()
+        with patch.object(core, "DATA_DIR", self.data), patch.object(core, "REPORT_DIR", self.reports):
+            scanner = catalog.CatalogScanner(core, {
+                "catalog_cache_ttl_hours": 24,
+                "catalog_max_requests_per_source": 1,
+                "catalog_request_delay_ms": 0,
+                "catalog_request_timeout_seconds": 5,
+            })
+        scanner.cache[sitemap_root] = {
+            "parser": "sitemap_xml_v2", "fetched_at": now,
+            "payload": {"kind": "sitemapindex", "urls": [uncached_map, cached_map]},
+        }
+        scanner.cache[cached_map] = {
+            "parser": "sitemap_xml_v2", "fetched_at": now,
+            "payload": {"kind": "urlset", "urls": ["https://example.test/pokemon-red/"]},
+        }
+
+        class NoNetworkFetcher:
+            def fetch_bytes(self, *args, **kwargs):
+                raise AssertionError("No uncached sitemap may be requested after the budget is spent.")
+
+        scanner.fetcher = NoNetworkFetcher()
+        summary = {
+            "root_host": "example.test", "requests": 1, "cache_hits": 0,
+            "successful_responses": 0, "cached_errors": 0, "rate_limited": False,
+            "retry_after_seconds": None, "robots_disallowed_urls": 0,
+            "_robots_policy": {"sitemaps": [sitemap_root], "groups": []},
+            "errors": [], "request_budget_reached": False,
+            "sitemap_files_examined": 0, "sitemap_page_urls_seen": 0,
+            "external_urls_skipped": 0, "catalog_record_ids": set(),
+            "matches": 0, "matched_wishlist_keys": set(),
+            "variant_references": 0, "related_title_references": 0,
+            "supporting_references": 0, "platform_mismatch_references": 0,
+            "ambiguous_records": 0, "ambiguous_record_samples": [],
+            "_no_match_page_urls": set(), "_no_match_candidate_samples_by_url": {},
+        }
+        matched = scanner._sitemaps(self.source, self.wishlist, root_url, summary)
+        self.assertTrue(matched)
+        self.assertEqual(summary["matches"], 1)
+        self.assertEqual(summary["requests"], 1)
+        self.assertEqual(summary["sitemap_frontier_pending"], 1)
+        self.assertEqual(scanner.sitemap_frontiers[self.source["id"]], [uncached_map])
+
+    def test_wordpress_pagination_resumes_after_budget_on_a_later_run(self):
+        first_requests = []
+
+        class FirstRunFetcher:
+            def __init__(self, *args, **kwargs):
+                pass
+
+            def fetch_bytes(self, url, limit, accept_html=False):
+                parsed = core.urllib.parse.urlsplit(url)
+                first_requests.append(parsed.path + "?" + parsed.query)
+                if parsed.path == "/robots.txt":
+                    return CatalogDiscoveryTests.result(
+                        url, "text/plain", b"User-agent: *\nAllow: /\n",
+                    )
+                query = core.urllib.parse.parse_qs(parsed.query)
+                page = int(query["page"][0])
+                if page != 1:
+                    raise AssertionError(f"First scan unexpectedly requested page {page}")
+                item = {
+                    "title": {"rendered": "Pokemon Red"},
+                    "link": "https://example.test/pokemon-red/",
+                    "slug": "pokemon-red",
+                    "excerpt": {"rendered": "First page"},
+                }
+                return CatalogDiscoveryTests.result(
+                    url, "application/json", json.dumps([item]).encode(),
+                    {"x-wp-totalpages": "3"},
+                )
+
+        _, first_summaries = self.run_scan(FirstRunFetcher, {
+            "catalog_cache_ttl_hours": 0,
+            "catalog_max_requests_per_source": 2,
+            "catalog_request_delay_ms": 0,
+            "catalog_request_timeout_seconds": 5,
+        })
+        self.assertEqual(first_summaries[0]["wordpress_frontier_pending"], 2)
+        self.assertTrue(first_summaries[0]["request_budget_reached"])
+        self.assertEqual(len(first_requests), 2)
+
+        second_requests = []
+
+        class SecondRunFetcher:
+            def __init__(self, *args, **kwargs):
+                pass
+
+            def fetch_bytes(self, url, limit, accept_html=False):
+                parsed = core.urllib.parse.urlsplit(url)
+                second_requests.append(parsed.path + "?" + parsed.query)
+                if parsed.path == "/robots.txt":
+                    return CatalogDiscoveryTests.result(
+                        url, "text/plain", b"User-agent: *\nAllow: /\n",
+                    )
+                query = core.urllib.parse.parse_qs(parsed.query)
+                page = int(query["page"][0])
+                self_page = page
+                if self_page != 2:
+                    raise AssertionError(f"Resumed scan should start at page 2, got {self_page}")
+                item = {
+                    "title": {"rendered": "Pokemon Blue"},
+                    "link": "https://example.test/pokemon-blue/",
+                    "slug": "pokemon-blue",
+                    "excerpt": {"rendered": "Second page"},
+                }
+                return CatalogDiscoveryTests.result(
+                    url, "application/json", json.dumps([item]).encode(),
+                    {"x-wp-totalpages": "2"},
+                )
+
+        _, second_summaries = self.run_scan(SecondRunFetcher, {
+            "catalog_cache_ttl_hours": 0,
+            "catalog_max_requests_per_source": 3,
+            "catalog_request_delay_ms": 0,
+            "catalog_request_timeout_seconds": 5,
+        })
+        wp_pages = [
+            core.urllib.parse.parse_qs(core.urllib.parse.urlsplit(item).query)["page"][0]
+            for item in second_requests
+            if core.urllib.parse.urlsplit(item).path == "/wp-json/wp/v2/posts"
+        ]
+        self.assertEqual(wp_pages, ["2"])
+        self.assertEqual(second_summaries[0]["wordpress_frontier_pending"], None)
+        self.assertFalse(second_summaries[0]["wordpress_pages_truncated"])
+
+    def test_missing_robots_txt_does_not_mark_successful_scan_partial(self):
+        class NoRobotsFileFetcher:
+            def __init__(self, *args, **kwargs):
+                pass
+
+            def fetch_bytes(self, url, limit, accept_html=False):
+                parsed = core.urllib.parse.urlsplit(url)
+                if parsed.path == "/robots.txt":
+                    raise core.SafeNetworkError(
+                        "Server returned HTTP 404 (Not Found).", status_code=404,
+                    )
+                if parsed.path == "/wp-json/wp/v2/posts":
+                    item = {
+                        "title": {"rendered": "Pokemon Red"},
+                        "link": "https://example.test/pokemon-red/",
+                        "slug": "pokemon-red",
+                        "excerpt": {"rendered": "Catalog record"},
+                    }
+                    return CatalogDiscoveryTests.result(
+                        url, "application/json", json.dumps([item]).encode(),
+                        {"x-wp-totalpages": "1"},
+                    )
+                raise AssertionError(f"Unexpected URL: {url}")
+
+        _, summaries = self.run_scan(NoRobotsFileFetcher, {
+            "catalog_cache_ttl_hours": 0,
+            "catalog_max_requests_per_source": 8,
+            "catalog_request_delay_ms": 0,
+            "catalog_request_timeout_seconds": 5,
+        })
+        summary = summaries[0]
+        self.assertEqual(summary["robots_status"], "not_published_http_404")
+        self.assertEqual(summary["status"], "catalog_matches_found")
+        self.assertFalse(summary["errors"])
+        self.assertEqual(summary["matches"], 1)
+
+    def test_all_failed_requests_are_reported_as_scan_failed_not_no_matches(self):
+        class OfflineFetcher:
+            def __init__(self, *args, **kwargs):
+                pass
+
+            def fetch_bytes(self, *args, **kwargs):
+                raise core.SafeNetworkError("Temporary DNS resolution failure")
+
+        _, summaries = self.run_scan(OfflineFetcher, {
+            "catalog_cache_ttl_hours": 0,
+            "catalog_max_requests_per_source": 12,
+            "catalog_request_delay_ms": 0,
+            "catalog_request_timeout_seconds": 5,
+        })
+        summary = summaries[0]
+        self.assertEqual(
+            summary["status"], "scan_failed",
+            f"status={summary['status']} reason={summary.get('reason')} errors={summary.get('errors')} "
+            f"wordpress={summary.get('wordpress_status')} blocked={summary.get('access_blocked_http_status')} "
+            f"rate_limited={summary.get('rate_limited')}",
+        )
+        self.assertEqual(summary["successful_responses"], 0)
+        self.assertTrue(summary["errors"])
+        self.assertIn("DNS resolution failure", summary["diagnosis"])
+
+    def test_ambiguous_catalog_page_samples_are_recorded(self):
+        with patch.object(core, "DATA_DIR", self.data), patch.object(core, "REPORT_DIR", self.reports):
+            scanner = catalog.CatalogScanner(core, {
+                "catalog_cache_ttl_hours": 24,
+                "catalog_max_requests_per_source": 10,
+                "catalog_request_delay_ms": 0,
+                "catalog_request_timeout_seconds": 5,
+            })
+        games = [
+            {"id": "zelda-gb", "title": "Link's Awakening", "aliases": [], "platform": "GameBoy"},
+            {"id": "zelda-gbc", "title": "Link's Awakening", "aliases": [], "platform": "GameBoyColor"},
+        ]
+        summary = {
+            "root_host": "example.test", "catalog_record_ids": set(),
+            "matches": 0, "matched_wishlist_keys": set(),
+            "variant_references": 0, "related_title_references": 0,
+            "supporting_references": 0, "platform_mismatch_references": 0,
+            "ambiguous_records": 0, "ambiguous_record_samples": [],
+            "_no_match_page_urls": set(), "_no_match_candidate_samples_by_url": {},
+        }
+        matched = scanner._match_record(
+            self.source, games, "Link's Awakening",
+            "https://example.test/link-s-awakening/", "catalog entry", "fixture", summary,
+        )
+        self.assertFalse(matched)
+        self.assertEqual(summary["ambiguous_records"], 1)
+        self.assertEqual(len(summary["ambiguous_record_samples"]), 1)
+        self.assertEqual(summary["ambiguous_record_samples"][0]["adapter"], "fixture")
+
     def test_wordpress_pagination_runs_until_the_reported_final_page(self):
         requests = []
 
@@ -762,6 +1119,10 @@ class CatalogDiscoveryTests(unittest.TestCase):
             def fetch_bytes(self, url, limit, accept_html=False):
                 requests.append(url)
                 parsed = core.urllib.parse.urlsplit(url)
+                if parsed.path == "/robots.txt":
+                    return CatalogDiscoveryTests.result(
+                        url, "text/plain", b"User-agent: *\nAllow: /\n",
+                    )
                 if parsed.path != "/wp-json/wp/v2/posts":
                     raise core.SafeNetworkError("fixture miss")
                 page = int(core.urllib.parse.parse_qs(parsed.query)["page"][0])
@@ -779,7 +1140,7 @@ class CatalogDiscoveryTests(unittest.TestCase):
 
         _, summaries = self.run_scan(FakeFetcher, {
             "catalog_cache_ttl_hours": 0,
-            "catalog_max_wp_pages": 1,  # Legacy page-limit setting is ignored.
+            "catalog_max_wp_pages": 1,
             "catalog_max_requests_per_source": 20,
             "catalog_request_delay_ms": 0,
             "catalog_request_timeout_seconds": 5,
@@ -788,8 +1149,10 @@ class CatalogDiscoveryTests(unittest.TestCase):
         pages_requested = [
             int(core.urllib.parse.parse_qs(core.urllib.parse.urlsplit(url).query)["page"][0])
             for url in requests
+            if core.urllib.parse.urlsplit(url).path == "/wp-json/wp/v2/posts"
         ]
         self.assertEqual(pages_requested, list(range(1, 10)))
+        self.assertEqual(summary["requests"], 10)
         self.assertEqual(summary["wordpress_records_examined"], 9)
         self.assertEqual(summary["matches"], 2)
         self.assertFalse(summary["wordpress_pages_truncated"])
@@ -804,6 +1167,10 @@ class CatalogDiscoveryTests(unittest.TestCase):
 
             def fetch_bytes(self, url, limit, accept_html=False):
                 parsed = core.urllib.parse.urlsplit(url)
+                if parsed.path == "/robots.txt":
+                    return CatalogDiscoveryTests.result(
+                        url, "text/plain", b"User-agent: *\nAllow: /\n",
+                    )
                 if parsed.path != "/wp-json/wp/v2/posts":
                     raise core.SafeNetworkError("fixture miss")
                 page = int(core.urllib.parse.parse_qs(parsed.query)["page"][0])
@@ -822,13 +1189,13 @@ class CatalogDiscoveryTests(unittest.TestCase):
 
         _, summaries = self.run_scan(FakeFetcher, {
             "catalog_cache_ttl_hours": 0,
-            "catalog_max_requests_per_source": 3,
+            "catalog_max_requests_per_source": 4,
             "catalog_request_delay_ms": 0,
             "catalog_request_timeout_seconds": 5,
         })
         summary = summaries[0]
         self.assertEqual(requested_pages, [1, 2, 3])
-        self.assertEqual(summary["requests"], 3)
+        self.assertEqual(summary["requests"], 4)
         self.assertTrue(summary["wordpress_pages_truncated"])
         self.assertTrue(summary["request_budget_reached"])
 
@@ -842,6 +1209,10 @@ class CatalogDiscoveryTests(unittest.TestCase):
             def fetch_bytes(self, url, limit, accept_html=False):
                 requests.append(url)
                 parsed = core.urllib.parse.urlsplit(url)
+                if parsed.path == "/robots.txt":
+                    return CatalogDiscoveryTests.result(
+                        url, "text/plain", b"User-agent: *\nAllow: /\n",
+                    )
                 if parsed.path == "/wp-json/wp/v2/posts":
                     page = int(core.urllib.parse.parse_qs(parsed.query)["page"][0])
                     items = [
@@ -866,7 +1237,9 @@ class CatalogDiscoveryTests(unittest.TestCase):
                         }
                     ]
                     headers = {"x-wp-totalpages": "2"}
-                    return CatalogDiscoveryTests.result(url, "application/json", json.dumps(items).encode(), headers)
+                    return CatalogDiscoveryTests.result(
+                        url, "application/json", json.dumps(items).encode(), headers,
+                    )
                 raise core.SafeNetworkError("fixture miss")
 
         _, summaries = self.run_scan(FakeFetcher)
@@ -875,8 +1248,7 @@ class CatalogDiscoveryTests(unittest.TestCase):
         self.assertEqual(titles, {"Pokemon Red", "Pokemon Blue"})
         self.assertEqual(summaries[0]["wordpress_records_examined"], 3)
         self.assertEqual(summaries[0]["matches"], 2)
-        self.assertEqual(len(requests), 2)
-        # The index stores listing page URLs, never direct binary download URLs.
+        self.assertEqual(len(requests), 3)
         self.assertTrue(all(url.endswith("/") for item in index["entries"] for url in item["page_urls"]))
         self.assertTrue(all(item["status"] == "catalog_only" for item in index["entries"]))
 
@@ -1207,13 +1579,11 @@ class CatalogDiscoveryTests(unittest.TestCase):
             def fetch_bytes(self, url, limit, accept_html=False):
                 path = core.urllib.parse.urlsplit(url).path
                 attempted_paths.append(path)
-                if path == "/wp-json/wp/v2/posts":
-                    return CatalogDiscoveryTests.result(
-                        url, "application/json", b"[]",
-                        {"x-wp-totalpages": "1"},
-                    )
                 if path == "/robots.txt":
-                    raise core.SafeNetworkError("Server returned HTTP 403 (Forbidden).")
+                    raise core.SafeNetworkError(
+                        "Server returned HTTP 403 (Forbidden).", status_code=403,
+                    )
+                raise AssertionError(f"Unexpected request after access denial: {path}")
                 raise AssertionError(f"Unexpected request after access denial: {path}")
 
         _, summaries = self.run_scan(RobotsForbiddenFetcher, {
@@ -1223,11 +1593,55 @@ class CatalogDiscoveryTests(unittest.TestCase):
             "catalog_request_timeout_seconds": 5,
         })
         summary = summaries[0]
-        self.assertEqual(attempted_paths, ["/wp-json/wp/v2/posts", "/robots.txt"])
-        self.assertEqual(summary["requests"], 2)
+        self.assertEqual(attempted_paths, ["/robots.txt"])
+        self.assertEqual(summary["requests"], 1)
         self.assertEqual(summary["status"], "access_blocked")
         self.assertEqual(summary["access_blocked_http_status"], 403)
         self.assertIn("HTTP 403", summary["errors"][0])
+
+    def test_http_429_stops_source_and_persists_retry_after(self):
+        attempted = []
+
+        class RateLimitedFetcher:
+            def __init__(self, *args, **kwargs):
+                pass
+
+            def fetch_bytes(self, url, limit, accept_html=False):
+                attempted.append(core.urllib.parse.urlsplit(url).path)
+                raise core.SafeNetworkError(
+                    "Server returned HTTP 429 (Too Many Requests).",
+                    status_code=429,
+                    retry_after="120",
+                )
+
+        _, summaries = self.run_scan(RateLimitedFetcher, {
+            "catalog_cache_ttl_hours": 0,
+            "catalog_max_requests_per_source": 60,
+            "catalog_request_delay_ms": 0,
+            "catalog_request_timeout_seconds": 5,
+        })
+        self.assertEqual(attempted, ["/robots.txt"])
+        self.assertEqual(summaries[0]["status"], "scan_failed")
+        self.assertTrue(summaries[0]["rate_limited"])
+        self.assertEqual(summaries[0]["retry_after_seconds"], 120)
+        self.assertEqual(summaries[0]["requests"], 1)
+
+        class MustNotRetryFetcher:
+            def __init__(self, *args, **kwargs):
+                pass
+
+            def fetch_bytes(self, *args, **kwargs):
+                raise AssertionError("Persisted Retry-After must suppress a repeat request.")
+
+        _, second = self.run_scan(MustNotRetryFetcher, {
+            "catalog_cache_ttl_hours": 0,
+            "catalog_max_requests_per_source": 60,
+            "catalog_request_delay_ms": 0,
+            "catalog_request_timeout_seconds": 5,
+        })
+        self.assertEqual(second[0]["requests"], 0)
+        self.assertGreater(second[0]["cached_errors"], 0)
+        self.assertTrue(second[0]["rate_limited"])
 
     def test_catalog_results_and_report_are_checkpoints_not_download_candidates(self):
         class FakeFetcher:
@@ -1302,7 +1716,9 @@ class CatalogDiscoveryTests(unittest.TestCase):
         report_path = next(self.reports.glob("catalog_discovery_*.json"))
         report = json.loads(report_path.read_text(encoding="utf-8"))
 
-        self.assertEqual(index["entries"], [])
+        self.assertEqual(len(index["entries"]), 1)
+        self.assertEqual(index["entries"][0]["match_classification"], "no_match")
+        self.assertEqual(index["entries"][0]["status"], "historical_unconfirmed")
         self.assertEqual(report["catalog_stale_single_word_related_records_pruned_this_scan"], 1)
 
     def test_report_separates_current_scan_matches_from_saved_index_coverage(self):
@@ -1341,10 +1757,13 @@ class CatalogDiscoveryTests(unittest.TestCase):
         report = json.loads(report_path.read_text(encoding="utf-8"))
 
         self.assertEqual(report["wishlist_matched"], 0)
-        self.assertEqual(report["catalog_unique_wishlist_entries_in_saved_index"], 1)
-        self.assertEqual(report["wishlist_matched_keys_in_saved_index"], [red_key])
-        self.assertEqual(report["wishlist_unmatched_count_in_saved_index"], 1)
-        self.assertIn("may not have been revisited", report["saved_index_coverage_note"])
+        self.assertEqual(report["catalog_unique_wishlist_entries_in_saved_index"], 0)
+        self.assertEqual(report["wishlist_matched_keys_in_saved_index"], [])
+        self.assertEqual(report["wishlist_unmatched_count_in_saved_index"], 2)
+        self.assertIn("reprocessed", report["saved_index_coverage_note"])
+        preserved_index = json.loads((self.data / "catalog_index.json").read_text(encoding="utf-8"))
+        self.assertEqual(len(preserved_index["entries"]), 1)
+        self.assertEqual(preserved_index["entries"][0]["verification_state"], "historical_unconfirmed")
 
     def test_report_separates_unique_wishlist_entries_from_exact_page_references(self):
         self.wishlist = self.wishlist[:1]

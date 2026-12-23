@@ -21,9 +21,6 @@ from typing import Any
 FREE_DEFAULTS = {
     "free_discovery_engine": "catalog_first",
     "catalog_cache_ttl_hours": 24,
-    "catalog_max_wp_pages": 5,
-    "catalog_max_sitemap_files": 8,
-    "catalog_max_index_pages": 8,
     "catalog_max_requests_per_source": 60,
     "catalog_max_leads_per_source": 500,
     "catalog_request_delay_ms": 250,
@@ -291,6 +288,6 @@ def install(core: Any) -> None:
         return
     core.scan_sources = lambda config: run_free_scan(core, config)
     core.extract_zip_safely = extract_zip_safely
-    core.VERSION = "1.4.16"
-    core.USER_AGENT = "NUGE-Collection-Tool/1.4.16 (+local library manager)"
+    core.VERSION = "1.4.17"
+    core.USER_AGENT = "NUGE-Collection-Tool/1.4.17 (+local library manager)"
     core._nuge_free_mode_installed = True
