@@ -808,8 +808,9 @@ def classify_catalog_page(
     # Words that are part of the selected wishlist title (e.g. "Yellow" in
     # Pokemon Yellow or "Radical" in Pokemon Radical Red) are not variant
     # markers. Keeping them here caused exact pages to be mislabeled as hacks.
+    chosen_alias_tokens = set(_normalized_tokens(core, chosen["alias"]))
     extra_variant_markers = sorted(
-        (set(global_markers) | set(chosen["markers"])) - alias_tokens
+        (set(global_markers) | set(chosen["markers"])) - chosen_alias_tokens
     )
     page_type = _classify_page_type(core, page_url, label, extra_variant_markers)
     identity_relation = (
