@@ -1,6 +1,6 @@
 NUGE COLLECTION TOOL — LIGHTWEIGHT EDITION
 =========================================
-Version: 1.4.7
+Version: 1.4.8
 Build date: 2026-12-22
 Runtime: Python 3.11+ standard library only
 Interface: Interactive Windows terminal menu
@@ -315,3 +315,24 @@ V1.4.7 — TITLE NORMALIZATION FIX
 
 Validation target:
 - Python 3.12 compilation and the complete unittest suite must pass in CI.
+
+
+V1.4.8 — NO-MATCH AUDIT AND TITLE IDENTITY FIXES
+-------------------------------------------------
+- Add per-source counts for unique page URLs whose extracted title/slug was
+  classified as no_match. Save up to 20 closest title-overlap samples per source
+  in the JSON scan report only; do not add them to the persistent catalog index.
+- Include each sample's page title, safe page URL, adapter, candidate platform,
+  candidate wishlist title/key, matched tokens, and a bounded overlap score.
+- Correct narrow official catalog forms for Pokémon Yellow's full subtitle,
+  Pokémon Diamond Original, Majora's Mask 3D title-sort formatting, Yoshi's Island:
+  Super Mario Advance 3, Donkey Kong Country 2/3 subtitles, and Final Fantasy VI-J.
+- Preserve conservative decisions for variants, modified editions, split parts,
+  platform mismatches, guides, and supporting references.
+- No catalog index/cache schema, request-budget, or download-authorization change.
+  Cache and index can be reused; the next scan reclassifies cached metadata.
+
+Validation target:
+- Python 3.12 compilation and the complete unittest suite must pass in CI.
+- Regression fixtures verify the official title forms, non-exact edition cases,
+  and bounded report-only no_match samples.
