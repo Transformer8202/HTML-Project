@@ -1559,6 +1559,15 @@ class CatalogScanner:
             f"{source.get('id', '')}\0{key}\0{page_url}".encode("utf-8")
         ).hexdigest()[:20]
         existing = self.index_entries.get(record_id)
+        # A canonical URL may be emitted by several adapters with different
+        # snippets. If any adapter identifies it as a guide/cheat page, do not
+        # let a later title-only slug result downgrade that page to a game listing.
+        preserve_supporting_page = (
+            isinstance(existing, dict)
+            and existing.get("match_classification") == "supporting"
+        )
+        if preserve_supporting_page or category == "supporting":
+            category = "supporting"
         now_iso = self.core.now_iso()
         status_by_category = {
             "exact": "catalog_only",
@@ -1589,7 +1598,11 @@ class CatalogScanner:
             "page_url": page_url,
             "page_urls": [page_url],
             "page_title": str(title or "")[:240],
-            "page_type": classification.get("page_type", "unknown"),
+            "page_type": (
+                "cheats_or_guide"
+                if preserve_supporting_page
+                else classification.get("page_type", "unknown")
+            ),
             "match_classification": category,
             "underlying_classification": classification.get("underlying_classification", category),
             "match_relationship": {
