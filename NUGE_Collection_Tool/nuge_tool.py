@@ -3191,14 +3191,38 @@ def add_wishlist_title() -> None:
 
 def menu(config: dict[str, Any]) -> None:
     while True:
-        root = library_root(config)
-        candidates = load_json(DISCOVERIES_PATH, {"candidates": []}).get("candidates", [])
-        pending = sum(1 for c in candidates if c.get("status") == "discovered" and c.get("confidence", 0) >= 85 and c.get("distribution_type") in AUTO_DISTRIBUTABLE_TYPES)
+        root_display = str(config.get("library_dir", "(not configured)"))
+        wishlist_display = "unavailable"
+        pending = 0
+        try:
+            root_display = str(library_root(config))
+            candidates_state = load_json(DISCOVERIES_PATH, {"candidates": []})
+            candidates = (
+                candidates_state.get("candidates", [])
+                if isinstance(candidates_state, dict) else []
+            )
+            if not isinstance(candidates, list):
+                candidates = []
+            pending = sum(
+                1 for candidate in candidates
+                if isinstance(candidate, dict)
+                and candidate.get("status") == "discovered"
+                and candidate.get("confidence", 0) >= 85
+                and candidate.get("distribution_type") in AUTO_DISTRIBUTABLE_TYPES
+            )
+            wishlist_display = str(len(load_wishlist()))
+        except KeyboardInterrupt:
+            raise
+        except Exception as exc:
+            print(
+                f"Status summary unavailable: {type(exc).__name__}: {exc}. "
+                "You can still select Exit or try an unaffected menu action."
+            )
         print("\n" + "=" * 58)
         print(" NUGE COLLECTION TOOL")
         print("=" * 58)
-        print(f"Wishlist: {len(load_wishlist())} games | Pending: {pending}")
-        print(f"Library: {root}")
+        print(f"Wishlist: {wishlist_display} games | Pending: {pending}")
+        print(f"Library: {root_display}")
         print("\n  1. Add an authorized source")
         print("  2. Discover wishlist matches")
         print("  3. Download, validate and organize batch")
