@@ -1271,6 +1271,8 @@ class CatalogDiscoveryTests(unittest.TestCase):
                 b"User-agent: *\n"
                 b"Disallow: /private/\n"
                 b"Allow: /private/visible/\n"
+                b"Disallow: /pokemon-blue/\n"
+                b"Allow: /pokemon-blue/\n"
                 b"Sitemap: https://example.test/sitemap.xml\n"
                 b"User-agent: OtherBot\n"
                 b"Disallow: /\n"
@@ -1283,6 +1285,8 @@ class CatalogDiscoveryTests(unittest.TestCase):
             [
                 {"directive": "disallow", "path": "/private/"},
                 {"directive": "allow", "path": "/private/visible/"},
+                {"directive": "disallow", "path": "/pokemon-blue/"},
+                {"directive": "allow", "path": "/pokemon-blue/"},
             ],
         )
         self.assertFalse(catalog._robots_url_allowed(
@@ -1313,7 +1317,7 @@ class CatalogDiscoveryTests(unittest.TestCase):
                     xml = (
                         "<urlset>"
                         "<url><loc>https://example.test/private/pokemon-red/</loc></url>"
-                        "<url><loc>https://example.test/private/visible/pokemon-blue/</loc></url>"
+                        "<url><loc>https://example.test/pokemon-blue/</loc></url>"
                         "</urlset>"
                     ).encode()
                     return CatalogDiscoveryTests.result(url, "application/xml", xml)
