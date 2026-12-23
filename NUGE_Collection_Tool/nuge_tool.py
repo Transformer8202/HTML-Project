@@ -1922,9 +1922,30 @@ def save_manifest(root: Path, manifest: dict[str, Any]) -> None:
 
 def existing_hashes(root: Path, manifest: dict[str, Any]) -> dict[str, str]:
     hashes: dict[str, str] = {}
+    try:
+        resolved_root = root.resolve()
+    except OSError:
+        resolved_root = root.absolute()
     for entry in manifest.get("entries", []):
-        if isinstance(entry, dict) and entry.get("sha256") and entry.get("relative_path"):
-            hashes[str(entry["sha256"])] = str(entry["relative_path"])
+        if not isinstance(entry, dict) or not entry.get("sha256") or not entry.get("relative_path"):
+            continue
+        try:
+            relative = Path(str(entry["relative_path"]))
+            if relative.is_absolute() or any(part in {"..", ""} for part in relative.parts):
+                continue
+            candidate = (root / relative).resolve(strict=True)
+            if resolved_root not in candidate.parents or not candidate.is_file():
+                continue
+            if candidate.suffix.casefold() not in ROM_PLATFORM:
+                continue
+            actual_digest = sha256_file(candidate)
+            if actual_digest.casefold() == str(entry["sha256"]).casefold():
+                hashes[actual_digest] = str(candidate.relative_to(resolved_root))
+        except (OSError, ValueError, RuntimeError):
+            # Stale, missing, outside-root, or unhashable manifest paths do not
+            # reserve a digest. The library walk below independently verifies
+            # files that still exist.
+            continue
     if root.exists():
         for path in root.rglob("*"):
             if not path.is_file() or path.name == MANIFEST_NAME or any(p.startswith(".") for p in path.relative_to(root).parts):
