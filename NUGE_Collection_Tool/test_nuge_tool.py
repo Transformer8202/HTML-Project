@@ -256,6 +256,21 @@ class PersistenceHardeningTests(unittest.TestCase):
             self.assertEqual(path.read_bytes(), corrupt)
             self.assertEqual(backup.read_bytes(), backup_before)
 
+    def test_load_json_rejects_invalid_encoding_even_when_backup_exists(self):
+        with tempfile.TemporaryDirectory() as d:
+            path = Path(d) / "state.json"
+            path.write_bytes(b"\\xff\\xfe\\x80")
+            backup = path.with_suffix(path.suffix + ".bak")
+            backup.write_text('{"known_good": true}', encoding="utf-8")
+            before = backup.read_bytes()
+            with self.assertRaises(tool.DataIntegrityError):
+                tool.load_json(path, {})
+            self.assertEqual(path.read_bytes(), b"\\xff\\xfe\\x80")
+            self.assertEqual(backup.read_bytes(), before)
+            evidence = list(Path(d).glob("state.json.corrupt-*"))
+            self.assertTrue(evidence)
+            self.assertEqual(evidence[0].read_bytes(), b"\\xff\\xfe\\x80")
+
     def test_load_json_accepts_utf8_bom(self):
         with tempfile.TemporaryDirectory() as d:
             path = Path(d) / "state.json"
@@ -1367,7 +1382,7 @@ class SafeFetcherCompletenessTests(unittest.TestCase):
             fetcher = tool.SafeFetcher(timeout=5, allow_nonstandard_ports=True)
             with self.assertRaises(tool.SafeNetworkError):
                 fetcher.fetch_bytes(base + "/short", 1024)
-            with self.assertRaises(Exception):
+            with self.assertRaises(tool.SafeNetworkError):
                 fetcher.fetch_bytes(base + "/chunked", 1024)
             exact = fetcher.fetch_bytes(base + "/exact", 1024)
             self.assertEqual(exact.data, b"exact")
@@ -1377,7 +1392,7 @@ class SafeFetcherCompletenessTests(unittest.TestCase):
                 with self.assertRaises(tool.SafeNetworkError):
                     fetcher.fetch_to_path(base + "/short", destination, 1024)
                 self.assertFalse(destination.exists())
-                with self.assertRaises(Exception):
+                with self.assertRaises(tool.SafeNetworkError):
                     fetcher.fetch_to_path(base + "/chunked", destination, 1024)
                 self.assertFalse(destination.exists())
                 complete = fetcher.fetch_to_path(base + "/exact", destination, 1024)
