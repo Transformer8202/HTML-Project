@@ -155,8 +155,13 @@ def _normalized_tokens(core: Any, value: str) -> list[str]:
                     break
 
     # Normalize catalog library-sort title forms such as "Legend of Zelda, The".
+    # Do not rotate a canonical title that already starts with "The" and has
+    # another "The" as the subtitle opener (e.g. "The Wind Waker").
     for index in range(max(0, len(tokens) - 3)):
-        if tokens[index:index + 4] == ["legend", "of", "zelda", "the"]:
+        if (
+            tokens[index:index + 4] == ["legend", "of", "zelda", "the"]
+            and (index == 0 or tokens[index - 1] != "the")
+        ):
             tokens = (
                 tokens[:index]
                 + ["the", "legend", "of", "zelda"]
