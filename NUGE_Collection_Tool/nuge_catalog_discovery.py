@@ -1525,6 +1525,13 @@ class CatalogScanner:
                     "candidate_wishlist_titles": [
                         str(value)[:160] for value in classification.get("candidates", [])[:5]
                     ],
+                    "candidate_wishlist_entries": [
+                        {
+                            "title": str(item.get("title", ""))[:160],
+                            "platform": str(item.get("platform", ""))[:80],
+                        }
+                        for item in candidate_wishlist[:5]
+                    ],
                     "candidate_platform": str(classification.get("candidate_platform", ""))[:80],
                     "adapter": adapter,
                 })
