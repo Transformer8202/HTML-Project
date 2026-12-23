@@ -121,11 +121,11 @@ class CatalogDiscoveryTests(unittest.TestCase):
             final_url="https://example.test/robots.txt",
             headers={"content-type": "text/plain"},
             data=(
-                b"User-agent: *\\n"
-                b"Disallow: /private\\n"
-                b"Allow: /private/public\\n"
-                b"Disallow: /tmp/*\\n"
-                b"Sitemap: https://example.test/sitemap.xml\\n"
+                b"User-agent: *" + bytes([10])
+                + b"Disallow: /private" + bytes([10])
+                + b"Allow: /private/public" + bytes([10])
+                + b"Disallow: /tmp/*" + bytes([10])
+                + b"Sitemap: https://example.test/sitemap.xml" + bytes([10])
             ),
         )
         policy = catalog._parse_robots(result)
