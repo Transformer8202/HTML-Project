@@ -100,8 +100,8 @@ class FreeModeTests(unittest.TestCase):
             dummy = DummyCore()
             with patch.object(free_mode, "scan_catalog_sources", return_value=(0, [])) as catalog_scan:
                 free_mode.install(dummy)
-                self.assertEqual(dummy.VERSION, "1.4.8")
-                self.assertIn("1.4.8", dummy.USER_AGENT)
+                self.assertEqual(dummy.VERSION, "1.4.9")
+                self.assertIn("1.4.9", dummy.USER_AGENT)
                 self.assertIs(dummy.extract_zip_safely, free_mode.extract_zip_safely)
                 self.assertTrue(dummy._nuge_free_mode_installed)
                 self.assertEqual(dummy.scan_sources({}), (0, []))
