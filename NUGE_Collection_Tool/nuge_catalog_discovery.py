@@ -1091,6 +1091,9 @@ class CatalogScanner:
         self.sitemap_frontiers = self.cache_state.get("sitemap_frontiers", {})
         if not isinstance(self.sitemap_frontiers, dict):
             self.sitemap_frontiers = {}
+        self.wordpress_frontiers = self.cache_state.get("wordpress_frontiers", {})
+        if not isinstance(self.wordpress_frontiers, dict):
+            self.wordpress_frontiers = {}
         self.index_state = core.load_json(self.index_path, {"schema": INDEX_SCHEMA, "entries": []})
         if not isinstance(self.index_state, dict) or not isinstance(self.index_state.get("entries"), list):
             self.index_state = {"schema": INDEX_SCHEMA, "entries": []}
@@ -1181,6 +1184,7 @@ class CatalogScanner:
             "failures": self.failure_cache,
             "frontiers": self.frontiers,
             "sitemap_frontiers": self.sitemap_frontiers,
+            "wordpress_frontiers": self.wordpress_frontiers,
         })
         self.cache_updates_since_checkpoint = 0
 
@@ -1641,8 +1645,12 @@ class CatalogScanner:
         summary: dict[str, Any],
     ) -> bool:
         endpoint = urllib.parse.urljoin(origin, "wp-json/wp/v2/posts")
+        frontier_key = str(source.get("id") or summary["root_host"])
+        try:
+            page = max(1, min(int(self.wordpress_frontiers.get(frontier_key, 1)), 1_000_000))
+        except (TypeError, ValueError, OverflowError):
+            page = 1
         any_success = False
-        page = 1
         while True:
             query = urllib.parse.urlencode({
                 "per_page": "100",
@@ -1658,11 +1666,11 @@ class CatalogScanner:
             if payload is None:
                 if outcome == "budget":
                     summary["request_budget_reached"] = True
+                if outcome not in {"robots_disallowed"} and not summary["access_blocked_http_status"]:
+                    self.wordpress_frontiers[frontier_key] = page
                 if page == 1:
                     summary["wordpress_status"] = "unavailable"
                 else:
-                    # A later-page failure means the REST index may be incomplete;
-                    # try sitemap/feed/HTML adapters rather than treating it as done.
                     summary["wordpress_pages_truncated"] = True
                 break
             any_success = True
@@ -1676,117 +1684,15 @@ class CatalogScanner:
                 )
             total_pages = max(1, int(payload.get("total_pages", 1)))
             if page >= total_pages:
+                self.wordpress_frontiers.pop(frontier_key, None)
                 break
             page += 1
+            # Persist the continuation as soon as a page has been processed.
+            # If the next request hits the budget or a temporary failure, the
+            # following scan resumes here even after the metadata cache expires.
+            self.wordpress_frontiers[frontier_key] = page
+        summary["wordpress_frontier_pending"] = self.wordpress_frontiers.get(frontier_key)
         return any_success
-
-    def _sitemaps(
-        self,
-        source: dict[str, Any],
-        wishlist: list[dict[str, Any]],
-        origin: str,
-        summary: dict[str, Any],
-    ) -> bool:
-        robots_url = urllib.parse.urljoin(origin, "robots.txt")
-        robots = summary.get("_robots_policy")
-        if summary["access_blocked_http_status"] or summary["rate_limited"]:
-            return False
-        sitemap_urls = []
-        if isinstance(robots, dict):
-            for raw in robots.get("sitemaps", []):
-                absolute = urllib.parse.urljoin(robots_url, str(raw))
-                if _same_host_url(absolute, summary["root_host"], self.core) and absolute not in sitemap_urls:
-                    sitemap_urls.append(absolute)
-        if not sitemap_urls:
-            sitemap_urls.append(urllib.parse.urljoin(origin, "sitemap.xml"))
-
-        frontier_key = str(source.get("id") or summary["root_host"])
-        saved_maps = [
-            _canonical_page_url(url)
-            for url in self.sitemap_frontiers.get(frontier_key, [])
-            if isinstance(url, str) and _same_host_url(url, summary["root_host"], self.core)
-        ]
-        page_urls: list[str] = []
-        seen_page_urls: set[str] = set()
-        visited_maps: set[str] = set()
-        map_queue = deque(dict.fromkeys([
-            *saved_maps,
-            *(_canonical_page_url(url) for url in sitemap_urls),
-        ]))
-        queued_maps = set(map_queue)
-        pending_maps: list[str] = []
-        while map_queue:
-            sitemap_url = map_queue.popleft()
-            queued_maps.discard(sitemap_url)
-            if sitemap_url in visited_maps:
-                continue
-            visited_maps.add(sitemap_url)
-            payload, outcome = self._fetch_parsed(
-                sitemap_url, "sitemap_xml_v2",
-                lambda result: _parse_sitemap(result, self.core),
-                summary, summary["root_host"],
-            )
-            if not payload:
-                if outcome == "budget":
-                    summary["request_budget_reached"] = True
-                    pending_maps.append(sitemap_url)
-                    continue
-                if outcome not in {"robots_disallowed"}:
-                    pending_maps.append(sitemap_url)
-                if summary["access_blocked_http_status"] or summary["rate_limited"]:
-                    pending_maps.extend(map_queue)
-                    break
-                continue
-            summary["sitemap_files_examined"] += 1
-            urls = payload.get("urls", [])
-            if payload.get("kind") == "sitemapindex":
-                child_maps = []
-                for raw in urls:
-                    absolute = urllib.parse.urljoin(sitemap_url, str(raw))
-                    if not _same_host_url(absolute, summary["root_host"], self.core):
-                        summary["external_urls_skipped"] += 1
-                        continue
-                    child_maps.append(_canonical_page_url(absolute))
-                child_maps.sort(key=lambda item: (
-                    0 if set(self.core.normalize_text(urllib.parse.urlsplit(item).path).split()) & {"post", "game", "rom", "product"} else 1,
-                    item,
-                ))
-                for child in child_maps:
-                    if child not in visited_maps and child not in queued_maps:
-                        queued_maps.add(child)
-                        map_queue.append(child)
-            else:
-                for raw in urls:
-                    absolute = urllib.parse.urljoin(sitemap_url, str(raw))
-                    if _same_host_url(absolute, summary["root_host"], self.core):
-                        canonical = _canonical_page_url(absolute)
-                        if canonical not in seen_page_urls:
-                            seen_page_urls.add(canonical)
-                            page_urls.append(canonical)
-                    else:
-                        summary["external_urls_skipped"] += 1
-        self.sitemap_frontiers[frontier_key] = list(dict.fromkeys(pending_maps))[:5000]
-        summary["sitemap_frontier_pending"] = len(self.sitemap_frontiers[frontier_key])
-        if not self.sitemap_frontiers[frontier_key]:
-            self.sitemap_frontiers.pop(frontier_key, None)
-        summary["sitemap_page_urls_seen"] += len(page_urls)
-        matched = False
-        for page_url in page_urls:
-            if len(summary["catalog_record_ids"]) >= self.max_leads * 3:
-                summary["lead_limit_reached"] = True
-                break
-            path = urllib.parse.unquote(urllib.parse.urlsplit(page_url).path)
-            suffix = Path(path).suffix.casefold()
-            if suffix in self.core.DOWNLOAD_EXTENSIONS or suffix in self.core.PATCH_EXTENSIONS:
-                continue
-            matched = self._match_record(
-                source, wishlist, path, page_url,
-                "URL slug extracted from a same-host sitemap.", "sitemap_slug", summary,
-            ) or matched
-            if summary["matches"] >= self.max_leads:
-                summary["lead_limit_reached"] = True
-                break
-        return matched
 
     def _feed(
         self,
