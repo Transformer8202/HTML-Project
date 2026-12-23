@@ -6,7 +6,6 @@ NUGE COLLECTION TOOL v1.4.17 UPDATE
    - nuge_tool.py
    - nuge_free_mode.py
    - nuge_catalog_discovery.py
-   - ai_discovery.py (only needed when using optional paid AI mode)
 3. Optional documentation/test files to update:
    - README.txt
    - BUILD_INFO.txt
@@ -16,9 +15,10 @@ NUGE COLLECTION TOOL v1.4.17 UPDATE
 4. Do NOT delete, replace, or reset config.json or the data folder. Keep your
    saved sources, wishlist, discovery history, catalog index/cache, reports,
    and library settings.
-5. Keep E:\ROM_Downloader\NUGE_Game_Wishlist.json in place.
+5. Keep E:\ROM_Downloader\NUGE_Game_Wishlist.json in place as the one-time import source. The managed data/wishlist.json becomes authoritative after first initialization; edits/removals are no longer re-merged from the external file at every launch.
 6. Launch Run_NUGE_Collection_Tool.bat and confirm the header reports v1.4.17.
 7. Launch the tool and review the new scan status/coverage notes. No cache or index reset is needed; old records are preserved as historical/unconfirmed until rechecked.
+8. The default free launcher does not call ai_discovery.py. That file remains for legacy/reference and tests; do not install or configure it for the free scanner.
 
 WHAT CHANGED
 ------------
