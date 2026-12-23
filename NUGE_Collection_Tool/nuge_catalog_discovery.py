@@ -749,6 +749,8 @@ class CatalogScanner:
         # This avoids rewriting a potentially large JSON index for every matched page.
         self.index_checkpoint_interval = 50
         self.index_updates_since_checkpoint = 0
+        self.cache_checkpoint_interval = 10
+        self.cache_updates_since_checkpoint = 0
 
     def _make_fetcher(self, root_host: str) -> Any:
         parent = self.core.SafeFetcher
@@ -787,6 +789,7 @@ class CatalogScanner:
             "updated_at": self.core.now_iso(),
             "entries": self.cache,
         })
+        self.cache_updates_since_checkpoint = 0
 
     def _save_index(self) -> None:
         self.core.atomic_json(self.index_path, {
@@ -835,7 +838,9 @@ class CatalogScanner:
                 "fetched_at": now,
                 "payload": payload,
             }
-            self._save_cache()
+            self.cache_updates_since_checkpoint += 1
+            if self.cache_updates_since_checkpoint >= self.cache_checkpoint_interval:
+                self._save_cache()
             return payload, "network"
         except Exception as exc:
             detail = f"{type(exc).__name__}: {exc}"
