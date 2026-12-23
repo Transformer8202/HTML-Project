@@ -109,7 +109,7 @@ SAFE_PREFIX_TOKENS = {
     "version", "the", "usa", "us", "europe", "eur", "eu", "japan", "jpn",
     "world", "region", "gba", "gbc", "gb", "nds", "ds", "dsi", "3ds", "n64",
     "snes", "nes", "wii", "wiiu", "switch", "gameboy", "advance", "color",
-    "cube", "super", "entertainment", "system", "famicom", "sfc",
+    "cube", "entertainment", "system", "famicom", "sfc",
     "boy", "gamecube", "playstation", "add", "on",
 }
 SAFE_SUFFIX_TOKENS = {
@@ -299,16 +299,26 @@ def _identity_suffix_tokens(tokens: list[str], *, is_url: bool) -> list[str]:
             skip_version_number = False
             continue
         skip_version_number = False
-        if is_url and token.isdigit():
-            continue
+        # Numeric tokens after a matched title are identity-bearing by default.
+        # Prefix IDs are already removed before title matching in _field_identity().
         result.append(token)
     return result
 
 
-def _http_access_denial_status(detail: str) -> int | None:
-    """Return explicit HTTP authentication/authorization denial codes."""
-    match = re.search(r"\bHTTP\s+(401|403)\b", str(detail), flags=re.IGNORECASE)
+def _http_status_code(detail: str) -> int | None:
+    """Extract an HTTP status from safe fetcher diagnostic text."""
+    match = re.search(r"\bHTTP\s+(\d{3})\b", str(detail), flags=re.IGNORECASE)
     return int(match.group(1)) if match else None
+
+
+def _http_access_denial_status(detail: str) -> int | None:
+    status = _http_status_code(detail)
+    return status if status in {401, 403} else None
+
+
+def _retry_after_value(detail: str) -> str:
+    match = re.search(r"\bRetry-After:\s*([^;\r\n]+)", str(detail), flags=re.IGNORECASE)
+    return match.group(1).strip() if match else ""
 
 
 def _reliable_catalog_label(value: str) -> str:
@@ -783,11 +793,11 @@ def classify_catalog_page(
             }
 
     chosen = unique[0]
-    # Words that are part of the selected wishlist title (e.g. "Yellow" in
-    # Pokemon Yellow or "Radical" in Pokemon Radical Red) are not variant
-    # markers. Keeping them here caused exact pages to be mislabeled as hacks.
+    # Use the selected candidate's alias, never the alias left over from the
+    # final wishlist iteration. This keeps classification independent of order.
+    chosen_alias_tokens = set(_normalized_tokens(core, chosen["alias"]))
     extra_variant_markers = sorted(
-        (set(global_markers) | set(chosen["markers"])) - alias_tokens
+        (set(global_markers) | set(chosen["markers"])) - chosen_alias_tokens
     )
     page_type = _classify_page_type(core, page_url, label, extra_variant_markers)
     identity_relation = (
@@ -846,14 +856,88 @@ def _xml_text(element: ET.Element, names: set[str]) -> str:
 
 
 def _parse_robots(result: Any) -> dict[str, Any]:
-    body = (result.data or b"").decode("utf-8", errors="replace")
-    values = []
-    for line in body.splitlines():
-        if line.strip().casefold().startswith("sitemap:"):
-            value = line.split(":", 1)[1].strip()
+    """Parse sitemap declarations and User-agent access-rule groups."""
+    body = (result.data or b"").decode("utf-8-sig", errors="replace")
+    sitemaps: list[str] = []
+    groups: list[dict[str, Any]] = []
+    agents: list[str] = []
+    rules: list[dict[str, str]] = []
+
+    def finish_group() -> None:
+        nonlocal agents, rules
+        if agents:
+            groups.append({"agents": list(agents), "rules": list(rules)})
+        agents, rules = [], []
+
+    for raw_line in body.splitlines():
+        line = raw_line.split("#", 1)[0].strip()
+        if not line:
+            if agents and rules:
+                finish_group()
+            continue
+        key, separator, raw_value = line.partition(":")
+        if not separator:
+            continue
+        key, value = key.strip().casefold(), raw_value.strip()
+        if key == "sitemap":
             if value:
-                values.append(value)
-    return {"sitemaps": values}
+                sitemaps.append(value)
+        elif key == "user-agent":
+            if rules:
+                finish_group()
+            if value:
+                agents.append(value.casefold())
+        elif key in {"allow", "disallow"} and agents and value:
+            rules.append({"directive": key, "path": value})
+    finish_group()
+    return {"sitemaps": list(dict.fromkeys(sitemaps)), "groups": groups}
+
+
+def _robots_allows(url: str, robots: dict[str, Any] | None, user_agent: str) -> bool:
+    """Apply matching robots rules; longest match wins and Allow wins ties."""
+    if not isinstance(robots, dict) or not isinstance(robots.get("groups"), list):
+        return True
+    product = str(user_agent or "NUGE").split("/", 1)[0].split(" ", 1)[0].casefold()
+    matching: list[tuple[int, list[dict[str, str]]]] = []
+    for group in robots["groups"]:
+        if not isinstance(group, dict) or not isinstance(group.get("agents"), list):
+            continue
+        agents = group["agents"]
+        specificity = max(
+            (len(agent) for agent in agents
+             if isinstance(agent, str) and agent != "*" and agent in product),
+            default=0,
+        )
+        if specificity or "*" in agents:
+            matching.append((specificity, group.get("rules", [])))
+    if not matching:
+        return True
+    best_specificity = max(item[0] for item in matching)
+    selected = [
+        rule for specificity, rules in matching if specificity == best_specificity
+        for rule in rules if isinstance(rule, dict)
+    ]
+    parsed = urllib.parse.urlsplit(url)
+    target = parsed.path or "/"
+    if parsed.query:
+        target += "?" + parsed.query
+    matches: list[tuple[int, bool]] = []
+    for rule in selected:
+        value = str(rule.get("path", ""))
+        if not value:
+            continue
+        allow = str(rule.get("directive", "")).casefold() == "allow"
+        anchored = value.endswith("$")
+        if anchored:
+            value = value[:-1]
+        regex = "^" + re.escape(value).replace(r"\*", ".*")
+        regex += "$" if anchored else ".*"
+        if re.match(regex, target):
+            matches.append((len(value.replace("*", "")), allow))
+    if not matches:
+        return True
+    longest = max(length for length, _ in matches)
+    return any(allowed for length, allowed in matches if length == longest)
 
 
 def _parse_sitemap(result: Any, core: Any) -> dict[str, Any]:
@@ -1029,6 +1113,9 @@ class CatalogScanner:
             if isinstance(item, dict) and item.get("id") and raw_schema >= INDEX_SCHEMA
         }
         self.cache_ttl_seconds = self._setting("catalog_cache_ttl_hours", 24, 0, 720) * 3600
+        self.failure_cache_ttl_seconds = self._setting(
+            "catalog_failure_cache_ttl_minutes", 60, 0, 10080,
+        ) * 60
         # Adapters run to index exhaustion; only the shared request budget is a
         # traversal bound. Cached pages can still be inspected after it is hit.
         self.max_requests = self._setting("catalog_max_requests_per_source", 60, 1, 150)
@@ -1099,18 +1186,50 @@ class CatalogScanner:
         summary: dict[str, Any],
         root_host: str,
     ) -> tuple[dict[str, Any] | None, str]:
+        robots = summary.get("_robots_payload")
+        robots_url = urllib.parse.urljoin(_origin(url), "robots.txt")
+        if parser_name != "robots_sitemaps_v3" and not _robots_allows(
+            url, robots if isinstance(robots, dict) else None, str(self.core.USER_AGENT),
+        ):
+            summary["robots_disallowed_urls_skipped"] += 1
+            return None, "robots_disallowed"
+
         cache_entry = self.cache.get(url)
         now = time.time()
+        fetched_at = _cache_fetched_at(cache_entry)
         if (
             self.cache_ttl_seconds > 0
             and isinstance(cache_entry, dict)
             and cache_entry.get("parser") == parser_name
             and isinstance(cache_entry.get("payload"), dict)
-            and 0 < _cache_fetched_at(cache_entry) <= now + 300
-            and now - _cache_fetched_at(cache_entry) <= self.cache_ttl_seconds
+            and 0 < fetched_at <= now + 300
+            and now - fetched_at <= self.cache_ttl_seconds
         ):
             summary["cache_hits"] += 1
+            summary["successful_responses"] += 1
             return cache_entry["payload"], "cache"
+
+        if (
+            self.failure_cache_ttl_seconds > 0
+            and isinstance(cache_entry, dict)
+            and cache_entry.get("parser") == parser_name
+            and isinstance(cache_entry.get("error"), str)
+            and 0 < fetched_at <= now + 300
+            and now - fetched_at <= float(cache_entry.get("failure_ttl_seconds", self.failure_cache_ttl_seconds))
+        ):
+            summary["cached_failures"] += 1
+            detail = str(cache_entry.get("error", "Previously failed endpoint"))
+            status_code = cache_entry.get("http_status")
+            if status_code == 429:
+                summary["rate_limited"] = True
+                summary["retry_after"] = str(cache_entry.get("retry_after", "")) or None
+            elif status_code in {404, 405, 410}:
+                summary["unsupported_endpoints"] += 1
+            elif status_code not in {401, 403}:
+                summary["failed_requests"] += 1
+            if len(summary["errors"]) < 12:
+                summary["errors"].append(f"{self.core.safe_report_url(url)}: cached failure: {detail}")
+            return None, "cached_error"
 
         if summary["requests"] >= self.max_requests:
             summary["request_budget_reached"] = True
@@ -1125,22 +1244,50 @@ class CatalogScanner:
             payload = parser(result)
             if not isinstance(payload, dict):
                 raise ValueError("Catalog adapter returned an invalid payload.")
-            self.cache[url] = {
-                "parser": parser_name,
-                "fetched_at": now,
-                "payload": payload,
-            }
+            summary["successful_responses"] += 1
+            self.cache[url] = {"parser": parser_name, "fetched_at": now, "payload": payload}
             self.cache_updates_since_checkpoint += 1
             if self.cache_updates_since_checkpoint >= self.cache_checkpoint_interval:
                 self._save_cache()
             return payload, "network"
         except Exception as exc:
             detail = f"{type(exc).__name__}: {exc}"
+            status_code = _http_status_code(detail)
             denied_status = _http_access_denial_status(detail)
             if denied_status is not None:
                 summary["access_blocked_http_status"] = denied_status
+            elif status_code == 429:
+                summary["rate_limited"] = True
+                summary["retry_after"] = _retry_after_value(detail) or None
+                summary["failed_requests"] += 1
+            elif status_code in {404, 405, 410}:
+                summary["unsupported_endpoints"] += 1
+            else:
+                summary["failed_requests"] += 1
             if len(summary["errors"]) < 12:
                 summary["errors"].append(f"{self.core.safe_report_url(url)}: {detail}")
+            if denied_status is None:
+                failure_ttl = self.failure_cache_ttl_seconds
+                retry_after = _retry_after_value(detail)
+                if status_code == 429:
+                    try:
+                        failure_ttl = max(1, min(604800, int(float(retry_after)))) if retry_after else 900
+                    except (TypeError, ValueError, OverflowError):
+                        failure_ttl = 900
+                elif status_code in {404, 410}:
+                    failure_ttl = max(failure_ttl, 86400)
+                if failure_ttl > 0:
+                    self.cache[url] = {
+                        "parser": parser_name,
+                        "fetched_at": now,
+                        "error": detail[:500],
+                        "http_status": status_code,
+                        "retry_after": retry_after,
+                        "failure_ttl_seconds": failure_ttl,
+                    }
+                    self.cache_updates_since_checkpoint += 1
+                    if self.cache_updates_since_checkpoint >= self.cache_checkpoint_interval:
+                        self._save_cache()
             return None, "error"
 
     def _prepare_no_match_candidate_index(
@@ -1357,6 +1504,16 @@ class CatalogScanner:
             return False
         if category == "ambiguous":
             summary["ambiguous_records"] += 1
+            if len(summary["ambiguous_examples"]) < 20:
+                summary["ambiguous_examples"].append({
+                    "page_title": str(title or "")[:200],
+                    "page_url": self.core.safe_report_url(page_url),
+                    "candidate_titles": [
+                        str(value)[:160]
+                        for value in classification.get("candidates", [])[:5]
+                    ],
+                    "adapter": adapter,
+                })
             return False
         if (
             require_exact_identity
@@ -1403,6 +1560,8 @@ class CatalogScanner:
         }
         record.update({
             "page_url": page_url,
+            "last_seen_scan_id": str(summary.get("scan_id", "")),
+            "identity_revalidation_status": "confirmed_this_scan",
             "page_urls": [page_url],
             "page_title": str(title or "")[:240],
             "page_type": classification.get("page_type", "unknown"),
@@ -1506,12 +1665,11 @@ class CatalogScanner:
         origin: str,
         summary: dict[str, Any],
     ) -> bool:
-        robots_url = urllib.parse.urljoin(origin, "robots.txt")
-        robots, _ = self._fetch_parsed(robots_url, "robots_sitemaps_v2", _parse_robots, summary, summary["root_host"])
-        if summary["access_blocked_http_status"]:
+        robots = summary.get("_robots_payload")
+        if summary["access_blocked_http_status"] or summary.get("rate_limited"):
             return False
         sitemap_urls = []
-        if robots:
+        if isinstance(robots, dict):
             for raw in robots.get("sitemaps", []):
                 absolute = urllib.parse.urljoin(robots_url, str(raw))
                 if _same_host_url(absolute, summary["root_host"], self.core) and absolute not in sitemap_urls:
@@ -1540,8 +1698,8 @@ class CatalogScanner:
             if not payload:
                 if outcome == "budget":
                     summary["request_budget_reached"] = True
-                    break
-                if summary["access_blocked_http_status"]:
+                    continue
+                if summary["access_blocked_http_status"] or summary.get("rate_limited"):
                     break
                 continue
             summary["sitemap_files_examined"] += 1
@@ -1602,7 +1760,7 @@ class CatalogScanner:
         for suffix in ("feed/", "rss.xml", "feed.xml"):
             url = urllib.parse.urljoin(origin, suffix)
             payload, _ = self._fetch_parsed(url, "rss_atom_v2", lambda result: _parse_feed(result, self.core), summary, summary["root_host"])
-            if summary["access_blocked_http_status"]:
+            if summary["access_blocked_http_status"] or summary.get("rate_limited"):
                 break
             if payload is None:
                 continue
@@ -1694,8 +1852,8 @@ class CatalogScanner:
             if not payload:
                 if outcome == "budget":
                     summary["request_budget_reached"] = True
-                    break
-                if summary["access_blocked_http_status"]:
+                    continue
+                if summary["access_blocked_http_status"] or summary.get("rate_limited"):
                     break
                 continue
 
@@ -1720,14 +1878,21 @@ class CatalogScanner:
         priority += 25 * len(tokens & LOW_VALUE_PATH_TERMS)
         return priority
 
-    def _saved_exact_wishlist_keys(self, wishlist: list[dict[str, Any]]) -> list[str]:
-        """Return exact-title keys already represented in the persistent catalog index."""
+    def _saved_exact_wishlist_keys(
+        self,
+        wishlist: list[dict[str, Any]],
+        active_source_ids: set[str],
+        scan_id: str,
+    ) -> list[str]:
+        """Return exact wishlist keys re-confirmed by an active source this run."""
         current_keys = {self.core.wishlist_entry_key(item) for item in wishlist}
         return sorted({
             str(record.get("wishlist_key", ""))
             for record in self.index_entries.values()
             if isinstance(record, dict)
             and record.get("match_classification") == "exact"
+            and str(record.get("source_id", "")) in active_source_ids
+            and str(record.get("last_seen_scan_id", "")) == scan_id
             and str(record.get("wishlist_key", "")) in current_keys
         })
 
