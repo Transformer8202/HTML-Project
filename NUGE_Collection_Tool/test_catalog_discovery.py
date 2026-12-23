@@ -322,6 +322,92 @@ class CatalogDiscoveryTests(unittest.TestCase):
         )
         self.assertNotEqual(hack["classification"], "exact")
 
+    def test_official_title_subtitles_and_catalog_sort_forms_are_exact(self):
+        wishlist = [
+            {"id": "pokemon-yellow", "title": "Pokemon Yellow", "aliases": [],
+             "platform": "GameBoy", "distribution_type": "unspecified"},
+            {"id": "pokemon-diamond", "title": "Pokemon Diamond", "aliases": [],
+             "platform": "NintendoDS", "distribution_type": "unspecified"},
+            {"id": "majora-3d", "title": "The Legend of Zelda Majora's Mask 3D", "aliases": [],
+             "platform": "Nintendo3DS", "distribution_type": "unspecified"},
+            {"id": "advance-3", "title": "Super Mario Advance 3", "aliases": [],
+             "platform": "GameBoyAdvance", "distribution_type": "unspecified"},
+            {"id": "dkc2", "title": "Donkey Kong Country 2", "aliases": [],
+             "platform": "SNES", "distribution_type": "unspecified"},
+            {"id": "dkc3", "title": "Donkey Kong Country 3", "aliases": [],
+             "platform": "SNES", "distribution_type": "unspecified"},
+            {"id": "ff6", "title": "Final Fantasy VI", "aliases": [],
+             "platform": "SNES", "distribution_type": "unspecified"},
+        ]
+        cases = [
+            (
+                "Pokemon: Yellow Version - Special Pikachu Edition "
+                "Pokemon: Yellow Version - Special Pikachu Edition",
+                "https://example.test/game-boy/pokemon-yellow-version-special-pikachu-edition/",
+                "pokemon-yellow",
+            ),
+            (
+                "Pokemon Diamond Original",
+                "https://example.test/nintendo-ds/pokemon-diamond-original/",
+                "pokemon-diamond",
+            ),
+            (
+                "Legend of Zelda - Majora's Mask 3D, The (v01) "
+                "Legend of Zelda - Majora's Mask 3D, The (v01) ROM",
+                "https://example.test/nintendo-3ds/legend-of-zelda-majoras-mask-3d-the-v01/",
+                "majora-3d",
+            ),
+            (
+                "Yoshi's Island: Super Mario Advance 3",
+                "https://example.test/game-boy-advance/yoshis-island-super-mario-advance-3.html",
+                "advance-3",
+            ),
+            (
+                "Donkey Kong Country 2: Diddy's Kong Quest (USA)",
+                "https://example.test/super-nintendo/donkey-kong-country-2-diddys-kong-quest-usa/",
+                "dkc2",
+            ),
+            (
+                "Donkey Kong Country 3: Dixie Kong's Double Trouble (USA)",
+                "https://example.test/super-nintendo/donkey-kong-country-3-dixie-kongs-double-trouble-usa/",
+                "dkc3",
+            ),
+            (
+                "Final Fantasy VI-J",
+                "https://example.test/super-nintendo/final-fantasy-vi-j/",
+                "ff6",
+            ),
+        ]
+        for title, url, expected_id in cases:
+            with self.subTest(title=title):
+                result = catalog.classify_catalog_page(core, wishlist, title, url)
+                self.assertEqual(result["classification"], "exact")
+                self.assertEqual(result["game"]["id"], expected_id)
+                self.assertEqual(result["platform_status"], "match")
+
+        # Extra modifications and split-disc pages are not silently promoted.
+        for game, title, url in [
+            (
+                wishlist[1], "Pokemon Diamond Sun and Moon",
+                "https://example.test/nintendo-ds/pokemon-diamond-sun-and-moon/",
+            ),
+            (
+                {"id": "lost-age", "title": "Golden Sun The Lost Age", "aliases": [],
+                 "platform": "GameBoyAdvance", "distribution_type": "unspecified"},
+                "Golden Sun: The Lost Age (Color Correction)",
+                "https://example.test/game-boy-advance/golden-sun-the-lost-age-color-correction/",
+            ),
+            (
+                {"id": "wind-waker-hd", "title": "The Legend of Zelda The Wind Waker HD", "aliases": [],
+                 "platform": "WiiU", "distribution_type": "unspecified"},
+                "The Legend of Zelda - The Wind Waker HD (Part 1)",
+                "https://example.test/wii-u/the-legend-of-zelda-the-wind-waker-hd-part-1/",
+            ),
+        ]:
+            with self.subTest(non_exact_title=title):
+                result = catalog.classify_catalog_page(core, [game], title, url)
+                self.assertNotEqual(result["classification"], "exact")
+
     def test_numeric_html_link_badges_cannot_create_franchise_false_matches(self):
         # The Zelda entry is intentionally the broader base title: an add-on
         # URL with numeric-only anchor text must not be attributed to it merely
@@ -916,6 +1002,49 @@ class CatalogDiscoveryTests(unittest.TestCase):
         self.assertEqual(report["catalog_unique_wishlist_entries_matched_this_scan"], 1)
         self.assertEqual(report["catalog_exact_page_references_this_scan"], 2)
         self.assertEqual(report["catalog_references_this_scan"], 2)
+
+    def test_report_counts_no_match_pages_and_keeps_bounded_near_match_samples(self):
+        self.wishlist = self.wishlist[:1]
+
+        class FakeFetcher:
+            def __init__(self, *args, **kwargs):
+                pass
+
+            def fetch_bytes(self, url, limit, accept_html=False):
+                parsed = core.urllib.parse.urlsplit(url)
+                if parsed.path == "/wp-json/wp/v2/posts":
+                    post = [{
+                        "title": {"rendered": "Pokemon LeafGreen"},
+                        "link": "https://example.test/pokemon-leafgreen/",
+                        "slug": "pokemon-leafgreen",
+                    }]
+                    return CatalogDiscoveryTests.result(
+                        url, "application/json", json.dumps(post).encode(),
+                        {"x-wp-totalpages": "1"},
+                    )
+                if parsed.path in {"/robots.txt", "/sitemap.xml", "/feed/", "/rss.xml", "/feed.xml", "/"}:
+                    raise core.SafeNetworkError("fixture endpoint unavailable")
+                raise core.SafeNetworkError("fixture miss")
+
+        _, summaries = self.run_scan(FakeFetcher, {
+            "catalog_cache_ttl_hours": 0,
+            "catalog_max_requests_per_source": 20,
+            "catalog_request_delay_ms": 0,
+            "catalog_request_timeout_seconds": 5,
+        })
+        summary = summaries[0]
+        report_path = next(self.reports.glob("catalog_discovery_*.json"))
+        report = json.loads(report_path.read_text(encoding="utf-8"))
+
+        self.assertEqual(summary["no_match_pages_examined"], 1)
+        self.assertEqual(len(summary["no_match_candidate_samples"]), 1)
+        sample = summary["no_match_candidate_samples"][0]
+        self.assertEqual(sample["page_title"], "Pokemon LeafGreen")
+        self.assertEqual(sample["page_url"], "https://example.test/pokemon-leafgreen/")
+        self.assertEqual(sample["candidate_wishlist_title"], "Pokemon Red")
+        self.assertIn("pokemon", sample["matched_title_tokens"])
+        self.assertEqual(report["catalog_no_match_page_urls_examined_this_scan"], 1)
+        self.assertNotIn(".zip", json.dumps(report).casefold())
 
     def test_html_index_parser_collects_all_links_in_the_bounded_response(self):
         class NeverUseLegacyParser:
