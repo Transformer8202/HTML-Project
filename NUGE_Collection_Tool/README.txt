@@ -1,7 +1,7 @@
 NUGE COLLECTION TOOL — LIGHTWEIGHT EDITION
 =========================================
 
-CURRENT DEFAULT: FREE CATALOG MODE (V1.4.8)
+CURRENT DEFAULT: FREE CATALOG MODE (V1.4.9)
 ---------------------------------------------
 The normal Windows launcher uses a local, standard-library catalog indexer. It
 does not call the OpenAI API, read OPENAI_API_KEY, or require paid credits.
@@ -541,3 +541,19 @@ V1.4.8 — NO-MATCH AUDIT AND TITLE IDENTITY FIXES
   variations, split-part entries, guides, and platform mismatches.
 - No cache/index schema, request-budget, download-authorization, or metadata-only
   boundary changes. Existing cache and catalog index can be reused.
+
+
+V1.4.9 — NO-MATCH AUDIT PERFORMANCE AND INTERRUPT HANDLING
+------------------------------------------------------------
+- Precompute normalized wishlist-title/alias tokens once per scan and use an
+  inverted token index to score only aliases sharing at least one meaningful
+  token with an unmatched page. Existing overlap scoring, candidate ranking,
+  and bounded report samples are preserved.
+- Keep the report-only no-match audit separate from catalog matching and the
+  persistent catalog index. No cache, catalog-index schema, or request-budget
+  changes are made.
+- The Windows launcher now reports Ctrl+C (exit code 130) as an intentional
+  stop instead of displaying the generic tool-error message. Other nonzero
+  exit codes continue to be reported as errors.
+- No wishlist, source, settings, cache, report, discovery, or library reset is
+  required.
