@@ -1151,6 +1151,38 @@ class CatalogDiscoveryTests(unittest.TestCase):
         self.assertEqual(report["summaries"][0]["status"], "access_blocked")
         self.assertEqual(report["summaries"][0]["requests"], 1)
 
+    def test_http_403_from_robots_stops_feed_and_html_fallbacks(self):
+        attempted_paths = []
+
+        class RobotsForbiddenFetcher:
+            def __init__(self, *args, **kwargs):
+                pass
+
+            def fetch_bytes(self, url, limit, accept_html=False):
+                path = core.urllib.parse.urlsplit(url).path
+                attempted_paths.append(path)
+                if path == "/wp-json/wp/v2/posts":
+                    return CatalogDiscoveryTests.result(
+                        url, "application/json", b"[]",
+                        {"x-wp-totalpages": "1"},
+                    )
+                if path == "/robots.txt":
+                    raise core.SafeNetworkError("Server returned HTTP 403 (Forbidden).")
+                raise AssertionError(f"Unexpected request after access denial: {path}")
+
+        _, summaries = self.run_scan(RobotsForbiddenFetcher, {
+            "catalog_cache_ttl_hours": 0,
+            "catalog_max_requests_per_source": 60,
+            "catalog_request_delay_ms": 0,
+            "catalog_request_timeout_seconds": 5,
+        })
+        summary = summaries[0]
+        self.assertEqual(attempted_paths, ["/wp-json/wp/v2/posts", "/robots.txt"])
+        self.assertEqual(summary["requests"], 2)
+        self.assertEqual(summary["status"], "access_blocked")
+        self.assertEqual(summary["access_blocked_http_status"], 403)
+        self.assertIn("HTTP 403", summary["errors"][0])
+
     def test_catalog_results_and_report_are_checkpoints_not_download_candidates(self):
         class FakeFetcher:
             def __init__(self, *args, **kwargs):
