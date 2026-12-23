@@ -730,8 +730,6 @@ class SafeFetcher:
             headers = {k.casefold(): v for k, v in response.getheaders()}
             if response.status in {301, 302, 303, 307, 308}:
                 location = headers.get("location")
-                self._set_deadline_timeout(conn, deadline)
-                response.read(4096)
                 conn.close()
                 if not location:
                     raise SafeNetworkError("Redirect response did not include a Location header.")
@@ -741,8 +739,6 @@ class SafeFetcher:
                 continue
             if response.status != 200:
                 detail = response.reason or "HTTP error"
-                self._set_deadline_timeout(conn, deadline)
-                response.read(4096)
                 conn.close()
                 raise SafeNetworkError(
                     f"Server returned HTTP {response.status} ({detail}).",
@@ -751,8 +747,6 @@ class SafeFetcher:
                 )
             content_type = headers.get("content-type", "").split(";", 1)[0].strip().casefold()
             if not accept_html and content_type in {"text/html", "application/xhtml+xml", "application/json", "application/xml", "text/xml"}:
-                self._set_deadline_timeout(conn, deadline)
-                response.read(4096)
                 conn.close()
                 raise SafeNetworkError(f"Server returned a webpage/data response ({content_type}), not a game file.")
             try:
@@ -765,7 +759,7 @@ class SafeFetcher:
             try:
                 while True:
                     self._set_deadline_timeout(conn, deadline)
-                    chunk = response.read(64 * 1024)
+                    chunk = response.read1(64 * 1024)
                     if not chunk:
                         break
                     total += len(chunk)
@@ -806,8 +800,6 @@ class SafeFetcher:
             headers = {k.casefold(): v for k, v in response.getheaders()}
             if response.status in {301, 302, 303, 307, 308}:
                 location = headers.get("location")
-                self._set_deadline_timeout(conn, deadline)
-                response.read(4096)
                 conn.close()
                 if not location:
                     raise SafeNetworkError("Redirect response did not include a Location header.")
@@ -817,8 +809,6 @@ class SafeFetcher:
                 continue
             if response.status != 200:
                 detail = response.reason or "HTTP error"
-                self._set_deadline_timeout(conn, deadline)
-                response.read(4096)
                 conn.close()
                 raise SafeNetworkError(
                     f"Server returned HTTP {response.status} ({detail}).",
@@ -827,8 +817,6 @@ class SafeFetcher:
                 )
             content_type = headers.get("content-type", "").split(";", 1)[0].strip().casefold()
             if content_type in {"text/html", "application/xhtml+xml", "application/json", "application/xml", "text/xml"}:
-                self._set_deadline_timeout(conn, deadline)
-                response.read(4096)
                 conn.close()
                 raise SafeNetworkError(f"Server returned a webpage/data response ({content_type}), not a game file.")
             try:
@@ -843,7 +831,7 @@ class SafeFetcher:
                 with destination.open("wb") as out:
                     while True:
                         self._set_deadline_timeout(conn, deadline)
-                        chunk = response.read(256 * 1024)
+                        chunk = response.read1(256 * 1024)
                         if not chunk:
                             break
                         total += len(chunk)
