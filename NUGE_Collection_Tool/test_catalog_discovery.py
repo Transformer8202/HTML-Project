@@ -1269,6 +1269,9 @@ class CatalogDiscoveryTests(unittest.TestCase):
             "https://example.test/robots.txt",
             "text/plain",
             (
+                b"User-agent: NUGE-Collection-Tool\n"
+                b"Disallow: /robot-private/\n"
+                b"Allow: /robot-private/public/\n"
                 b"User-agent: *\n"
                 b"Disallow: /private/\n"
                 b"Allow: /private/visible/\n"
@@ -1281,6 +1284,22 @@ class CatalogDiscoveryTests(unittest.TestCase):
         )
         parsed_robots = catalog._parse_robots(robots_result)
         self.assertEqual(parsed_robots["sitemaps"], ["https://example.test/sitemap.xml"])
+        selected_rules = catalog._robots_rules_for_user_agent(
+            parsed_robots, "NUGE-Collection-Tool/1.4.17",
+        )
+        self.assertEqual(
+            selected_rules,
+            [
+                {"directive": "disallow", "path": "/robot-private/"},
+                {"directive": "allow", "path": "/robot-private/public/"},
+            ],
+        )
+        self.assertFalse(catalog._robots_url_allowed(
+            "https://example.test/robot-private/secret/", selected_rules,
+        ))
+        self.assertTrue(catalog._robots_url_allowed(
+            "https://example.test/robot-private/public/catalog/", selected_rules,
+        ))
         self.assertEqual(
             parsed_robots["rules"],
             [
