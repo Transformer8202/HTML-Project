@@ -21,9 +21,6 @@ from typing import Any
 FREE_DEFAULTS = {
     "free_discovery_engine": "catalog_first",
     "catalog_cache_ttl_hours": 24,
-    "catalog_max_wp_pages": 5,
-    "catalog_max_sitemap_files": 8,
-    "catalog_max_index_pages": 8,
     "catalog_max_requests_per_source": 60,
     "catalog_max_leads_per_source": 500,
     "catalog_request_delay_ms": 250,
