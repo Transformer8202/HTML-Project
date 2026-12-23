@@ -29,10 +29,10 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from html.parser import HTMLParser
 from pathlib import Path, PurePosixPath
-from typing import Any
+from typing import Any, Callable
 import http.client
 
-VERSION = "1.4.16"
+VERSION = "1.4.17"
 APP_DIR = Path(__file__).resolve().parent
 DATA_DIR = APP_DIR / "data"
 REPORT_DIR = APP_DIR / "reports"
@@ -42,7 +42,7 @@ SOURCES_PATH = DATA_DIR / "sources.json"
 WISHLIST_PATH = DATA_DIR / "wishlist.json"
 DISCOVERIES_PATH = DATA_DIR / "discoveries.json"
 MANIFEST_NAME = "nuge-lite-manifest.json"
-USER_AGENT = "NUGE-Collection-Tool/1.4.16 (+local library manager)"
+USER_AGENT = "NUGE-Collection-Tool/1.4.17 (+local library manager)"
 
 ROM_PLATFORM: dict[str, str] = {
     ".gba": "GameBoyAdvance",
@@ -201,8 +201,22 @@ def platform_group(hint: str) -> str:
 
 
 def atomic_write(path: Path, data: bytes) -> None:
-    """Use a unique same-directory temp file so concurrent writers cannot collide."""
+    """Write atomically; never rotate malformed JSON over its last good backup."""
     path.parent.mkdir(parents=True, exist_ok=True)
+    if path.exists() and path.suffix.casefold() == ".json":
+        try:
+            json.loads(path.read_bytes().decode("utf-8-sig"))
+        except (OSError, UnicodeError, json.JSONDecodeError) as exc:
+            preserved = None
+            try:
+                preserved = _preserve_corrupt_json(path)
+            except OSError:
+                pass
+            detail = f"; evidence copy: {preserved}" if preserved else "; original left untouched"
+            raise DataIntegrityError(
+                f"Refusing to overwrite malformed JSON file {path}{detail}. Restore or repair it explicitly."
+            ) from exc
+
     fd, temporary_name = tempfile.mkstemp(
         prefix=f".{path.name}.", suffix=".tmp", dir=str(path.parent),
     )
@@ -216,10 +230,18 @@ def atomic_write(path: Path, data: bytes) -> None:
             os.fsync(stream.fileno())
         if path.exists():
             backup = path.with_suffix(path.suffix + ".bak")
-            try:
-                shutil.copy2(path, backup)
-            except OSError:
-                pass
+            if path.suffix.casefold() == ".json":
+                try:
+                    shutil.copy2(path, backup)
+                except OSError as exc:
+                    raise DataIntegrityError(
+                        f"Could not preserve the previous valid JSON before replacing {path}: {exc}"
+                    ) from exc
+            else:
+                try:
+                    shutil.copy2(path, backup)
+                except OSError:
+                    pass
         os.replace(tmp, path)
     finally:
         if fd >= 0:
@@ -237,15 +259,20 @@ def atomic_json(path: Path, value: Any) -> None:
 
 def load_json(path: Path, default: Any) -> Any:
     try:
-        return json.loads(path.read_text(encoding="utf-8"))
+        return json.loads(path.read_bytes().decode("utf-8-sig"))
     except FileNotFoundError:
         return default
-    except (OSError, UnicodeError, json.JSONDecodeError):
-        backup = path.with_suffix(path.suffix + ".bak")
+    except (OSError, UnicodeError, json.JSONDecodeError) as exc:
+        preserved = None
         try:
-            return json.loads(backup.read_text(encoding="utf-8"))
-        except Exception:
-            return default
+            preserved = _preserve_corrupt_json(path)
+        except OSError:
+            pass
+        detail = f"; evidence copy: {preserved}" if preserved else "; original left untouched"
+        raise DataIntegrityError(
+            f"Cannot safely load {path}: malformed or unreadable JSON{detail}. "
+            "NUGE stopped before changing persistent data; restore a verified backup or repair the file."
+        ) from exc
 
 
 def default_config() -> dict[str, Any]:
@@ -294,10 +321,9 @@ def ensure_layout() -> dict[str, Any]:
             atomic_json(WISHLIST_PATH, imported)
         else:
             atomic_json(WISHLIST_PATH, {"games": []})
-    else:
-        restored = reconcile_legacy_wishlist()
-        if restored:
-            print(f"Restored {restored} previously omitted wishlist entries from the canonical JSON.")
+    # An existing editable wishlist is authoritative. The legacy external
+    # wishlist is imported only when the managed file is first created above;
+    # re-merging it on every launch resurrects entries the user deliberately removed.
     if not SOURCES_PATH.exists():
         atomic_json(SOURCES_PATH, {"sources": []})
     if not DISCOVERIES_PATH.exists():
@@ -475,7 +501,24 @@ def add_source(url: str, label: str, authorized: bool) -> dict[str, Any]:
 # ------------------------------ Safe HTTP ----------------------------------
 
 class SafeNetworkError(RuntimeError):
-    pass
+    def __init__(self, message: str, *, status_code: int | None = None, retry_after: str | None = None):
+        super().__init__(message)
+        self.status_code = status_code
+        self.retry_after = retry_after
+
+
+class DataIntegrityError(RuntimeError):
+    """A persistent JSON file is malformed and must not be silently replaced."""
+
+
+def _preserve_corrupt_json(path: Path) -> Path:
+    """Copy malformed bytes to a unique evidence file without moving the original."""
+    preserved = path.with_name(f"{path.name}.corrupt-{time.time_ns()}")
+    with path.open("rb") as source, preserved.open("xb") as target:
+        shutil.copyfileobj(source, target)
+        target.flush()
+        os.fsync(target.fileno())
+    return preserved
 
 
 SENSITIVE_QUERY_KEYS = {"token", "access_token", "api_key", "apikey", "authorization", "password", "passwd", "session", "signature", "sig", "auth"}
@@ -652,27 +695,44 @@ class SafeFetcher:
                 continue
             if response.status != 200:
                 detail = response.reason or "HTTP error"
+                retry_after = headers.get("retry-after")
                 response.read(4096)
                 conn.close()
-                raise SafeNetworkError(f"Server returned HTTP {response.status} ({detail}).")
+                raise SafeNetworkError(
+                    f"Server returned HTTP {response.status} ({detail}).",
+                    status_code=response.status,
+                    retry_after=retry_after,
+                )
             content_type = headers.get("content-type", "").split(";", 1)[0].strip().casefold()
             if not accept_html and content_type in {"text/html", "application/xhtml+xml", "application/json", "application/xml", "text/xml"}:
                 response.read(4096)
                 conn.close()
                 raise SafeNetworkError(f"Server returned a webpage/data response ({content_type}), not a game file.")
             length = headers.get("content-length")
-            if length:
+            expected_length = None
+            if length is not None:
                 try:
-                    if int(length) > limit:
-                        response.read(4096)
-                        conn.close()
-                        raise SafeNetworkError(f"Response exceeds the configured limit ({pretty_bytes(limit)}).")
-                except ValueError:
-                    pass
+                    expected_length = int(length)
+                except (TypeError, ValueError):
+                    conn.close()
+                    raise SafeNetworkError("Server sent an invalid Content-Length header.")
+                if expected_length < 0:
+                    conn.close()
+                    raise SafeNetworkError("Server sent a negative Content-Length header.")
+                if expected_length > limit:
+                    response.read(4096)
+                    conn.close()
+                    raise SafeNetworkError(f"Response exceeds the configured limit ({pretty_bytes(limit)}).")
             chunks: list[bytes] = []
             total = 0
+            deadline = time.monotonic() + self.timeout
             try:
                 while True:
+                    remaining = deadline - time.monotonic()
+                    if remaining <= 0:
+                        raise SafeNetworkError("Response exceeded the total per-request time limit.")
+                    if getattr(conn, "sock", None) is not None:
+                        conn.sock.settimeout(remaining)
                     chunk = response.read(64 * 1024)
                     if not chunk:
                         break
@@ -680,6 +740,10 @@ class SafeFetcher:
                     if total > limit:
                         raise SafeNetworkError(f"Response exceeded the configured limit ({pretty_bytes(limit)}).")
                     chunks.append(chunk)
+                if expected_length is not None and total != expected_length:
+                    raise SafeNetworkError(
+                        f"Incomplete response: server declared {expected_length} bytes but sent {total}."
+                    )
             finally:
                 conn.close()
             body = b"".join(chunks)
@@ -718,20 +782,32 @@ class SafeFetcher:
                 conn.close()
                 raise SafeNetworkError(f"Server returned a webpage/data response ({content_type}), not a game file.")
             length = headers.get("content-length")
-            if length:
+            expected_length = None
+            if length is not None:
                 try:
-                    if int(length) > limit:
-                        response.read(4096)
-                        conn.close()
-                        raise SafeNetworkError(f"File exceeds configured maximum ({pretty_bytes(limit)}).")
-                except ValueError:
-                    pass
+                    expected_length = int(length)
+                except (TypeError, ValueError):
+                    conn.close()
+                    raise SafeNetworkError("Server sent an invalid Content-Length header.")
+                if expected_length < 0:
+                    conn.close()
+                    raise SafeNetworkError("Server sent a negative Content-Length header.")
+                if expected_length > limit:
+                    response.read(4096)
+                    conn.close()
+                    raise SafeNetworkError(f"File exceeds configured maximum ({pretty_bytes(limit)}).")
             destination.parent.mkdir(parents=True, exist_ok=True)
             total = 0
             first = bytearray()
+            deadline = time.monotonic() + self.timeout
             try:
                 with destination.open("wb") as out:
                     while True:
+                        remaining = deadline - time.monotonic()
+                        if remaining <= 0:
+                            raise SafeNetworkError("Response exceeded the total per-request time limit.")
+                        if getattr(conn, "sock", None) is not None:
+                            conn.sock.settimeout(remaining)
                         chunk = response.read(256 * 1024)
                         if not chunk:
                             break
@@ -741,6 +817,10 @@ class SafeFetcher:
                         if len(first) < 2048:
                             first.extend(chunk[:2048 - len(first)])
                         out.write(chunk)
+                    if expected_length is not None and total != expected_length:
+                        raise SafeNetworkError(
+                            f"Incomplete response: server declared {expected_length} bytes but sent {total}."
+                        )
                     out.flush()
                     os.fsync(out.fileno())
             except Exception:
@@ -1663,7 +1743,9 @@ def validate_rom(path: Path) -> Validation:
         magic = head[:4]
         if magic not in {b"\x80\x37\x12\x40", b"\x37\x80\x40\x12", b"\x40\x12\x37\x80"}:
             return Validation(False, platform, "invalid", "N64 byte-order magic is invalid.", [])
-        return Validation(True, platform, "structurally_valid", "N64 byte-order signature and minimum bootcode/game-data bounds passed.", ["CIC-dependent checksum was not recomputed.", "No cryptographic reference match was performed."])
+        # The header does not declare a trustworthy full image length. Magic plus
+        # the minimum bootcode boundary is not enough to prove a complete ROM.
+        return Validation(True, platform, "signature_detected", "N64 byte-order signature detected; full image integrity is not established.", ["CIC-dependent checksum was not recomputed.", "No expected-size or cryptographic reference match was available.", "Manual review is required before treating this as a complete image."])
 
     if ext in {".sfc", ".smc"}:
         offset_base = 512 if ext == ".smc" and size % 1024 == 512 else 0
@@ -1851,10 +1933,23 @@ def save_manifest(root: Path, manifest: dict[str, Any]) -> None:
 
 
 def existing_hashes(root: Path, manifest: dict[str, Any]) -> dict[str, str]:
+    """Return hashes for existing files whose current bytes match their manifest digest."""
     hashes: dict[str, str] = {}
+    resolved_root = root.resolve()
     for entry in manifest.get("entries", []):
-        if isinstance(entry, dict) and entry.get("sha256") and entry.get("relative_path"):
-            hashes[str(entry["sha256"])] = str(entry["relative_path"])
+        if not isinstance(entry, dict) or not entry.get("sha256") or not entry.get("relative_path"):
+            continue
+        try:
+            candidate = (root / Path(str(entry["relative_path"]))).resolve(strict=True)
+            if resolved_root not in candidate.parents or not candidate.is_file():
+                continue
+            if candidate.suffix.casefold() not in ROM_PLATFORM:
+                continue
+            actual_digest = sha256_file(candidate)
+            if actual_digest.casefold() == str(entry["sha256"]).casefold():
+                hashes[actual_digest] = str(candidate.relative_to(resolved_root))
+        except (OSError, ValueError):
+            continue
     if root.exists():
         for path in root.rglob("*"):
             if not path.is_file() or path.name == MANIFEST_NAME or any(p.startswith(".") for p in path.relative_to(root).parts):
@@ -2594,6 +2689,8 @@ def process_downloads(config: dict[str, Any]) -> None:
                     for warning in warnings[:5]:
                         print("  Archive: " + warning)
                 imported_count = 0
+                duplicate_count = 0
+                quarantined_count = 0
                 wishlist = load_wishlist()
                 if not members:
                     reason = "Archive contained no supported game files or could not be extracted safely. " + " ".join(warnings[:3])
@@ -2613,12 +2710,23 @@ def process_downloads(config: dict[str, Any]) -> None:
                         status, message = import_validated_file(member.path, resolved_title, validation, candidate, root, manifest, hashes, result.final_url, member.original_name)
                         print(f"  {status.upper()}: {member.path.name} — {message}")
                         imported_count += status == "imported"
+                        duplicate_count += status == "duplicate"
                         continue
                     quarantine_file(member.path, candidate["game_title"], validation, candidate, root, result.final_url)
+                    quarantined_count += 1
                     print(f"  QUARANTINED: {member.path.name} — {validation.summary}")
-                candidate["status"] = "imported" if imported_count else "quarantined"
-                candidate["result"] = (f"{imported_count} member(s) imported; {len(members)-imported_count} member(s) quarantined or skipped."
-                                       if members else "Archive preserved in quarantine because no supported game files were extracted.")
+                if imported_count:
+                    candidate["status"] = "imported"
+                elif members and duplicate_count == len(members):
+                    candidate["status"] = "duplicate"
+                else:
+                    candidate["status"] = "quarantined"
+                candidate["result"] = (
+                    f"{imported_count} member(s) imported; {duplicate_count} duplicate(s); "
+                    f"{quarantined_count} quarantined."
+                    if members else
+                    "Archive preserved in quarantine because no supported game files were extracted."
+                )
                 # Extraction folders are cleaned in the per-candidate finally
                 # block, so failures cannot leave staging debris and parallel
                 # NUGE instances cannot delete each other's work directories.
@@ -2695,6 +2803,19 @@ def quarantine_file(path: Path, title: str, validation: Validation, candidate: d
     atomic_json(quarantine / "quarantine-manifest.json", log)
 
 
+def csv_safe_cell(value: Any) -> Any:
+    """Neutralize spreadsheet formulas in untrusted text while preserving numbers."""
+    if not isinstance(value, str):
+        return value
+    if value.lstrip(" \t\r\n").startswith(("=", "+", "-", "@")):
+        return "'" + value
+    return value
+
+
+def csv_safe_rows(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    return [{key: csv_safe_cell(value) for key, value in row.items()} for row in rows]
+
+
 def write_batch_report(rows: list[dict[str, Any]]) -> None:
     stamp = report_stamp()
     csv_path = REPORT_DIR / f"batch_{stamp}.csv"
@@ -2704,7 +2825,7 @@ def write_batch_report(rows: list[dict[str, Any]]) -> None:
     with csv_path.open("w", encoding="utf-8-sig", newline="") as stream:
         writer = csv.DictWriter(stream, fieldnames=fields)
         writer.writeheader()
-        writer.writerows(rows)
+        writer.writerows(csv_safe_rows(rows))
     counts: dict[str, int] = {}
     for row in rows:
         counts[row.get("status", "unknown")] = counts.get(row.get("status", "unknown"), 0) + 1
