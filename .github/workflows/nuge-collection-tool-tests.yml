@@ -19,6 +19,7 @@ permissions:
 
 jobs:
   test:
+    name: Python ${{ matrix.python-version }} on ${{ matrix.os }}
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
@@ -28,13 +29,13 @@ jobs:
     timeout-minutes: 20
     steps:
       - name: Check out repository
-        uses: actions/checkout@v7
+        uses: actions/checkout@v6
       - name: Set up Python
-        uses: actions/setup-python@v7
+        uses: actions/setup-python@v6
         with:
           python-version: ${{ matrix.python-version }}
-      - name: Compile application and tests
+      - name: Compile source and tests
         run: python -m compileall -q NUGE_Collection_Tool
-      - name: Run complete unittest suite
+      - name: Run full unittest suite
         working-directory: NUGE_Collection_Tool
         run: python -m unittest discover -s . -p "test_*.py" -v
