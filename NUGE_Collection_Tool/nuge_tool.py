@@ -327,10 +327,19 @@ def ensure_layout() -> dict[str, Any]:
             atomic_json(WISHLIST_PATH, imported)
         else:
             atomic_json(WISHLIST_PATH, {"games": []})
-    else:
+
+    # Reconcile the legacy canonical list exactly once. Re-running this merge
+    # at every startup made intentional removals impossible because deleted
+    # titles were silently restored from the external canonical copy.
+    migration_key = "legacy_wishlist_reconciliation_completed"
+    if not config.get(migration_key):
         restored = reconcile_legacy_wishlist()
         if restored:
             print(f"Restored {restored} previously omitted wishlist entries from the canonical JSON.")
+        config[migration_key] = True
+        config["legacy_wishlist_reconciliation_completed_at"] = now_iso()
+        atomic_json(CONFIG_PATH, config)
+
     if not SOURCES_PATH.exists():
         atomic_json(SOURCES_PATH, {"sources": []})
     if not DISCOVERIES_PATH.exists():
@@ -3027,6 +3036,51 @@ def import_wishlist_file() -> None:
     print(f"Imported {added} new wishlist entries; {len(incoming) - added} already existed. Wishlist total: {len(load_wishlist())}.")
 
 
+def remove_wishlist_title() -> None:
+    data = load_json(WISHLIST_PATH, {"games": []})
+    if not isinstance(data, dict) or not isinstance(data.get("games"), list):
+        print("The saved wishlist has an unexpected structure; nothing was changed.")
+        return
+    games = data["games"]
+    if not games:
+        print("The wishlist is empty.")
+        return
+
+    print("\\nWISHLIST — REMOVE AN ENTRY")
+    for index, game in enumerate(games, 1):
+        if isinstance(game, dict):
+            title = str(game.get("title", "Untitled"))
+            platform = str(game.get("platform", "")).strip()
+        else:
+            title = str(game)
+            platform = ""
+        suffix = f" [{platform}]" if platform else ""
+        print(f"  {index}. {title}{suffix}")
+
+    choice = input("Entry number to remove, or Enter to cancel: ").strip()
+    if not choice:
+        print("No changes made.")
+        return
+    try:
+        index = int(choice) - 1
+        if not 0 <= index < len(games):
+            raise ValueError
+    except ValueError:
+        print("Invalid wishlist entry number.")
+        return
+
+    removed = games[index]
+    title = str(removed.get("title", "Untitled")) if isinstance(removed, dict) else str(removed)
+    confirm = input(f"Remove '{title}' from the saved wishlist? [y/N]: ").strip().casefold()
+    if confirm != "y":
+        print("No changes made.")
+        return
+
+    games.pop(index)
+    atomic_json(WISHLIST_PATH, data)
+    print(f"Removed '{title}'. The original canonical wishlist file was not modified.")
+
+
 def add_wishlist_title() -> None:
     title = input("Game title: ").strip()
     if not title:
@@ -3071,54 +3125,64 @@ def menu(config: dict[str, Any]) -> None:
         print("  8. Open reports folder")
         print("  9. Import local files from a folder")
         print(" 10. Apply a local IPS/BPS/UPS patch")
-        print(" 11. Exit")
+        print(" 11. Remove a wishlist title")
+        print(" 12. Exit")
         choice = input("\nSelect: ").strip()
-        if choice == "1":
-            url = input("Source page URL: ").strip()
-            label = input("Short name (optional): ").strip()
-            print("\nOnly add sources authorized to distribute homebrew, public-domain games, or official patch files.")
-            print("Commercial wishlist entries default to local-file-only; source approval alone does not unlock their web downloads.")
-            confirm = input("Confirm this source is authorized for the permitted content types above? [y/N]: ").strip().casefold() == "y"
-            if not confirm:
-                print("Source not saved.")
-                continue
-            try:
-                source = add_source(url, label, confirm)
-                print(f"Saved: {source['label']}")
-            except Exception as exc:
-                print(f"Could not save source: {exc}")
-        elif choice == "2":
-            scan_sources(config)
-        elif choice == "3":
-            process_downloads(config)
-        elif choice == "4":
-            import_wishlist_file()
-        elif choice == "5":
-            add_wishlist_title()
-        elif choice == "6":
-            manage_sources()
-        elif choice == "7":
-            audit_library(config)
-        elif choice == "8":
-            REPORT_DIR.mkdir(parents=True, exist_ok=True)
-            try:
-                if os.name == "nt":
-                    os.startfile(str(REPORT_DIR))  # type: ignore[attr-defined]
-                elif sys.platform == "darwin":
-                    os.system(f'open "{REPORT_DIR}"')
-                else:
-                    os.system(f'xdg-open "{REPORT_DIR}" >/dev/null 2>&1')
-            except Exception:
-                print(f"Reports are located at: {REPORT_DIR}")
-        elif choice == "9":
-            import_local_folder(config)
-        elif choice == "10":
-            apply_local_patch(config)
-        elif choice == "11":
-            print("Goodbye.")
-            return
-        else:
-            print("Choose a number from 1 to 11.")
+        try:
+            if choice == "1":
+                url = input("Source page URL: ").strip()
+                label = input("Short name (optional): ").strip()
+                print("\nOnly add sources authorized to distribute homebrew, public-domain games, or official patch files.")
+                print("Commercial wishlist entries default to local-file-only; source approval alone does not unlock their web downloads.")
+                confirm = input("Confirm this source is authorized for the permitted content types above? [y/N]: ").strip().casefold() == "y"
+                if not confirm:
+                    print("Source not saved.")
+                    continue
+                try:
+                    source = add_source(url, label, confirm)
+                    print(f"Saved: {source['label']}")
+                except Exception as exc:
+                    print(f"Could not save source: {exc}")
+            elif choice == "2":
+                scan_sources(config)
+            elif choice == "3":
+                process_downloads(config)
+            elif choice == "4":
+                import_wishlist_file()
+            elif choice == "5":
+                add_wishlist_title()
+            elif choice == "6":
+                manage_sources()
+            elif choice == "7":
+                audit_library(config)
+            elif choice == "8":
+                REPORT_DIR.mkdir(parents=True, exist_ok=True)
+                try:
+                    if os.name == "nt":
+                        os.startfile(str(REPORT_DIR))  # type: ignore[attr-defined]
+                    elif sys.platform == "darwin":
+                        os.system(f'open "{REPORT_DIR}"')
+                    else:
+                        os.system(f'xdg-open "{REPORT_DIR}" >/dev/null 2>&1')
+                except Exception:
+                    print(f"Reports are located at: {REPORT_DIR}")
+            elif choice == "9":
+                import_local_folder(config)
+            elif choice == "10":
+                apply_local_patch(config)
+            elif choice == "11":
+                remove_wishlist_title()
+            elif choice == "12":
+                print("Goodbye.")
+                return
+            else:
+                print("Choose a number from 1 to 12.")
+
+        except KeyboardInterrupt:
+            raise
+        except Exception as exc:
+            print(f"Action failed: {type(exc).__name__}: {exc}")
+            print("The menu is still available; no automatic recovery or data reset was attempted.")
 
 
 def main() -> int:
