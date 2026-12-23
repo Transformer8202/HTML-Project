@@ -19,6 +19,7 @@ import socket
 import ssl
 import sys
 import tempfile
+import threading
 import time
 import unicodedata
 import urllib.parse
@@ -110,9 +111,23 @@ def now_iso() -> str:
     return datetime.now(timezone.utc).astimezone().isoformat(timespec="seconds")
 
 
+# Windows clock resolution can be coarser than one microsecond. Serialize stamp
+# allocation and advance a monotonic microsecond counter when wall time repeats.
+_REPORT_STAMP_LOCK = threading.Lock()
+_LAST_REPORT_STAMP_US = 0
+
+
 def report_stamp() -> str:
-    """Microsecond precision prevents rapid reports from overwriting one another."""
-    return datetime.now().strftime("%Y%m%d_%H%M%S_%f")
+    """Return a process-unique, time-ordered UTC stamp with microsecond precision."""
+    global _LAST_REPORT_STAMP_US
+    with _REPORT_STAMP_LOCK:
+        current_us = time.time_ns() // 1000
+        if current_us <= _LAST_REPORT_STAMP_US:
+            current_us = _LAST_REPORT_STAMP_US + 1
+        _LAST_REPORT_STAMP_US = current_us
+    seconds, microseconds = divmod(current_us, 1_000_000)
+    timestamp = datetime.fromtimestamp(seconds, tz=timezone.utc)
+    return timestamp.strftime("%Y%m%d_%H%M%S_") + f"{microseconds:06d}"
 
 
 def pretty_bytes(n: int) -> str:
@@ -227,7 +242,7 @@ def _atomic_copy_file(source: Path, destination: Path) -> None:
         temporary.unlink(missing_ok=True)
 
 
-def atomic_write(path: Path, data: bytes) -> None:
+def _atomic_write_unlocked(path: Path, data: bytes) -> None:
     """Write atomically; never rotate malformed JSON over its last good backup."""
     path.parent.mkdir(parents=True, exist_ok=True)
     if path.exists() and path.suffix.casefold() == ".json":
@@ -277,6 +292,16 @@ def atomic_write(path: Path, data: bytes) -> None:
             except OSError:
                 pass
         tmp.unlink(missing_ok=True)
+
+
+# Serializing same-process writes avoids Windows' transient sharing violations
+# when independent threads concurrently replace the same destination path.
+_ATOMIC_WRITE_LOCK = threading.RLock()
+
+
+def atomic_write(path: Path, data: bytes) -> None:
+    with _ATOMIC_WRITE_LOCK:
+        _atomic_write_unlocked(path, data)
 
 
 def atomic_json(path: Path, value: Any) -> None:
