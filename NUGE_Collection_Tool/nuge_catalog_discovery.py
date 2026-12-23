@@ -136,8 +136,14 @@ OFFICIAL_SUBTITLE_SUFFIXES = {
     "super mario advance 2": {("super", "mario", "world")},
     "super mario advance 4": {("super", "mario", "bros", "3")},
     "pokemon yellow": {("special", "pikachu", "edition")},
-    "donkey kong country 2": {("diddys", "kong", "quest")},
-    "donkey kong country 3": {("dixie", "kongs", "double", "trouble")},
+    "donkey kong country 2": {
+        ("diddys", "kong", "quest"),
+        ("diddy", "s", "kong", "quest"),
+    },
+    "donkey kong country 3": {
+        ("dixie", "kongs", "double", "trouble"),
+        ("dixie", "kong", "s", "double", "trouble"),
+    },
     "final fantasy vi": {("j",)},
 }
 OFFICIAL_SUBTITLE_PREFIXES = {
@@ -571,6 +577,10 @@ def _field_identity(
                 ]
             else:
                 before = [token for token in before if token not in SAFE_PREFIX_TOKENS]
+                # Strip a lone leading list/rank badge, not arbitrary numeric
+                # title words or numbers embedded beside the matched phrase.
+                if len(before) == 1 and before[0].isdigit():
+                    before = []
             official_suffixes = OFFICIAL_SUBTITLE_SUFFIXES.get(" ".join(alias_tokens), set())
             official_suffix_matched = any(
                 tuple(after[:len(suffix)]) == suffix
@@ -599,18 +609,23 @@ def _field_identity(
             # otherwise exact named wishlist title into a variant. The outer
             # classifier checks whether the wishlist entry itself names a
             # distinct fan game or only a base game under that category.
-            relation = "exact" if not extras else ("variant" if markers else "related")
+            attached_variant = bool(
+                (set(before[-2:]) | set(after[:3])) & VARIANT_MARKERS
+            )
+            relation = "exact" if not extras else (
+                "variant" if attached_variant else "related"
+            )
+            identity_conflict = bool(
+                "super" in before[-2:]
+                or any(token.isdigit() for token in after[:1])
+            )
             assessments.append({
                 "relation": relation,
                 "markers": markers,
                 "extras": sorted(extras),
                 "alias_length": len(matched_alias_tokens),
-                # A variant marker immediately following the matched title is
-                # strong edition evidence. A marker far later in descriptive text
-                # (e.g. "Pokemon Fire Red" in a ROM-hack description) is not.
-                "attached_variant": bool(
-                    (set(before[-2:]) | set(after[:3])) & VARIANT_MARKERS
-                ),
+                "attached_variant": attached_variant,
+                "identity_conflict": identity_conflict,
             })
     if not assessments:
         return None
@@ -728,10 +743,13 @@ def classify_catalog_page(
             key=lambda item: (
                 item[1]["alias_length"],
                 item[1]["attached_variant"],
-                # Visible listing titles are stronger than a conflicting
-                # slug: sequel numbers and edition words must not be erased
-                # merely because the URL looks like a base-game identity.
-                item[0] == "page_title_or_link_text",
+                # Prefer visible title evidence only when it is a complete
+                # identity or contains a strong sequel/prefix conflict.
+                # Descriptive link text must not override an exact slug.
+                item[0] == "page_title_or_link_text" and (
+                    item[1]["relation"] != "related"
+                    or item[1].get("identity_conflict", False)
+                ),
                 2 if item[1]["relation"] == "exact" else 1,
                 item[0] == "url_slug",
             ),
