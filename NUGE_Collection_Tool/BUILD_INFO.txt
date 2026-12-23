@@ -16,6 +16,8 @@ V1.4.17 — FULL AUDIT RELIABILITY HARDENING
 - Correct sequel/prefix identity rules; reclassify stored page metadata and
   separate current authorized observations from preserved historical records.
 - Process cached sitemap/HTML pages after the request budget is spent.
+- Hold N64 signature-only images out of automatic import until completeness
+  and CIC-dependent checksum validation can be performed.
 - Migrate the canonical wishlist once; support saved wishlist removal; reimport
   missing library files; distinguish duplicate-only archives; escape CSV
   formula-like text; and isolate concurrent NUGE instances with a file lock.
