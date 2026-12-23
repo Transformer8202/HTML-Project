@@ -1,6 +1,6 @@
 NUGE COLLECTION TOOL — LIGHTWEIGHT EDITION
 =========================================
-Version: 1.4.6
+Version: 1.4.7
 Build date: 2026-12-22
 Runtime: Python 3.11+ standard library only
 Interface: Interactive Windows terminal menu
@@ -302,3 +302,16 @@ Validation target:
 - Synthetic fixtures cover the Marie Celeste/Celeste false-positive, retained
   exact and marked-variant matches, one-time request-budget migration, and
   unique wishlist counts versus exact page references.
+
+
+V1.4.7 — TITLE NORMALIZATION FIX
+--------------------------------
+- Correct catalog article normalization for canonical "The Legend of Zelda The
+  Wind Waker" and catalog-sort "Legend of Zelda, The: The Wind Waker" titles.
+- Add regression coverage for both title forms, retaining the existing article,
+  platform, variant, and single-word collision tests.
+- No discovery budget, cache/index schema, download authorization, or metadata-
+  only behavior changes.
+
+Validation target:
+- Python 3.12 compilation and the complete unittest suite must pass in CI.
