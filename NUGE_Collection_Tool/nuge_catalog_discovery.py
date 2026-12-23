@@ -1135,12 +1135,17 @@ class CatalogScanner:
         core = self.core
         if hasattr(parent, "_request"):
             class ExactHostFetcher(parent):
-                def _request(self, url: str, headers: dict[str, str]) -> Any:
+                def _request(
+                    self,
+                    url: str,
+                    headers: dict[str, str],
+                    timeout: float | None = None,
+                ) -> Any:
                     if not _same_host_url(url, root_host, core):
                         raise core.SafeNetworkError(
                             "Request or redirect outside the exact configured source hostname was blocked."
                         )
-                    return super()._request(url, headers)
+                    return super()._request(url, headers, timeout=timeout)
             return ExactHostFetcher(self.timeout)
         # Test doubles can implement fetch_bytes only; final URLs are still validated.
         return parent(self.timeout)
