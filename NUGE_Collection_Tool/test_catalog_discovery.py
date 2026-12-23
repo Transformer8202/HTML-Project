@@ -912,13 +912,13 @@ class CatalogDiscoveryTests(unittest.TestCase):
 
         _, summaries = self.run_scan(FakeFetcher, {
             "catalog_cache_ttl_hours": 0,
-            "catalog_max_requests_per_source": 3,
+            "catalog_max_requests_per_source": 4,
             "catalog_request_delay_ms": 0,
             "catalog_request_timeout_seconds": 5,
         })
         summary = summaries[0]
         self.assertEqual(requested_pages, [1, 2, 3])
-        self.assertEqual(summary["requests"], 3)
+        self.assertEqual(summary["requests"], 4)  # robots preflight + three WordPress pages
         self.assertTrue(summary["wordpress_pages_truncated"])
         self.assertTrue(summary["request_budget_reached"])
 
@@ -974,6 +974,8 @@ class CatalogDiscoveryTests(unittest.TestCase):
         requested = []
 
         class FakeFetcher:
+            handles_robots = True
+
             def __init__(self, *args, **kwargs):
                 pass
 
@@ -1026,6 +1028,8 @@ class CatalogDiscoveryTests(unittest.TestCase):
         requests = []
 
         class FakeFetcher:
+            handles_robots = True
+
             def __init__(self, *args, **kwargs):
                 pass
 
@@ -1055,6 +1059,8 @@ class CatalogDiscoveryTests(unittest.TestCase):
 
     def test_incomplete_wordpress_pagination_falls_back_to_sitemap(self):
         class FakeFetcher:
+            handles_robots = True
+
             def __init__(self, *args, **kwargs):
                 pass
 
