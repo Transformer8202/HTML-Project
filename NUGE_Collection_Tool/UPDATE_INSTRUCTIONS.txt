@@ -45,8 +45,10 @@ WHAT CHANGED
 - Metadata cache is written every 10 network responses; the catalog index is
   written every 50 matched page records. Both are flushed at source boundaries
   and at the end, instead of being rewritten after every individual result.
-- Match-quality rules, source traversal, the 60-request default, cache/index
-  schemas, and download behavior are unchanged.
+- The shared 60-request default, response-size bounds, cache/index schemas,
+  and download safeguards are unchanged. Sitemap traversal now avoids repeated
+  linear queue operations and duplicate canonical page URLs; Pokémon variant
+  identity rules are expanded as described above.
 - No cache or index reset is needed. Existing sources, wishlist, catalog
   references, reports, discovery history, and library data are preserved.
 
