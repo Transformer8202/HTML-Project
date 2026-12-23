@@ -1774,7 +1774,18 @@ def validate_rom(path: Path) -> Validation:
         magic = head[:4]
         if magic not in {b"\x80\x37\x12\x40", b"\x37\x80\x40\x12", b"\x40\x12\x37\x80"}:
             return Validation(False, platform, "invalid", "N64 byte-order magic is invalid.", [])
-        return Validation(True, platform, "structurally_valid", "N64 byte-order signature and minimum bootcode/game-data bounds passed.", ["CIC-dependent checksum was not recomputed.", "No cryptographic reference match was performed."])
+        return Validation(
+            True,
+            platform,
+            "signature_detected",
+            "N64 byte-order signature detected, but file completeness and CIC-dependent checksums are not validated; held from automatic import.",
+            [
+                "The current N64 validator cannot distinguish a complete cartridge image from a truncated file that retains the byte-order signature.",
+                "CIC-dependent CRC1/CRC2 checks were not recomputed.",
+                "No cryptographic reference match was performed.",
+                "The file remains outside the permanent library pending a stronger N64 validator.",
+            ],
+        )
 
     if ext in {".sfc", ".smc"}:
         offset_base = 512 if ext == ".smc" and size % 1024 == 512 else 0
