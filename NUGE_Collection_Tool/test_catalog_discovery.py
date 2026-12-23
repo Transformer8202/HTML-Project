@@ -877,7 +877,7 @@ class CatalogDiscoveryTests(unittest.TestCase):
                 parsed = core.urllib.parse.urlsplit(url)
                 if parsed.path == "/robots.txt":
                     return CatalogDiscoveryTests.result(
-                        url, "text/plain", b"User-agent: *\\nAllow: /\\n",
+                        url, "text/plain", b"User-agent: *\nAllow: /\n",
                     )
                 if parsed.path != "/wp-json/wp/v2/posts":
                     raise core.SafeNetworkError("fixture miss")
@@ -925,7 +925,7 @@ class CatalogDiscoveryTests(unittest.TestCase):
                 parsed = core.urllib.parse.urlsplit(url)
                 if parsed.path == "/robots.txt":
                     return CatalogDiscoveryTests.result(
-                        url, "text/plain", b"User-agent: *\\nAllow: /\\n",
+                        url, "text/plain", b"User-agent: *\nAllow: /\n",
                     )
                 if parsed.path != "/wp-json/wp/v2/posts":
                     raise core.SafeNetworkError("fixture miss")
@@ -967,7 +967,7 @@ class CatalogDiscoveryTests(unittest.TestCase):
                 parsed = core.urllib.parse.urlsplit(url)
                 if parsed.path == "/robots.txt":
                     return CatalogDiscoveryTests.result(
-                        url, "text/plain", b"User-agent: *\\nAllow: /\\n",
+                        url, "text/plain", b"User-agent: *\nAllow: /\n",
                     )
                 if parsed.path == "/wp-json/wp/v2/posts":
                     page = int(core.urllib.parse.parse_qs(parsed.query)["page"][0])
