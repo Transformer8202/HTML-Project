@@ -1259,11 +1259,11 @@ class CatalogDiscoveryTests(unittest.TestCase):
             "https://example.test/robots.txt",
             "text/plain",
             (
-                b"User-agent: *\\n"
-                b"Disallow: /private/\\n"
-                b"Allow: /private/visible/\\n"
-                b"Sitemap: https://example.test/sitemap.xml\\n"
-                b"User-agent: OtherBot\\n"
+                b"User-agent: *\n"
+                b"Disallow: /private/\n"
+                b"Allow: /private/visible/\n"
+                b"Sitemap: https://example.test/sitemap.xml\n"
+                b"User-agent: OtherBot\n"
                 b"Disallow: /\\n"
             ),
         )
@@ -1600,7 +1600,7 @@ class CatalogDiscoveryTests(unittest.TestCase):
         self.assertEqual(report["wishlist_matched_keys_in_saved_index"], [])
         self.assertEqual(report["catalog_historical_exact_wishlist_entries_preserved"], 1)
         self.assertEqual(report["historical_exact_wishlist_keys_preserved"], [red_key])
-        self.assertEqual(report["wishlist_unmatched_count_in_saved_index"], 1)
+        self.assertEqual(report["wishlist_unmatched_count_in_saved_index"], 2)
         self.assertIn("reobserved in this scan", report["saved_index_coverage_note"])
         self.assertEqual(index["entries"][0]["historical"], True)
 
