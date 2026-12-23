@@ -449,14 +449,17 @@ class NetworkTransferIntegrityTests(unittest.TestCase):
             sources_path = data_dir / "sources.json"
             discoveries_path = data_dir / "discoveries.json"
 
-            with patch.object(tool, "APP_DIR", app_dir), \\
-                 patch.object(tool, "DATA_DIR", data_dir), \\
-                 patch.object(tool, "REPORT_DIR", reports_dir), \\
-                 patch.object(tool, "STAGING_DIR", staging_dir), \\
-                 patch.object(tool, "CONFIG_PATH", config_path), \\
-                 patch.object(tool, "WISHLIST_PATH", wishlist_path), \\
-                 patch.object(tool, "SOURCES_PATH", sources_path), \\
-                 patch.object(tool, "DISCOVERIES_PATH", discoveries_path):
+            with patch.multiple(
+                tool,
+                APP_DIR=app_dir,
+                DATA_DIR=data_dir,
+                REPORT_DIR=reports_dir,
+                STAGING_DIR=staging_dir,
+                CONFIG_PATH=config_path,
+                WISHLIST_PATH=wishlist_path,
+                SOURCES_PATH=sources_path,
+                DISCOVERIES_PATH=discoveries_path,
+            ):
                 first_config = tool.ensure_layout()
                 first_titles = [item["title"] for item in tool.load_wishlist()]
                 self.assertIn("User Removed Entry", first_titles)
