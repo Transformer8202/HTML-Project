@@ -1,4 +1,4 @@
-NUGE COLLECTION TOOL v1.4.16 UPDATE
+NUGE COLLECTION TOOL v1.4.17 UPDATE
 ====================================
 
 1. Close the running NUGE Collection Tool.
@@ -17,11 +17,31 @@ NUGE COLLECTION TOOL v1.4.16 UPDATE
    saved sources, wishlist, discovery history, catalog index/cache, reports,
    and library settings.
 5. Keep E:\ROM_Downloader\NUGE_Game_Wishlist.json in place.
-6. Launch Run_NUGE_Collection_Tool.bat and confirm the header reports v1.4.16.
+6. Launch Run_NUGE_Collection_Tool.bat and confirm the header reports v1.4.17.
 7. Run option 2 to rebuild catalog classifications. No cache reset is needed.
 
 WHAT CHANGED
 ------------
+- Corrupt/unreadable JSON is preserved byte-for-byte and causes a safe stop;
+  it is never silently replaced with defaults or copied over a good backup.
+- HTTP body lengths and total request deadlines are checked; partial files are
+  removed. Catalog scan failures and HTTP 429 are reported explicitly.
+- robots.txt Allow/Disallow rules are honored before any other catalog adapter.
+- Sequel and prefix identity is stricter; saved references are reclassified
+  and current authorized matches are separated from historical records.
+- Cached sitemap/HTML pages behind the consumed request budget can still be
+  examined without additional network requests.
+- A second NUGE window is refused while another instance is running.
+- Legacy wishlist reconciliation runs only once; menu option 11 removes an
+  entry from the saved wishlist without editing the canonical JSON.
+- Re-import works after a manifest-tracked library file is missing. Duplicate-
+  only archives are labeled duplicates, and CSV exports escape formula text.
+- The catalog metadata cache still expires after 24 hours by default; failed
+  endpoints are retried on the next scan, and adapter traversal is not yet a
+  resumable crawl cursor. No request budget or cache/index reset is required.
+- The free app remains standard-library-only and metadata-only. No new source,
+  API, subscription, paid request, or access-control bypass is enabled.
+
 - Optional public catalog source: add
   `https://www.nintendolife.com/games/browse` through the normal source menu
   and explicitly confirm authorization; no source is auto-authorized.
@@ -29,7 +49,7 @@ WHAT CHANGED
   host, while keeping the full title/edition/platform classifier in place.
 - Display current-scan exact matches separately from exact-title page references
   retained in the persistent catalog index. No cache or index reset is needed.
-- The application version and User-Agent now report v1.4.16.
+- The application version and User-Agent now report v1.4.17.
 
 - Revalidate queued downloads against the canonical wishlist and currently
   enabled/authorized source list. Candidate-supplied rights fields cannot grant
