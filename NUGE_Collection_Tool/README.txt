@@ -1,7 +1,7 @@
 NUGE COLLECTION TOOL — LIGHTWEIGHT EDITION
 =========================================
 
-CURRENT DEFAULT: FREE CATALOG MODE (V1.4.10)
+CURRENT DEFAULT: FREE CATALOG MODE (V1.4.11)
 ---------------------------------------------
 The normal Windows launcher uses a local, standard-library catalog indexer. It
 does not call the OpenAI API, read OPENAI_API_KEY, or require paid credits.
@@ -568,3 +568,17 @@ V1.4.9 — NO-MATCH AUDIT PERFORMANCE AND INTERRUPT HANDLING
   exit codes continue to be reported as errors.
 - No wishlist, source, settings, cache, report, discovery, or library reset is
   required.
+
+
+V1.4.11 — CATALOG TITLE NORMALIZATION
+--------------------------------------
+- Treat ampersands as the word "and" in catalog title and URL normalization.
+- Match a title when a catalog omits a standalone "and" conjunction, while
+  retaining the remaining title words in their original order.
+- Keep the original full title as the stronger match form; the optional-
+  conjunction form is only an alternate identity spelling, not a fuzzy score.
+- Preserve exact/variant/related/supporting/platform-mismatch classification.
+  A nearby modification marker such as "Perfect" remains a variant, not exact.
+- No request-budget, source traversal, cache/index schema, download, or file-
+  verification behavior changes. Existing cache and catalog index can be reused.
+- No wishlist, settings, cache, report, discovery, or library reset is required.
