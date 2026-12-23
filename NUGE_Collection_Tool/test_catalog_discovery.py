@@ -1599,6 +1599,7 @@ class CatalogDiscoveryTests(unittest.TestCase):
             },
         ]
         self.source["url"] = "https://example.test/games/browse"
+        self.sources_path.write_text(json.dumps({"sources": [self.source]}), encoding="utf-8")
         requested = []
 
         class FakeFetcher:
