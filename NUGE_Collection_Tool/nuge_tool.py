@@ -19,6 +19,7 @@ import socket
 import ssl
 import sys
 import tempfile
+import threading
 import time
 import unicodedata
 import urllib.parse
@@ -26,7 +27,7 @@ import zipfile
 import zlib
 import xml.etree.ElementTree as ET
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from html.parser import HTMLParser
 from pathlib import Path, PurePosixPath
 from typing import Any
@@ -110,9 +111,19 @@ def now_iso() -> str:
     return datetime.now(timezone.utc).astimezone().isoformat(timespec="seconds")
 
 
+_REPORT_STAMP_LOCK = threading.Lock()
+_LAST_REPORT_STAMP: datetime | None = None
+
+
 def report_stamp() -> str:
-    """Microsecond precision prevents rapid reports from overwriting one another."""
-    return datetime.now().strftime("%Y%m%d_%H%M%S_%f")
+    """Return a process-unique microsecond timestamp even on coarse Windows clocks."""
+    global _LAST_REPORT_STAMP
+    with _REPORT_STAMP_LOCK:
+        current = datetime.now()
+        if _LAST_REPORT_STAMP is not None and current <= _LAST_REPORT_STAMP:
+            current = _LAST_REPORT_STAMP + timedelta(microseconds=1)
+        _LAST_REPORT_STAMP = current
+        return current.strftime("%Y%m%d_%H%M%S_%f")
 
 
 def pretty_bytes(n: int) -> str:
@@ -259,11 +270,20 @@ def _preserve_corrupt_json(path: Path, cause: BaseException) -> DataFileCorrupti
 def atomic_json(path: Path, value: Any) -> None:
     path = Path(path)
     # Never rotate an unreadable primary over the last known-good backup.
+    # Another in-process writer may atomically replace the path between exists()
+    # and read_text(); a missing path in that narrow race is not corrupt data.
     if path.exists():
         try:
-            json.loads(path.read_text(encoding="utf-8-sig"))
-        except (OSError, UnicodeError, json.JSONDecodeError) as exc:
+            current_text = path.read_text(encoding="utf-8-sig")
+        except FileNotFoundError:
+            current_text = None
+        except (OSError, UnicodeError) as exc:
             raise _preserve_corrupt_json(path, exc) from exc
+        if current_text is not None:
+            try:
+                json.loads(current_text)
+            except json.JSONDecodeError as exc:
+                raise _preserve_corrupt_json(path, exc) from exc
     payload = json.dumps(value, ensure_ascii=False, indent=2).encode("utf-8") + b"\n"
     atomic_write(path, payload)
 
