@@ -1350,3 +1350,84 @@ class CatalogDiscoveryTests(unittest.TestCase):
         self.assertFalse(hasattr(scanner, "max_wp_pages"))
         self.assertFalse(hasattr(scanner, "max_index_pages"))
         self.assertFalse(hasattr(scanner, "max_sitemaps"))
+
+    def test_catalog_identity_normalizes_ampersands_and_optional_and_conservatively(self):
+        wishlist = [
+            {"id": "mario-partners", "title": "Mario and Luigi Partners in Time",
+             "aliases": [], "platform": "NintendoDS", "distribution_type": "unspecified"},
+            {"id": "mario-bowsers", "title": "Mario and Luigi Bowsers Inside Story",
+             "aliases": [], "platform": "NintendoDS", "distribution_type": "unspecified"},
+            {"id": "kirby-mirror", "title": "Kirby and the Amazing Mirror",
+             "aliases": [], "platform": "GameBoyAdvance", "distribution_type": "unspecified"},
+            {"id": "pokemon-firered", "title": "Pokémon FireRed",
+             "aliases": ["Pokemon Fire Red"], "platform": "GameBoyAdvance",
+             "distribution_type": "unspecified"},
+        ]
+        cases = [
+            (
+                "Mario & Luigi Partners in Time",
+                "https://example.test/nintendo-ds/mario-luigi-partners-in-time-usa/",
+                "mario-partners",
+                "exact",
+            ),
+            (
+                "Mario and Luigi Bowsers Inside Story",
+                "https://example.test/nintendo-ds/mario-luigi-bowsers-inside-story-eur/",
+                "mario-bowsers",
+                "exact",
+            ),
+            (
+                "Kirby and the Amazing Mirror",
+                "https://example.test/game-boy-advance/kirby-the-amazing-mirror/",
+                "kirby-mirror",
+                "exact",
+            ),
+            (
+                "Kirby & the Amazing Mirror",
+                "https://example.test/game-boy-advance/kirby-the-amazing-mirror/",
+                "kirby-mirror",
+                "exact",
+            ),
+            (
+                "Pokemon Fire Red",
+                "https://example.test/game-boy-advance/pokemon-firered-usa/",
+                "pokemon-firered",
+                "exact",
+            ),
+            (
+                "Pokemon FireRed",
+                "https://example.test/game-boy-advance/pokemon-fire-red-usa/",
+                "pokemon-firered",
+                "exact",
+            ),
+            (
+                "Pokemon Fire Red Perfect",
+                "https://example.test/game-boy-advance/pokemon-fire-red-perfect/",
+                "pokemon-firered",
+                "variant",
+            ),
+        ]
+
+        with patch.object(core, "DATA_DIR", self.data):
+            scanner = catalog.CatalogScanner(core, {
+                "catalog_cache_ttl_hours": 24,
+                "catalog_request_delay_ms": 0,
+                "catalog_request_timeout_seconds": 5,
+            })
+        for title, url, expected_id, expected_classification in cases:
+            with self.subTest(title=title, url=url):
+                full = catalog.classify_catalog_page(core, wishlist, title, url)
+                candidates = scanner._candidate_wishlist_for_page(wishlist, title, url)
+                narrowed = catalog.classify_catalog_page(core, candidates, title, url)
+                self.assertEqual(full["classification"], expected_classification)
+                self.assertEqual(full["game"]["id"], expected_id)
+                self.assertEqual(narrowed["classification"], full["classification"])
+                self.assertEqual(narrowed["game"]["id"], full["game"]["id"])
+
+        wrong_platform = catalog.classify_catalog_page(
+            core,
+            wishlist,
+            "Kirby and the Amazing Mirror",
+            "https://example.test/nintendo-ds/kirby-the-amazing-mirror/",
+        )
+        self.assertEqual(wrong_platform["classification"], "platform_mismatch")

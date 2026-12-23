@@ -1,9 +1,20 @@
 NUGE COLLECTION TOOL — LIGHTWEIGHT EDITION
 =========================================
-Version: 1.4.10
+Version: 1.4.11
 Build date: 2026-12-23
 Runtime: Python 3.11+ standard library only
 Interface: Interactive Windows terminal menu
+
+V1.4.11 — CATALOG TITLE NORMALIZATION
+-------------------------------------
+- Normalize ampersands as the conjunction "and", and accept a standalone
+  "and" omitted from catalog titles/slugs as a narrowly defined alternate
+  spelling. All remaining title tokens must still match in order.
+- Add regression coverage for Mario & Luigi title slugs, Kirby and the Amazing
+  Mirror, existing Pokémon FireRed/Fire Red aliases, retained hack-variant
+  classification, platform mismatches, and the optimized candidate prefilter.
+- No source traversal, request budget, schema, cache, download, or file-
+  verification behavior changes.
 
 V1.4.10 — CATALOG SCAN PERFORMANCE
 ---------------------------------

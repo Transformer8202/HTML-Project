@@ -143,7 +143,7 @@ OFFICIAL_SUBTITLE_PREFIXES = {
 
 
 def _normalized_tokens(core: Any, value: str) -> list[str]:
-    decoded = urllib.parse.unquote(str(value or ""))
+    decoded = urllib.parse.unquote(str(value or "")).replace("&", " and ")
     tokens = core.normalize_text(decoded).split()
 
     # Catalog templates sometimes concatenate a title with its title attribute.
@@ -245,6 +245,18 @@ def _phrase_positions(tokens: list[str], phrase: list[str]) -> list[int]:
     ]
 
 
+def _identity_alias_token_variants(tokens: list[str]) -> list[list[str]]:
+    """Allow a standalone conjunction to be omitted in catalog titles/slugs."""
+    variants = [tokens]
+    if len(tokens) >= 3:
+        for index, token in enumerate(tokens):
+            if token == "and" and 0 < index < len(tokens) - 1:
+                candidate = tokens[:index] + tokens[index + 1:]
+                if len(candidate) >= 2 and candidate not in variants:
+                    variants.append(candidate)
+    return variants
+
+
 def _field_identity(
     core: Any,
     value: str,
@@ -258,64 +270,65 @@ def _field_identity(
         # Category path segments describe the page section, not the game title.
         tokens = [token for token in tokens if token not in HACK_PATH_MARKERS]
     alias_tokens = _normalized_tokens(core, alias)
-    positions = _phrase_positions(tokens, alias_tokens)
-    if not positions:
-        return None
     assessments = []
-    for start in positions:
-        before = tokens[:start]
-        after = tokens[start + len(alias_tokens):]
-        # Some templates repeat the full title on either side of the match
-        # (visible text + title attribute). Remove exact adjacent copies before
-        # treating surrounding text as a variant suffix or prefix.
-        while alias_tokens and before[-len(alias_tokens):] == alias_tokens:
-            before = before[:-len(alias_tokens)]
-        while alias_tokens and after[:len(alias_tokens)] == alias_tokens:
-            after = after[len(alias_tokens):]
-        if is_url:
-            before = [
-                token for token in before
-                if token not in SAFE_PREFIX_TOKENS and not token.isdigit()
-            ]
-        else:
-            before = [token for token in before if token not in SAFE_PREFIX_TOKENS]
-        official_suffixes = OFFICIAL_SUBTITLE_SUFFIXES.get(" ".join(alias_tokens), set())
-        official_suffix_matched = any(
-            tuple(after[:len(suffix)]) == suffix
-            and all(
-                token in SAFE_SUFFIX_TOKENS
-                or (is_url and token.isdigit())
-                for token in after[len(suffix):]
+    for matched_alias_tokens in _identity_alias_token_variants(alias_tokens):
+        positions = _phrase_positions(tokens, matched_alias_tokens)
+        for start in positions:
+            before = tokens[:start]
+            after = tokens[start + len(matched_alias_tokens):]
+            # Some templates repeat the full title on either side of the match
+            # (visible text + title attribute). Remove exact adjacent copies before
+            # treating surrounding text as a variant suffix or prefix.
+            while matched_alias_tokens and before[-len(matched_alias_tokens):] == matched_alias_tokens:
+                before = before[:-len(matched_alias_tokens)]
+            while matched_alias_tokens and after[:len(matched_alias_tokens)] == matched_alias_tokens:
+                after = after[len(matched_alias_tokens):]
+            if is_url:
+                before = [
+                    token for token in before
+                    if token not in SAFE_PREFIX_TOKENS and not token.isdigit()
+                ]
+            else:
+                before = [token for token in before if token not in SAFE_PREFIX_TOKENS]
+            official_suffixes = OFFICIAL_SUBTITLE_SUFFIXES.get(" ".join(alias_tokens), set())
+            official_suffix_matched = any(
+                tuple(after[:len(suffix)]) == suffix
+                and all(
+                    token in SAFE_SUFFIX_TOKENS
+                    or (is_url and token.isdigit())
+                    for token in after[len(suffix):]
+                )
+                for suffix in official_suffixes
             )
-            for suffix in official_suffixes
-        )
-        official_prefixes = OFFICIAL_SUBTITLE_PREFIXES.get(" ".join(alias_tokens), set())
-        official_prefix_matched = any(
-            tuple(before[-len(prefix):]) == prefix
-            and all(
-                token in SAFE_PREFIX_TOKENS
-                or (is_url and token.isdigit())
-                for token in before[:-len(prefix)]
+            official_prefixes = OFFICIAL_SUBTITLE_PREFIXES.get(" ".join(alias_tokens), set())
+            official_prefix_matched = any(
+                tuple(before[-len(prefix):]) == prefix
+                and all(
+                    token in SAFE_PREFIX_TOKENS
+                    or (is_url and token.isdigit())
+                    for token in before[:-len(prefix)]
+                )
+                for prefix in official_prefixes
             )
-            for prefix in official_prefixes
-        )
-        before = [] if official_prefix_matched else before
-        after = [] if official_suffix_matched else _identity_suffix_tokens(after, is_url=is_url)
-        extras = set(before + after)
-        markers = sorted(extras & VARIANT_MARKERS)
-        relation = "exact" if not extras else ("variant" if markers or has_hack_path else "related")
-        assessments.append({
-            "relation": relation,
-            "markers": markers,
-            "extras": sorted(extras),
-            "alias_length": len(alias_tokens),
-            # A variant marker immediately following the matched title is
-            # strong edition evidence. A marker far later in descriptive text
-            # (e.g. "Pokemon Fire Red" in a ROM-hack description) is not.
-            "attached_variant": bool(
-                (set(before[-2:]) | set(after[:3])) & VARIANT_MARKERS
-            ),
-        })
+            before = [] if official_prefix_matched else before
+            after = [] if official_suffix_matched else _identity_suffix_tokens(after, is_url=is_url)
+            extras = set(before + after)
+            markers = sorted(extras & VARIANT_MARKERS)
+            relation = "exact" if not extras else ("variant" if markers or has_hack_path else "related")
+            assessments.append({
+                "relation": relation,
+                "markers": markers,
+                "extras": sorted(extras),
+                "alias_length": len(matched_alias_tokens),
+                # A variant marker immediately following the matched title is
+                # strong edition evidence. A marker far later in descriptive text
+                # (e.g. "Pokemon Fire Red" in a ROM-hack description) is not.
+                "attached_variant": bool(
+                    (set(before[-2:]) | set(after[:3])) & VARIANT_MARKERS
+                ),
+            })
+    if not assessments:
+        return None
     assessments.sort(
         key=lambda item: (
             item["alias_length"],
