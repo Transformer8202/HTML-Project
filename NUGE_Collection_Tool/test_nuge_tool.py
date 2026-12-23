@@ -231,13 +231,53 @@ class PersistenceHardeningTests(unittest.TestCase):
         stamps = {tool.report_stamp() for _ in range(20)}
         self.assertEqual(len(stamps), 20)
 
-    def test_load_json_falls_back_to_backup_after_invalid_utf8(self):
+    def test_load_json_accepts_utf8_bom(self):
         with tempfile.TemporaryDirectory() as d:
             path = Path(d) / "state.json"
-            path.write_bytes(b"\xff\xfe\x80")
-            backup = path.with_suffix(path.suffix + ".bak")
-            backup.write_text('{"preserved": true}', encoding="utf-8")
+            path.write_bytes(b"\\xef\\xbb\\xbf" + b'{"preserved": true}')
             self.assertEqual(tool.load_json(path, {}), {"preserved": True})
+
+    def test_load_json_fails_closed_and_preserves_invalid_data_with_or_without_backup(self):
+        bad_inputs = (b'{"truncated": ', b"\\xff\\xfe\\x80")
+        for bad_bytes in bad_inputs:
+            for with_backup in (False, True):
+                with self.subTest(bad_bytes=bad_bytes, with_backup=with_backup):
+                    with tempfile.TemporaryDirectory() as d:
+                        path = Path(d) / "state.json"
+                        path.write_bytes(bad_bytes)
+                        backup = path.with_suffix(path.suffix + ".bak")
+                        backup_bytes = b'{"last_known_good": true}'
+                        if with_backup:
+                            backup.write_bytes(backup_bytes)
+
+                        with self.assertRaises(tool.DataFileCorruptionError):
+                            tool.load_json(path, {})
+
+                        self.assertEqual(path.read_bytes(), bad_bytes)
+                        preserved = list(Path(d).glob("state.json.corrupt.*"))
+                        self.assertEqual(len(preserved), 1)
+                        self.assertEqual(preserved[0].read_bytes(), bad_bytes)
+                        if with_backup:
+                            self.assertEqual(backup.read_bytes(), backup_bytes)
+
+    def test_atomic_json_never_rotates_corrupt_primary_over_good_backup(self):
+        with tempfile.TemporaryDirectory() as d:
+            path = Path(d) / "state.json"
+            bad_bytes = b'{"broken":'
+            backup = path.with_suffix(path.suffix + ".bak")
+            backup_bytes = b'{"last_known_good": true}'
+            path.write_bytes(bad_bytes)
+            backup.write_bytes(backup_bytes)
+
+            for _ in range(2):
+                with self.assertRaises(tool.DataFileCorruptionError):
+                    tool.atomic_json(path, {"replacement": True})
+
+            self.assertEqual(path.read_bytes(), bad_bytes)
+            self.assertEqual(backup.read_bytes(), backup_bytes)
+            preserved = list(Path(d).glob("state.json.corrupt.*"))
+            self.assertGreaterEqual(len(preserved), 1)
+            self.assertTrue(all(item.read_bytes() == bad_bytes for item in preserved))
 
     def test_atomic_json_writes_use_unique_temporary_files(self):
         with tempfile.TemporaryDirectory() as d:
