@@ -1312,3 +1312,87 @@ class PatchAdditionalTests(unittest.TestCase):
             self.assertEqual(base_path.read_bytes(), original)
             self.assertFalse((root / "Library").exists())
             self.assertFalse((root / "reports").exists())
+
+
+class SafeFetcherCompletenessTests(unittest.TestCase):
+    def test_short_fixed_length_and_chunked_responses_are_rejected(self):
+        class Handler(BaseHTTPRequestHandler):
+            def do_GET(self):
+                if self.path == "/short":
+                    self.send_response(200)
+                    self.send_header("Content-Length", "100")
+                    self.end_headers()
+                    self.wfile.write(b"short")
+                    self.wfile.flush()
+                    self.close_connection = True
+                elif self.path == "/chunked":
+                    self.send_response(200)
+                    self.send_header("Transfer-Encoding", "chunked")
+                    self.end_headers()
+                    self.wfile.write(b"A\\r\\nshort\\r\\n")
+                    self.wfile.flush()
+                    self.close_connection = True
+                else:
+                    body = b"exact"
+                    self.send_response(200)
+                    self.send_header("Content-Length", str(len(body)))
+                    self.end_headers()
+                    self.wfile.write(body)
+
+            def log_message(self, *args):
+                pass
+
+        server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        self.addCleanup(thread.join, 2)
+        base = f"http://127.0.0.1:{server.server_port}"
+        with patch("nuge_tool.resolve_public_ips", return_value=["127.0.0.1"]):
+            fetcher = tool.SafeFetcher(timeout=5, allow_nonstandard_ports=True)
+            with self.assertRaises(tool.SafeNetworkError):
+                fetcher.fetch_bytes(base + "/short", 1024)
+            with self.assertRaises(Exception):
+                fetcher.fetch_bytes(base + "/chunked", 1024)
+            exact = fetcher.fetch_bytes(base + "/exact", 1024)
+            self.assertEqual(exact.data, b"exact")
+
+            with tempfile.TemporaryDirectory() as d:
+                destination = Path(d) / "partial.gba"
+                with self.assertRaises(tool.SafeNetworkError):
+                    fetcher.fetch_to_path(base + "/short", destination, 1024)
+                self.assertFalse(destination.exists())
+                with self.assertRaises(Exception):
+                    fetcher.fetch_to_path(base + "/chunked", destination, 1024)
+                self.assertFalse(destination.exists())
+                complete = fetcher.fetch_to_path(base + "/exact", destination, 1024)
+                self.assertEqual(complete.size, 5)
+                self.assertEqual(destination.read_bytes(), b"exact")
+
+    def test_http_errors_preserve_retry_after_metadata(self):
+        class Handler(BaseHTTPRequestHandler):
+            def do_GET(self):
+                body = b"limited"
+                self.send_response(429, "Too Many Requests")
+                self.send_header("Retry-After", "90")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+            def log_message(self, *args):
+                pass
+
+        server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        self.addCleanup(thread.join, 2)
+        url = f"http://127.0.0.1:{server.server_port}/"
+        with patch("nuge_tool.resolve_public_ips", return_value=["127.0.0.1"]):
+            fetcher = tool.SafeFetcher(timeout=5, allow_nonstandard_ports=True)
+            with self.assertRaises(tool.SafeNetworkError) as raised:
+                fetcher.fetch_bytes(url, 1024)
+        self.assertEqual(raised.exception.status_code, 429)
+        self.assertEqual(raised.exception.retry_after, "90")
