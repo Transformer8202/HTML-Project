@@ -16,9 +16,14 @@ if not errorlevel 1 (
     exit /b 1
   )
 )
-if errorlevel 1 (
+set "TOOL_EXIT_CODE=%ERRORLEVEL%"
+if not "%TOOL_EXIT_CODE%"=="0" (
   echo.
-  echo The tool exited with an error.
+  if "%TOOL_EXIT_CODE%"=="130" (
+    echo NUGE was stopped by Ctrl+C. Completed checkpoints remain saved.
+  ) else (
+    echo The tool exited with error code %TOOL_EXIT_CODE%.
+  )
   pause
 )
-endlocal
+endlocal & exit /b %TOOL_EXIT_CODE%
