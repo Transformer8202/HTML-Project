@@ -494,13 +494,13 @@ class WishlistImportTests(unittest.TestCase):
             config = app / "config.json"
             sources = data / "sources.json"
             discoveries = data / "discoveries.json"
-            with patch.object(tool, "APP_DIR", app), \\
-                 patch.object(tool, "DATA_DIR", data), \\
-                 patch.object(tool, "REPORT_DIR", app / "reports"), \\
-                 patch.object(tool, "STAGING_DIR", data / "staging"), \\
-                 patch.object(tool, "CONFIG_PATH", config), \\
-                 patch.object(tool, "WISHLIST_PATH", wishlist), \\
-                 patch.object(tool, "SOURCES_PATH", sources), \\
+            with patch.object(tool, "APP_DIR", app), \
+                 patch.object(tool, "DATA_DIR", data), \
+                 patch.object(tool, "REPORT_DIR", app / "reports"), \
+                 patch.object(tool, "STAGING_DIR", data / "staging"), \
+                 patch.object(tool, "CONFIG_PATH", config), \
+                 patch.object(tool, "WISHLIST_PATH", wishlist), \
+                 patch.object(tool, "SOURCES_PATH", sources), \
                  patch.object(tool, "DISCOVERIES_PATH", discoveries):
                 tool.ensure_layout()
                 titles = [item["title"] for item in tool.load_wishlist()]
@@ -513,7 +513,7 @@ class WishlistImportTests(unittest.TestCase):
                 {"title": "Keep this", "platform": "GBA"},
                 {"title": "Remove this", "platform": "GBC"},
             ]}), encoding="utf-8")
-            with patch.object(tool, "WISHLIST_PATH", path), \\
+            with patch.object(tool, "WISHLIST_PATH", path), \
                  patch("builtins.input", side_effect=["2", "y"]):
                 tool.remove_wishlist_title()
             self.assertEqual([x["title"] for x in tool.load_wishlist()], ["Keep this"])
