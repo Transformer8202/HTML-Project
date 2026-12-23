@@ -341,6 +341,20 @@ def _phrase_positions(tokens: list[str], phrase: list[str]) -> list[int]:
     ]
 
 
+def _strip_safe_console_prefix_phrases(tokens: list[str]) -> list[str]:
+    """Remove platform-label phrases without making standalone 'Super' ignorable."""
+    result: list[str] = []
+    index = 0
+    while index < len(tokens):
+        phrase = tuple(tokens[index:index + 2])
+        if phrase in {("super", "nintendo"), ("super", "famicom")}:
+            index += 2
+            continue
+        result.append(tokens[index])
+        index += 1
+    return result
+
+
 def _identity_alias_token_variants(tokens: list[str]) -> list[list[str]]:
     """Allow a standalone conjunction to be omitted in catalog titles/slugs."""
     variants = [tokens]
@@ -536,7 +550,7 @@ def _field_identity(
     for matched_alias_tokens in _identity_alias_token_variants(alias_tokens):
         positions = _phrase_positions(tokens, matched_alias_tokens)
         for start in positions:
-            before = tokens[:start]
+            before = _strip_safe_console_prefix_phrases(tokens[:start])
             after = tokens[start + len(matched_alias_tokens):]
             # Some templates repeat the full title on either side of the match
             # (visible text + title attribute). Remove exact adjacent copies before
