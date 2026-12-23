@@ -308,13 +308,13 @@ def _identity_suffix_tokens(tokens: list[str], *, is_url: bool) -> list[str]:
 
 def _http_access_denial_status(detail: str) -> int | None:
     """Return explicit HTTP authentication/authorization denial codes."""
-    match = re.search(r"\\bHTTP\\s+(401|403)\\b", str(detail), flags=re.IGNORECASE)
+    match = re.search(r"\bHTTP\s+(401|403)\b", str(detail), flags=re.IGNORECASE)
     return int(match.group(1)) if match else None
 
 
 def _http_rate_limit_status(detail: str) -> int | None:
     """Return an explicit HTTP rate-limit status without guessing from page text."""
-    match = re.search(r"\\bHTTP\\s+429\\b", str(detail), flags=re.IGNORECASE)
+    match = re.search(r"\bHTTP\s+429\b", str(detail), flags=re.IGNORECASE)
     return 429 if match else None
 
 
@@ -1588,7 +1588,7 @@ class CatalogScanner:
                     # unexpired cache entries before the shared request budget,
                     # so later cached pages can be inspected without new calls.
                     continue
-                if summary["access_blocked_http_status"]:
+                if _source_stop_requested(summary):
                     break
                 continue
             summary["sitemap_files_examined"] += 1
@@ -1649,7 +1649,7 @@ class CatalogScanner:
         for suffix in ("feed/", "rss.xml", "feed.xml"):
             url = urllib.parse.urljoin(origin, suffix)
             payload, _ = self._fetch_parsed(url, "rss_atom_v2", lambda result: _parse_feed(result, self.core), summary, summary["root_host"])
-            if summary["access_blocked_http_status"]:
+            if _source_stop_requested(summary):
                 break
             if payload is None:
                 continue
@@ -1745,7 +1745,7 @@ class CatalogScanner:
                     # unexpired cache entries before the shared request budget,
                     # so later cached pages can be inspected without new calls.
                     continue
-                if summary["access_blocked_http_status"]:
+                if _source_stop_requested(summary):
                     break
                 continue
 
@@ -1914,7 +1914,7 @@ class CatalogScanner:
                         feed_ok = self._feed(source, wishlist, origin, summary)
                         if feed_ok or summary["feed_status"] == "available":
                             summary["adapters_used"].append("rss_atom")
-                    if not summary["access_blocked_http_status"]:
+                    if not _source_stop_requested(summary):
                         html_ok = self._html_indexes(source, wishlist, source_url, summary)
                         if html_ok or summary["html_index_pages_examined"]:
                             summary["adapters_used"].append("html_indexes")
