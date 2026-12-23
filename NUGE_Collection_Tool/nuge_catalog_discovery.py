@@ -533,12 +533,28 @@ def _field_identity(
             while matched_alias_tokens and after[:len(matched_alias_tokens)] == matched_alias_tokens:
                 after = after[len(matched_alias_tokens):]
             if is_url:
+                # "Super Nintendo" / "Super Famicom" are platform labels, while
+                # "Super Metroid" is part of a game title and must remain identity.
                 before = [
-                    token for token in before
-                    if token not in SAFE_PREFIX_TOKENS and not token.isdigit()
+                    token for index, token in enumerate(before)
+                    if token not in SAFE_PREFIX_TOKENS
+                    and not token.isdigit()
+                    and not (
+                        token == "super"
+                        and index + 1 < len(before)
+                        and before[index + 1] in {"nintendo", "famicom", "sfc"}
+                    )
                 ]
             else:
                 before = [token for token in before if token not in SAFE_PREFIX_TOKENS]
+            # A short number after a title that already ends in a number is
+            # commonly a revision/catalog suffix (e.g. SMB3-2), not a sequel.
+            # Numbers after non-numeric titles remain identity-bearing.
+            if is_url and matched_alias_tokens and matched_alias_tokens[-1].isdigit():
+                after = [
+                    token for token in after
+                    if not (token.isdigit() and len(token) <= 3)
+                ]
             official_suffixes = OFFICIAL_SUBTITLE_SUFFIXES.get(" ".join(alias_tokens), set())
             official_suffix_matched = any(
                 tuple(after[:len(suffix)]) == suffix
@@ -1185,6 +1201,12 @@ class CatalogScanner:
         summary: dict[str, Any],
         root_host: str,
     ) -> tuple[dict[str, Any] | None, str]:
+        for key, default in {
+            "requests": 0, "cache_hits": 0, "successful_responses": 0,
+            "cached_errors": 0, "rate_limited": False, "retry_after_seconds": None,
+            "robots_disallowed_urls": 0, "errors": [], "_robots_policy": None,
+        }.items():
+            summary.setdefault(key, default)
         now = time.time()
         parsed_path = urllib.parse.urlsplit(url).path.casefold()
         robots_policy = summary.get("_robots_policy")
@@ -1800,6 +1822,8 @@ class CatalogScanner:
         root: str,
         summary: dict[str, Any],
     ) -> bool:
+        summary.setdefault("html_index_pages_examined", 0)
+        summary.setdefault("external_urls_skipped", 0)
         root_payload, _ = self._fetch_parsed(root, "html_index_v2", lambda result: _parse_html_index(result, self.core), summary, summary["root_host"])
         if not root_payload:
             return False
@@ -2296,7 +2320,7 @@ class CatalogScanner:
             for item in wishlist
             if self.core.wishlist_entry_key(item) not in scan_keys
         ]
-        saved_index_keys = self._saved_exact_wishlist_keys(wishlist)
+        saved_index_keys = self._saved_exact_wishlist_keys(wishlist, active_source_ids)
         print(
             f"\nCatalog discovery complete: {len(scan_keys)}/{len(wishlist)} wishlist entries "
             f"matched in this scan; {len(saved_index_keys)}/{len(wishlist)} have exact-title "
