@@ -745,6 +745,10 @@ class CatalogScanner:
         self.delay_seconds = self._setting("catalog_request_delay_ms", 250, 0, 5000) / 1000
         self.timeout = self._setting("catalog_request_timeout_seconds", 10, 5, 45)
         self.fetcher = None
+        # Index updates are persisted periodically and at every source boundary.
+        # This avoids rewriting a potentially large JSON index for every matched page.
+        self.index_checkpoint_interval = 50
+        self.index_updates_since_checkpoint = 0
 
     def _make_fetcher(self, root_host: str) -> Any:
         parent = self.core.SafeFetcher
@@ -791,6 +795,7 @@ class CatalogScanner:
             "entries": list(self.index_entries.values()),
             "legacy_entries": self.legacy_entries,
         })
+        self.index_updates_since_checkpoint = 0
 
     def _fetch_parsed(
         self,
@@ -867,6 +872,43 @@ class CatalogScanner:
         self._no_match_index_wishlist = wishlist
         self._no_match_alias_records = alias_records
         self._no_match_token_index = token_to_alias_indices
+        # Rare aliases made only of ignored/common words cannot be safely
+        # prefiltered, so retain their games as conservative always-check cases.
+        self._no_match_fallback_games = [
+            game for game in wishlist
+            if any(
+                not (set(_normalized_tokens(self.core, str(alias))) - NO_MATCH_IGNORED_TOKENS)
+                for alias in [str(game.get("title", "")), *(
+                    str(value) for value in game.get("aliases", [])
+                    if isinstance(game.get("aliases", []), list)
+                )]
+                if alias.strip()
+            )
+        ]
+
+    def _candidate_wishlist_for_page(
+        self,
+        wishlist: list[dict[str, Any]],
+        title: str,
+        page_url: str,
+    ) -> list[dict[str, Any]]:
+        """Conservatively prefilter titles; the full classifier still decides identity."""
+        self._prepare_no_match_candidate_index(wishlist)
+        path = urllib.parse.urlsplit(page_url).path
+        page_tokens = (
+            set(_normalized_tokens(self.core, title or ""))
+            | set(_normalized_tokens(self.core, path))
+        ) - NO_MATCH_IGNORED_TOKENS
+
+        candidate_game_ids = {id(game) for game in self._no_match_fallback_games}
+        candidate_alias_indices: set[int] = set()
+        for token in page_tokens:
+            candidate_alias_indices.update(self._no_match_token_index.get(token, ()))
+        candidate_game_ids.update(
+            id(self._no_match_alias_records[index][0])
+            for index in candidate_alias_indices
+        )
+        return [game for game in wishlist if id(game) in candidate_game_ids]
 
     def _note_no_match_page(
         self,
@@ -978,8 +1020,14 @@ class CatalogScanner:
         if not page_url or not _same_host_url(page_url, summary["root_host"], self.core):
             return False
         page_url = _canonical_page_url(page_url)
+        candidate_wishlist = self._candidate_wishlist_for_page(
+            wishlist, title, page_url,
+        )
+        if not candidate_wishlist:
+            self._note_no_match_page(summary, wishlist, title, page_url, adapter)
+            return False
         classification = classify_catalog_page(
-            self.core, wishlist, title, page_url, context,
+            self.core, candidate_wishlist, title, page_url, context,
         )
         category = classification.get("classification", "no_match")
         if category == "no_match":
@@ -1062,6 +1110,9 @@ class CatalogScanner:
             item_evidence = f"{adapter}: {classification.get('evidence', '')}"
             record["evidence"] = sorted(set(previous_evidence) | {item_evidence})
         self.index_entries[record_id] = record
+        self.index_updates_since_checkpoint += 1
+        if self.index_updates_since_checkpoint >= self.index_checkpoint_interval:
+            self._save_index()
 
         if record_id not in summary["catalog_record_ids"]:
             summary["catalog_record_ids"].add(record_id)
@@ -1077,7 +1128,6 @@ class CatalogScanner:
                 summary["supporting_references"] += 1
             elif category == "platform_mismatch":
                 summary["platform_mismatch_references"] += 1
-        self._save_index()
         return True
 
     def _wordpress(
@@ -1334,6 +1384,10 @@ class CatalogScanner:
         if not wishlist:
             print("Your wishlist is empty. Add titles to data/wishlist.json first.")
             return 0, []
+
+        # Build the conservative title-token prefilter once for this wishlist.
+        # Every candidate still goes through the unchanged full identity classifier.
+        self._prepare_no_match_candidate_index(wishlist)
 
         # Revalidate existing weak single-word related records under the stricter
         # identity rule. This removes previously persisted collisions such as
