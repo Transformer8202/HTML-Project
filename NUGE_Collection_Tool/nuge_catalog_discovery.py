@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import hashlib
 import heapq
+import email.utils
 import html
 from collections import deque
 import json
@@ -109,7 +110,7 @@ SAFE_PREFIX_TOKENS = {
     "version", "the", "usa", "us", "europe", "eur", "eu", "japan", "jpn",
     "world", "region", "gba", "gbc", "gb", "nds", "ds", "dsi", "3ds", "n64",
     "snes", "nes", "wii", "wiiu", "switch", "gameboy", "advance", "color",
-    "cube", "super", "entertainment", "system", "famicom", "sfc",
+    "cube", "entertainment", "system", "famicom", "sfc",
     "boy", "gamecube", "playstation", "add", "on",
 }
 SAFE_SUFFIX_TOKENS = {
@@ -299,7 +300,8 @@ def _identity_suffix_tokens(tokens: list[str], *, is_url: bool) -> list[str]:
             skip_version_number = False
             continue
         skip_version_number = False
-        if is_url and token.isdigit():
+        # Short numeric suffixes are commonly sequels, not disposable catalog IDs.
+        if is_url and token.isdigit() and len(token) >= 4:
             continue
         result.append(token)
     return result
@@ -566,6 +568,9 @@ def _field_identity(
                 "relation": relation,
                 "markers": markers,
                 "extras": sorted(extras),
+                "numeric_identity_suffix": bool(
+                    not is_url and after and after[0].isdigit() and len(after[0]) <= 3
+                ),
                 "alias_length": len(matched_alias_tokens),
                 # A variant marker immediately following the matched title is
                 # strong edition evidence. A marker far later in descriptive text
@@ -685,6 +690,7 @@ def classify_catalog_page(
         chosen_fields.sort(
             key=lambda item: (
                 item[1]["alias_length"],
+                item[1].get("numeric_identity_suffix", False),
                 item[1]["attached_variant"],
                 2 if item[1]["relation"] == "exact" else 1,
                 item[0] == "url_slug",
@@ -846,14 +852,78 @@ def _xml_text(element: ET.Element, names: set[str]) -> str:
 
 
 def _parse_robots(result: Any) -> dict[str, Any]:
-    body = (result.data or b"").decode("utf-8", errors="replace")
-    values = []
-    for line in body.splitlines():
-        if line.strip().casefold().startswith("sitemap:"):
-            value = line.split(":", 1)[1].strip()
+    """Parse sitemap declarations and user-agent-specific Allow/Disallow groups."""
+    body = (result.data or b"").decode("utf-8-sig", errors="replace")
+    sitemaps: list[str] = []
+    groups: list[dict[str, Any]] = []
+    agents: list[str] = []
+    rules: list[dict[str, str]] = []
+    has_directive = False
+
+    def finish_group() -> None:
+        nonlocal agents, rules, has_directive
+        if agents:
+            groups.append({"agents": agents, "rules": rules})
+        agents, rules, has_directive = [], [], False
+
+    for raw_line in body.splitlines():
+        line = raw_line.split("#", 1)[0].strip()
+        if not line or ":" not in line:
+            continue
+        field, value = (part.strip() for part in line.split(":", 1))
+        field = field.casefold()
+        if field == "sitemap":
             if value:
-                values.append(value)
-    return {"sitemaps": values}
+                sitemaps.append(value)
+        elif field == "user-agent":
+            if has_directive:
+                finish_group()
+            if value:
+                agents.append(value.casefold())
+        elif field in {"allow", "disallow"} and agents:
+            if value:
+                rules.append({"directive": field, "path": value})
+                has_directive = True
+    finish_group()
+    return {"sitemaps": list(dict.fromkeys(sitemaps)), "groups": groups}
+
+
+def _robots_disallows(policy: dict[str, Any], url: str) -> bool:
+    """Apply the most-specific matching robots path rule; Allow wins equal-length ties."""
+    parsed = urllib.parse.urlsplit(url)
+    target = parsed.path or "/"
+    if parsed.query:
+        target += "?" + parsed.query
+    groups = policy.get("groups", []) if isinstance(policy, dict) else []
+    exact_groups = []
+    wildcard_groups = []
+    for group in groups:
+        if not isinstance(group, dict):
+            continue
+        agents = [str(value).casefold() for value in group.get("agents", [])]
+        if "nuge-collection-tool" in agents:
+            exact_groups.append(group)
+        elif "*" in agents:
+            wildcard_groups.append(group)
+    selected = exact_groups or wildcard_groups
+    candidates: list[tuple[int, bool]] = []
+    for group in selected:
+        for rule in group.get("rules", []):
+            if not isinstance(rule, dict):
+                continue
+            raw = str(rule.get("path", ""))
+            if not raw:
+                continue
+            anchored = raw.endswith("$")
+            expression = re.escape(raw[:-1] if anchored else raw).replace(r"\*", ".*")
+            expression = "^" + expression + ("$" if anchored else "")
+            if re.search(expression, target):
+                specificity = len(raw.rstrip("$").replace("*", ""))
+                candidates.append((specificity, rule.get("directive") == "allow"))
+    if not candidates:
+        return False
+    best_specificity = max(length for length, _ in candidates)
+    return not any(allowed for length, allowed in candidates if length == best_specificity)
 
 
 def _parse_sitemap(result: Any, core: Any) -> dict[str, Any]:
