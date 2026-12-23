@@ -1,7 +1,7 @@
 NUGE COLLECTION TOOL — LIGHTWEIGHT EDITION
 =========================================
 
-CURRENT DEFAULT: FREE CATALOG MODE (V1.4.7)
+CURRENT DEFAULT: FREE CATALOG MODE (V1.4.8)
 ---------------------------------------------
 The normal Windows launcher uses a local, standard-library catalog indexer. It
 does not call the OpenAI API, read OPENAI_API_KEY, or require paid credits.
@@ -59,7 +59,7 @@ Menu option 2 now uses the deterministic catalog indexer by default:
   are followed recursively until no relevant index remains or the shared
   request budget is reached. There is no separate HTML page-count cap.
 - The shared per-source network request budget
-  (catalog_max_requests_per_source, 40 by default) is the only adapter traversal
+  (catalog_max_requests_per_source, 60 by default) is the only adapter traversal
   count limit. Cached responses do not consume another network request.
 - All extracted anchors in each fetched HTML response are considered; response
   bytes remain bounded by the safe fetcher. Direct game-file and patch URLs are
@@ -144,6 +144,10 @@ The user must provide the base game and a patch obtained from an appropriate sou
 
 CATALOG DISCOVERY DIAGNOSTICS
 -----------------------------
+Each source report also counts unique page URLs that were classified as
+no_match (the title matcher found no wishlist title), and saves up to 20 of the
+closest title-overlap samples per source. These samples are audit evidence only;
+they are not promoted to catalog index entries or exact matches.
 Each source report distinguishes:
 - Public WordPress posts/pages examined and whether API pagination was truncated.
 - Sitemap files and page URLs indexed, plus external-host URLs skipped.
@@ -522,3 +526,18 @@ V1.4.7 TITLE NORMALIZATION FIX
 - This corrects exact-title classification for matching Wind Waker catalog pages;
   it does not change crawl limits, platform rules, or the metadata-only boundary.
 - No cache deletion, index reset, or wishlist change is required.
+
+
+V1.4.8 — NO-MATCH AUDIT AND TITLE IDENTITY FIXES
+-------------------------------------------------
+- Count unique catalog page URLs that were examined but matched no wishlist
+  title. The source report keeps a bounded set of up to 20 closest title-overlap
+  examples, with page title, safe page URL, adapter, platform hint, and candidate
+  wishlist title. These are report-only audit samples, not index matches.
+- Fix specific official title forms for Pokémon Yellow, Pokémon Diamond Original,
+  Majora's Mask 3D title-sort formatting, Yoshi's Island: Super Mario Advance 3,
+  Donkey Kong Country 2/3 subtitles, and Final Fantasy VI-J.
+- Preserve conservative classification for modified editions, region/media
+  variations, split-part entries, guides, and platform mismatches.
+- No cache/index schema, request-budget, download-authorization, or metadata-only
+  boundary changes. Existing cache and catalog index can be reused.
