@@ -323,6 +323,7 @@ def _source_stop_requested(summary: dict[str, Any]) -> bool:
     return bool(
         summary.get("access_blocked_http_status")
         or summary.get("rate_limited_http_status")
+        or summary.get("robots_fetch_failed")
     )
 
 def _reliable_catalog_label(value: str) -> str:
@@ -1230,21 +1231,25 @@ class CatalogScanner:
             return payload, "network"
         except Exception as exc:
             detail = f"{type(exc).__name__}: {exc}"
-            summary["request_errors"] = summary.get("request_errors", 0) + 1
-            denied_status = getattr(exc, "status_code", None) or _http_access_denial_status(detail)
+            status_code = getattr(exc, "status_code", None)
+            if status_code is None:
+                status_match = re.search(r"\\bHTTP\\s+(\\d{3})\\b", detail, flags=re.IGNORECASE)
+                status_code = int(status_match.group(1)) if status_match else None
+            expected_missing = status_code in {404, 410}
+            if expected_missing:
+                summary["http_not_found_responses"] = summary.get("http_not_found_responses", 0) + 1
+            else:
+                summary["request_errors"] = summary.get("request_errors", 0) + 1
+            denied_status = status_code or _http_access_denial_status(detail)
             if denied_status in {401, 403}:
                 summary["access_blocked_http_status"] = int(denied_status)
-            rate_limited_status = (
-                getattr(exc, "status_code", None)
-                if getattr(exc, "status_code", None) == 429
-                else _http_rate_limit_status(detail)
-            )
+            rate_limited_status = status_code if status_code == 429 else _http_rate_limit_status(detail)
             if rate_limited_status == 429:
                 summary["rate_limited_http_status"] = 429
                 retry_after = getattr(exc, "retry_after", None)
                 if retry_after:
                     summary["retry_after"] = str(retry_after)[:120]
-            if len(summary["errors"]) < 12:
+            if not expected_missing and len(summary["errors"]) < 12:
                 summary["errors"].append(f"{self.core.safe_report_url(url)}: {detail}")
             return None, "error"
 
