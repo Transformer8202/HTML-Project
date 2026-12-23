@@ -865,6 +865,54 @@ class CatalogDiscoveryTests(unittest.TestCase):
         self.assertEqual(report["wishlist_unmatched_count_this_scan"], 2)
         self.assertEqual(report["catalog_supporting_references_this_scan"], 1)
 
+    def test_cached_sitemap_after_budget_is_processed_and_frontier_saved(self):
+        root_url = "https://example.test/"
+        sitemap_root = "https://example.test/sitemap-index.xml"
+        uncached_map = "https://example.test/a-uncached.xml"
+        cached_map = "https://example.test/z-cached.xml"
+        now = __import__("time").time()
+        with patch.object(core, "DATA_DIR", self.data), patch.object(core, "REPORT_DIR", self.reports):
+            scanner = catalog.CatalogScanner(core, {
+                "catalog_cache_ttl_hours": 24,
+                "catalog_max_requests_per_source": 1,
+                "catalog_request_delay_ms": 0,
+                "catalog_request_timeout_seconds": 5,
+            })
+        scanner.cache[sitemap_root] = {
+            "parser": "sitemap_xml_v2", "fetched_at": now,
+            "payload": {"kind": "sitemapindex", "urls": [uncached_map, cached_map]},
+        }
+        scanner.cache[cached_map] = {
+            "parser": "sitemap_xml_v2", "fetched_at": now,
+            "payload": {"kind": "urlset", "urls": ["https://example.test/pokemon-red/"]},
+        }
+
+        class NoNetworkFetcher:
+            def fetch_bytes(self, *args, **kwargs):
+                raise AssertionError("No uncached sitemap may be requested after the budget is spent.")
+
+        scanner.fetcher = NoNetworkFetcher()
+        summary = {
+            "root_host": "example.test", "requests": 1, "cache_hits": 0,
+            "successful_responses": 0, "cached_errors": 0, "rate_limited": False,
+            "retry_after_seconds": None, "robots_disallowed_urls": 0,
+            "_robots_policy": {"sitemaps": [sitemap_root], "groups": []},
+            "errors": [], "request_budget_reached": False,
+            "sitemap_files_examined": 0, "sitemap_page_urls_seen": 0,
+            "external_urls_skipped": 0, "catalog_record_ids": set(),
+            "matches": 0, "matched_wishlist_keys": set(),
+            "variant_references": 0, "related_title_references": 0,
+            "supporting_references": 0, "platform_mismatch_references": 0,
+            "ambiguous_records": 0, "ambiguous_record_samples": [],
+            "_no_match_page_urls": set(), "_no_match_candidate_samples_by_url": {},
+        }
+        matched = scanner._sitemaps(self.source, self.wishlist, root_url, summary)
+        self.assertTrue(matched)
+        self.assertEqual(summary["matches"], 1)
+        self.assertEqual(summary["requests"], 1)
+        self.assertEqual(summary["sitemap_frontier_pending"], 1)
+        self.assertEqual(scanner.sitemap_frontiers[self.source["id"]], [uncached_map])
+
     def test_wordpress_pagination_resumes_after_budget_on_a_later_run(self):
         first_requests = []
 
