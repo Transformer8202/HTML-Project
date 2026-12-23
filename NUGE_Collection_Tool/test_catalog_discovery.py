@@ -1800,7 +1800,10 @@ class CatalogDiscoveryTests(unittest.TestCase):
                 pass
 
             def fetch_bytes(self, url, limit, accept_html=False):
-                if core.urllib.parse.urlsplit(url).path == "/wp-json/wp/v2/posts":
+                path = core.urllib.parse.urlsplit(url).path
+                if path == "/robots.txt":
+                    return CatalogDiscoveryTests.result(url, "text/plain", b"")
+                if path == "/wp-json/wp/v2/posts":
                     posts = [{
                         "title": {"rendered": "Pokemon Red"},
                         "link": f"https://example.test/pokemon-red/release-{index}/",

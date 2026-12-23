@@ -685,6 +685,7 @@ def classify_catalog_page(
         chosen_fields.sort(
             key=lambda item: (
                 item[1]["alias_length"],
+                item[0] == "page_title_or_link_text",
                 item[1].get("numeric_suffix", False),
                 item[1]["attached_variant"],
                 2 if item[1]["relation"] == "exact" else 1,
@@ -1179,6 +1180,10 @@ class CatalogScanner:
         summary: dict[str, Any],
         root_host: str,
     ) -> tuple[dict[str, Any] | None, str]:
+        summary.setdefault("successful_fetches", 0)
+        summary.setdefault("request_failures", 0)
+        summary.setdefault("cached_failures", 0)
+        summary.setdefault("unsupported_endpoints", 0)
         cache_entry = self.cache.get(url)
         now = time.time()
         if (
@@ -1810,6 +1815,7 @@ class CatalogScanner:
         root: str,
         summary: dict[str, Any],
     ) -> bool:
+        summary.setdefault("html_index_pages_examined", 0)
         if not _robots_allows(root, summary):
             summary["robots_disallowed_urls"] += 1
             return False
