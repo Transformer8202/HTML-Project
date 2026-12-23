@@ -508,7 +508,31 @@ def add_source(url: str, label: str, authorized: bool) -> dict[str, Any]:
 # ------------------------------ Safe HTTP ----------------------------------
 
 class SafeNetworkError(RuntimeError):
-    pass
+    def __init__(
+        self,
+        message: str,
+        *,
+        status_code: int | None = None,
+        retry_after: str | None = None,
+    ) -> None:
+        super().__init__(message)
+        self.status_code = status_code
+        self.retry_after = retry_after
+
+
+def _declared_content_length(headers: dict[str, str], limit: int, label: str) -> int | None:
+    raw_length = headers.get("content-length")
+    if raw_length is None:
+        return None
+    try:
+        expected = int(raw_length)
+    except (TypeError, ValueError, OverflowError) as exc:
+        raise SafeNetworkError("Server returned an invalid Content-Length header.") from exc
+    if expected < 0:
+        raise SafeNetworkError("Server returned a negative Content-Length header.")
+    if expected > limit:
+        raise SafeNetworkError(f"{label} exceeds the configured limit ({pretty_bytes(limit)}).")
+    return expected
 
 
 SENSITIVE_QUERY_KEYS = {"token", "access_token", "api_key", "apikey", "authorization", "password", "passwd", "session", "signature", "sig", "auth"}
@@ -687,21 +711,21 @@ class SafeFetcher:
                 detail = response.reason or "HTTP error"
                 response.read(4096)
                 conn.close()
-                raise SafeNetworkError(f"Server returned HTTP {response.status} ({detail}).")
+                raise SafeNetworkError(
+                    f"Server returned HTTP {response.status} ({detail}).",
+                    status_code=response.status,
+                    retry_after=headers.get("retry-after"),
+                )
             content_type = headers.get("content-type", "").split(";", 1)[0].strip().casefold()
             if not accept_html and content_type in {"text/html", "application/xhtml+xml", "application/json", "application/xml", "text/xml"}:
                 response.read(4096)
                 conn.close()
                 raise SafeNetworkError(f"Server returned a webpage/data response ({content_type}), not a game file.")
-            length = headers.get("content-length")
-            if length:
-                try:
-                    if int(length) > limit:
-                        response.read(4096)
-                        conn.close()
-                        raise SafeNetworkError(f"Response exceeds the configured limit ({pretty_bytes(limit)}).")
-                except ValueError:
-                    pass
+            try:
+                expected_length = _declared_content_length(headers, limit, "Response")
+            except SafeNetworkError:
+                conn.close()
+                raise
             chunks: list[bytes] = []
             total = 0
             try:
@@ -713,8 +737,16 @@ class SafeFetcher:
                     if total > limit:
                         raise SafeNetworkError(f"Response exceeded the configured limit ({pretty_bytes(limit)}).")
                     chunks.append(chunk)
+            except http.client.IncompleteRead as exc:
+                raise SafeNetworkError(
+                    "HTTP response ended before its framed body was complete."
+                ) from exc
             finally:
                 conn.close()
+            if expected_length is not None and total != expected_length:
+                raise SafeNetworkError(
+                    f"Incomplete response: expected {expected_length} bytes but received {total}."
+                )
             body = b"".join(chunks)
             if not accept_html and looks_like_web_response(body[:2048]):
                 raise SafeNetworkError("Downloaded content begins like HTML/XML/JSON; it is not accepted as a game file.")
@@ -750,15 +782,11 @@ class SafeFetcher:
                 response.read(4096)
                 conn.close()
                 raise SafeNetworkError(f"Server returned a webpage/data response ({content_type}), not a game file.")
-            length = headers.get("content-length")
-            if length:
-                try:
-                    if int(length) > limit:
-                        response.read(4096)
-                        conn.close()
-                        raise SafeNetworkError(f"File exceeds configured maximum ({pretty_bytes(limit)}).")
-                except ValueError:
-                    pass
+            try:
+                expected_length = _declared_content_length(headers, limit, "File")
+            except SafeNetworkError:
+                conn.close()
+                raise
             destination.parent.mkdir(parents=True, exist_ok=True)
             total = 0
             first = bytearray()
@@ -774,8 +802,17 @@ class SafeFetcher:
                         if len(first) < 2048:
                             first.extend(chunk[:2048 - len(first)])
                         out.write(chunk)
+                    if expected_length is not None and total != expected_length:
+                        raise SafeNetworkError(
+                            f"Incomplete download: expected {expected_length} bytes but received {total}."
+                        )
                     out.flush()
                     os.fsync(out.fileno())
+            except http.client.IncompleteRead as exc:
+                destination.unlink(missing_ok=True)
+                raise SafeNetworkError(
+                    "HTTP download ended before its framed body was complete."
+                ) from exc
             except Exception:
                 try:
                     destination.unlink(missing_ok=True)
