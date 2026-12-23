@@ -127,6 +127,7 @@ REMAKE_TERMS = {"remake", "remastered", "remaster", "hd"}
 OFFICIAL_SUBTITLE_SUFFIXES = {
     "super mario advance 2": {("super", "mario", "world")},
     "super mario advance 4": {("super", "mario", "bros", "3")},
+    "pokemon yellow": {("special", "pikachu", "edition")},
     "donkey kong country 2": {("diddys", "kong", "quest")},
     "donkey kong country 3": {("dixie", "kongs", "double", "trouble")},
     "final fantasy vi": {("j",)},
