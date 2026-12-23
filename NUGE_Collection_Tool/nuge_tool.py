@@ -650,7 +650,12 @@ class SafeFetcher:
             for host in (allowed_hosts or set()) if str(host).strip()
         }
 
-    def _request(self, url: str, headers: dict[str, str]) -> tuple[http.client.HTTPResponse, http.client.HTTPConnection]:
+    def _request(
+        self,
+        url: str,
+        headers: dict[str, str],
+        timeout: float | None = None,
+    ) -> tuple[http.client.HTTPResponse, http.client.HTTPConnection]:
         parsed = urllib.parse.urlsplit(url)
         if parsed.scheme not in {"http", "https"} or not parsed.hostname:
             raise SafeNetworkError("Only absolute HTTP(S) URLs are supported.")
@@ -672,10 +677,11 @@ class SafeFetcher:
         ips = resolve_public_ips(host, port)
         ip = ips[0]
         conn: http.client.HTTPConnection
+        request_timeout = self.timeout if timeout is None else max(0.1, min(self.timeout, float(timeout)))
         if parsed.scheme == "https":
-            conn = PinnedHTTPSConnection(host, port, ip, self.timeout)
+            conn = PinnedHTTPSConnection(host, port, ip, request_timeout)
         else:
-            conn = PinnedHTTPConnection(host, port, ip, self.timeout)
+            conn = PinnedHTTPConnection(host, port, ip, request_timeout)
         path = urllib.parse.urlunsplit(("", "", parsed.path or "/", parsed.query, ""))
         request_headers = {"User-Agent": USER_AGENT, "Accept": "*/*", "Connection": "close", **headers}
         # Host is explicitly set to the DNS name; TCP is pinned to the resolved IP.
@@ -697,17 +703,34 @@ class SafeFetcher:
                 pass
             raise
 
+    @staticmethod
+    def _set_deadline_timeout(conn: http.client.HTTPConnection, deadline: float) -> None:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            try:
+                conn.close()
+            finally:
+                raise SafeNetworkError("HTTP request exceeded its total time deadline.")
+        if conn.sock is not None:
+            conn.sock.settimeout(remaining)
+
     def fetch_bytes(self, url: str, limit: int = MAX_PAGE_BYTES, accept_html: bool = False) -> FetchResult:
         current = url
         visited: set[str] = set()
+        deadline = time.monotonic() + self.timeout
         for hop in range(self.max_redirects + 1):
             if current in visited:
                 raise SafeNetworkError("Redirect loop detected.")
             visited.add(current)
-            response, conn = self._request(current, {})
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise SafeNetworkError("HTTP request exceeded its total time deadline.")
+            response, conn = self._request(current, {}, timeout=remaining)
+            self._set_deadline_timeout(conn, deadline)
             headers = {k.casefold(): v for k, v in response.getheaders()}
             if response.status in {301, 302, 303, 307, 308}:
                 location = headers.get("location")
+                self._set_deadline_timeout(conn, deadline)
                 response.read(4096)
                 conn.close()
                 if not location:
@@ -718,6 +741,7 @@ class SafeFetcher:
                 continue
             if response.status != 200:
                 detail = response.reason or "HTTP error"
+                self._set_deadline_timeout(conn, deadline)
                 response.read(4096)
                 conn.close()
                 raise SafeNetworkError(
@@ -727,6 +751,7 @@ class SafeFetcher:
                 )
             content_type = headers.get("content-type", "").split(";", 1)[0].strip().casefold()
             if not accept_html and content_type in {"text/html", "application/xhtml+xml", "application/json", "application/xml", "text/xml"}:
+                self._set_deadline_timeout(conn, deadline)
                 response.read(4096)
                 conn.close()
                 raise SafeNetworkError(f"Server returned a webpage/data response ({content_type}), not a game file.")
@@ -739,6 +764,7 @@ class SafeFetcher:
             total = 0
             try:
                 while True:
+                    self._set_deadline_timeout(conn, deadline)
                     chunk = response.read(64 * 1024)
                     if not chunk:
                         break
@@ -750,6 +776,8 @@ class SafeFetcher:
                 raise SafeNetworkError(
                     "HTTP response ended before its framed body was complete."
                 ) from exc
+            except (TimeoutError, socket.timeout) as exc:
+                raise SafeNetworkError("HTTP response exceeded its total time deadline.") from exc
             finally:
                 conn.close()
             if expected_length is not None and total != expected_length:
@@ -765,14 +793,20 @@ class SafeFetcher:
     def fetch_to_path(self, url: str, destination: Path, limit: int) -> FetchResult:
         current = url
         visited: set[str] = set()
+        deadline = time.monotonic() + self.timeout
         for hop in range(self.max_redirects + 1):
             if current in visited:
                 raise SafeNetworkError("Redirect loop detected.")
             visited.add(current)
-            response, conn = self._request(current, {})
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise SafeNetworkError("HTTP request exceeded its total time deadline.")
+            response, conn = self._request(current, {}, timeout=remaining)
+            self._set_deadline_timeout(conn, deadline)
             headers = {k.casefold(): v for k, v in response.getheaders()}
             if response.status in {301, 302, 303, 307, 308}:
                 location = headers.get("location")
+                self._set_deadline_timeout(conn, deadline)
                 response.read(4096)
                 conn.close()
                 if not location:
@@ -783,11 +817,17 @@ class SafeFetcher:
                 continue
             if response.status != 200:
                 detail = response.reason or "HTTP error"
+                self._set_deadline_timeout(conn, deadline)
                 response.read(4096)
                 conn.close()
-                raise SafeNetworkError(f"Server returned HTTP {response.status} ({detail}).")
+                raise SafeNetworkError(
+                    f"Server returned HTTP {response.status} ({detail}).",
+                    status_code=response.status,
+                    retry_after=headers.get("retry-after"),
+                )
             content_type = headers.get("content-type", "").split(";", 1)[0].strip().casefold()
             if content_type in {"text/html", "application/xhtml+xml", "application/json", "application/xml", "text/xml"}:
+                self._set_deadline_timeout(conn, deadline)
                 response.read(4096)
                 conn.close()
                 raise SafeNetworkError(f"Server returned a webpage/data response ({content_type}), not a game file.")
@@ -802,6 +842,7 @@ class SafeFetcher:
             try:
                 with destination.open("wb") as out:
                     while True:
+                        self._set_deadline_timeout(conn, deadline)
                         chunk = response.read(256 * 1024)
                         if not chunk:
                             break
@@ -822,6 +863,9 @@ class SafeFetcher:
                 raise SafeNetworkError(
                     "HTTP download ended before its framed body was complete."
                 ) from exc
+            except (TimeoutError, socket.timeout) as exc:
+                destination.unlink(missing_ok=True)
+                raise SafeNetworkError("HTTP download exceeded its total time deadline.") from exc
             except Exception:
                 try:
                     destination.unlink(missing_ok=True)
