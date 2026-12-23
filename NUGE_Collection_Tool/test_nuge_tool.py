@@ -4,6 +4,7 @@ import unittest
 import zipfile
 import zlib
 import threading
+import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from unittest.mock import patch
@@ -371,6 +372,49 @@ class NetworkTransferIntegrityTests(unittest.TestCase):
                     exact_result = fetcher.fetch_to_path(base + "/exact", target, 1024)
                     self.assertEqual(exact_result.size, len(expected))
                     self.assertEqual(target.read_bytes(), expected)
+        finally:
+            server.shutdown()
+            server.server_close()
+            thread.join(timeout=2)
+
+
+    def test_slow_trickle_body_cannot_extend_total_request_deadline(self):
+        class SlowHandler(BaseHTTPRequestHandler):
+            protocol_version = "HTTP/1.1"
+
+            def do_GET(self):
+                self.send_response(200)
+                self.send_header("Content-Type", "application/octet-stream")
+                self.send_header("Content-Length", "3")
+                self.end_headers()
+                try:
+                    self.wfile.write(b"A")
+                    self.wfile.flush()
+                    time.sleep(3)
+                    self.wfile.write(b"B")
+                    self.wfile.flush()
+                    time.sleep(3)
+                    self.wfile.write(b"C")
+                    self.wfile.flush()
+                except OSError:
+                    pass
+
+            def log_message(self, *_args):
+                pass
+
+        server = ThreadingHTTPServer(("127.0.0.1", 0), SlowHandler)
+        server.daemon_threads = True
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            url = f"http://127.0.0.1:{server.server_port}/trickle"
+            fetcher = tool.SafeFetcher(timeout=5, allow_nonstandard_ports=True)
+            started = time.monotonic()
+            with patch("nuge_tool.resolve_public_ips", return_value=["127.0.0.1"]):
+                with self.assertRaises(tool.SafeNetworkError):
+                    fetcher.fetch_bytes(url, 1024)
+            elapsed = time.monotonic() - started
+            self.assertLess(elapsed, 6.5)
         finally:
             server.shutdown()
             server.server_close()
