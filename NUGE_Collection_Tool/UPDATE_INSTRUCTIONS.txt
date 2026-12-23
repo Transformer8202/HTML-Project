@@ -1,4 +1,4 @@
-NUGE COLLECTION TOOL v1.4.12 UPDATE
+NUGE COLLECTION TOOL v1.4.13 UPDATE
 ====================================
 
 1. Close the running NUGE Collection Tool.
@@ -15,19 +15,24 @@ NUGE COLLECTION TOOL v1.4.12 UPDATE
    saved sources, wishlist, discovery history, catalog index/cache, reports,
    and library settings.
 5. Keep E:\ROM_Downloader\NUGE_Game_Wishlist.json in place.
-6. Launch Run_NUGE_Collection_Tool.bat and confirm the header reports v1.4.12.
+6. Launch Run_NUGE_Collection_Tool.bat and confirm the header reports v1.4.13.
 7. Run option 2 to rebuild catalog classifications. No cache reset is needed.
 
 WHAT CHANGED
 ------------
-- Known Pokémon hack modifiers inserted into base-title names are now
-  recognized only for their audited title pairings and classified as variants,
-  not exact original releases. This covers examples such as Volt Yellow, Blaze
-  Black 2, Super Fire Red, Cloud White 2, and Theta Emerald EX.
-- Official Pokémon Super Mystery Dungeon remains an exact standalone title;
-  modifier words are not applied globally. Cross-platform variants such as
-  Light Platinum remain platform mismatches rather than exact DS matches.
-- The application version and User-Agent now report v1.4.12.
+- New audited Pokémon rules cover Boundless/Infinite Black 2, Aether/Volt White
+  2, Volt White 2 Redux, Blaze Black 2 Redux, Origin Heart Gold, Polished
+  Crystal, more Emerald/Platinum hacks, Dark Diamond, and Super Glazed.
+- Complete named hack titles map to documented bases: Volt Yellow Anime Version
+  and Shiny Gold to FireRed; Fool's Gold to Crystal; Sacred Gold to HeartGold;
+  Storm Silver to SoulSilver. This prevents name words such as "Gold" from
+  assigning those hacks to an unrelated base game.
+- "The Last Fire Red" is recognized as a variant while its cheats page remains
+  supporting-only. Official Pokémon Super Mystery Dungeon remains exact;
+  combined titles such as Ancient Ruby and Sapphire remain unassigned.
+- Sitemap traversal and page de-duplication are faster, and prefiltered
+  candidate lookup no longer rescans the entire wishlist for every page.
+- The application version and User-Agent now report v1.4.13.
 - Catalog titles now treat "&" and "and" as equivalent; a catalog may omit a
   standalone "and" from a title/slug without losing an otherwise exact match.
 - The match still requires all remaining title tokens in the same order.

@@ -11,6 +11,7 @@ from __future__ import annotations
 import hashlib
 import heapq
 import html
+from collections import deque
 import json
 import re
 import time
@@ -151,18 +152,69 @@ POKEMON_HACK_INSERTIONS = {
         "blazing", "unova", "aurora",
     }),
     ("pokemon", "leaf", "green"): frozenset({"perfect"}),
-    ("pokemon", "black", "2"): frozenset({"pitch", "primeval", "blaze"}),
-    ("pokemon", "white", "2"): frozenset({"hoenn", "cloud"}),
+    ("pokemon", "black", "2"): frozenset({
+        "pitch", "primeval", "blaze", "boundless", "infinite",
+    }),
+    ("pokemon", "white", "2"): frozenset({"hoenn", "cloud", "aether", "volt"}),
+    ("pokemon", "heart", "gold"): frozenset({"origin"}),
     ("pokemon", "soul", "silver"): frozenset({"absolute"}),
     ("pokemon", "yellow"): frozenset({"volt", "recharged"}),
+    ("pokemon", "white"): frozenset({"cloud", "aether", "volt"}),
     ("pokemon", "ultra", "sun"): frozenset({"fire"}),
     ("pokemon", "ruby"): frozenset({"pigment", "ancient"}),
     ("pokemon", "sapphire"): frozenset({"ancient"}),
-    ("pokemon", "crystal"): frozenset({"quarantine"}),
-    ("pokemon", "emerald"): frozenset({"theta"}),
-    ("pokemon", "platinum"): frozenset({"light"}),
+    ("pokemon", "crystal"): frozenset({"quarantine", "polished"}),
+    ("pokemon", "emerald"): frozenset({"theta", "another", "altered"}),
+    ("pokemon", "platinum"): frozenset({
+        "light", "distorted", "bloody", "renegade", "perfect", "prestigious",
+    }),
+    ("pokemon", "diamond"): frozenset({"dark"}),
+    ("pokemon", "glazed"): frozenset({"super"}),
 }
 
+# Multiword insertions are separate from single-token modifiers so they stay
+# explicit and title-bound (for example, "The Last Fire Red").
+POKEMON_HACK_INSERTION_PHRASES = {
+    ("pokemon", "fire", "red"): frozenset({("the", "last")}),
+}
+
+# Some named hacks do not contain their base game's title. These mappings are
+# based on an explicit hack-of relationship and are checked only against the
+# entire distinctive title phrase, never by a generic franchise substring.
+POKEMON_HACK_NAMED_TITLE_BASES = {
+    ("pokemon", "volt", "yellow", "anime", "version"): frozenset({
+        ("pokemon", "fire", "red"),
+    }),
+    ("pokemon", "shiny", "gold"): frozenset({
+        ("pokemon", "fire", "red"),
+    }),
+    ("pokemon", "fools", "gold"): frozenset({
+        ("pokemon", "crystal"),
+    }),
+    ("pokemon", "fool", "s", "gold"): frozenset({
+        ("pokemon", "crystal"),
+    }),
+    ("pokemon", "sacred", "gold"): frozenset({
+        ("pokemon", "heart", "gold"),
+    }),
+    ("pokemon", "storm", "silver"): frozenset({
+        ("pokemon", "soul", "silver"),
+    }),
+}
+
+# Only these audited variant names may retain a non-release suffix after the
+# base title. All other extra title words remain disqualifying.
+POKEMON_HACK_INSERTION_SUFFIXES = {
+    (("pokemon", "white", "2"), ("volt",)): frozenset({("redux",)}),
+    (("pokemon", "black", "2"), ("blaze",)): frozenset({("redux",)}),
+}
+
+POKEMON_HACK_COMPOUND_TITLE_TOKENS = {
+    "firered": ("fire", "red"),
+    "leafgreen": ("leaf", "green"),
+    "heartgold": ("heart", "gold"),
+    "soulsilver": ("soul", "silver"),
+}
 def _normalized_tokens(core: Any, value: str) -> list[str]:
     decoded = urllib.parse.unquote(str(value or "")).replace("&", " and ")
     tokens = core.normalize_text(decoded).split()
@@ -278,6 +330,116 @@ def _identity_alias_token_variants(tokens: list[str]) -> list[list[str]]:
     return variants
 
 
+def _pokemon_hack_alias_token_forms(alias_tokens: list[str]) -> list[list[str]]:
+    """Return only explicit Pokémon naming forms for an existing base alias."""
+    forms = [list(alias_tokens)]
+    without_version = [token for token in alias_tokens if token != "version"]
+    if without_version and without_version not in forms:
+        forms.append(without_version)
+
+    for form in list(forms):
+        for index, token in enumerate(form):
+            compound = POKEMON_HACK_COMPOUND_TITLE_TOKENS.get(token)
+            if not compound:
+                continue
+            expanded = form[:index] + list(compound) + form[index + 1:]
+            if expanded not in forms:
+                forms.append(expanded)
+    return forms
+
+
+def _pokemon_named_variant_identity(
+    core: Any,
+    value: str,
+    alias: str,
+    *,
+    is_url: bool,
+) -> dict[str, Any] | None:
+    """Map a complete, audited hack title to its documented base-game alias."""
+    tokens = _normalized_tokens(core, value)
+    if is_url:
+        tokens = [token for token in tokens if token not in HACK_PATH_MARKERS]
+    alias_forms = _pokemon_hack_alias_token_forms(_normalized_tokens(core, alias))
+
+    for hack_title, base_aliases in POKEMON_HACK_NAMED_TITLE_BASES.items():
+        matching_base = next(
+            (base for base in alias_forms if tuple(base) in base_aliases),
+            None,
+        )
+        if matching_base is None:
+            continue
+        for start in _phrase_positions(tokens, list(hack_title)):
+            before = tokens[:start]
+            after = tokens[start + len(hack_title):]
+            if is_url:
+                before = [
+                    token for token in before
+                    if token not in SAFE_PREFIX_TOKENS and not token.isdigit()
+                ]
+            else:
+                before = [
+                    token for token in before
+                    if token not in SAFE_PREFIX_TOKENS
+                ]
+            if before or _identity_suffix_tokens(after, is_url=is_url):
+                continue
+            marker = " ".join(hack_title[1:])
+            return {
+                "relation": "variant",
+                "markers": [marker],
+                "extras": [marker],
+                "alias_length": len(matching_base),
+                "attached_variant": True,
+            }
+    return None
+
+
+def _pokemon_variant_suffix_allowed(
+    alias_tokens: list[str],
+    modifier_tokens: tuple[str, ...],
+    raw_after: list[str],
+    *,
+    is_url: bool,
+) -> bool:
+    """Allow no extra title words except a small set of audited suffix forms."""
+    if not raw_after:
+        return True
+
+    cleaned_after = _identity_suffix_tokens(raw_after, is_url=is_url)
+    if not cleaned_after:
+        # A naked number after a shorter base title may be a sequel number, not
+        # a harmless catalog ID. Do not erase that distinction for hack matching.
+        if not any(token.isdigit() for token in raw_after) or any(
+            token.isdigit() for token in alias_tokens
+        ):
+            return True
+        return False
+
+    if (
+        tuple(alias_tokens) == ("pokemon", "emerald")
+        and modifier_tokens == ("theta",)
+        and raw_after == ["ex"]
+    ):
+        return True
+
+    allowed_suffixes = POKEMON_HACK_INSERTION_SUFFIXES.get(
+        (tuple(alias_tokens), modifier_tokens), frozenset(),
+    )
+    for suffix in allowed_suffixes:
+        if tuple(raw_after[:len(suffix)]) != suffix:
+            continue
+        remainder = raw_after[len(suffix):]
+        if all(
+            token in SAFE_SUFFIX_TOKENS
+            or token in {"e", "u"}
+            or (token.startswith("v") and token[1:].isdigit())
+            or (is_url and token.isdigit())
+            for token in remainder
+        ):
+            return True
+    return False
+
+
 def _pokemon_inserted_variant_identity(
     core: Any,
     value: str,
@@ -285,53 +447,54 @@ def _pokemon_inserted_variant_identity(
     *,
     is_url: bool,
 ) -> dict[str, Any] | None:
-    """Recognize only audited Pokémon hack modifiers inserted inside a base title."""
+    """Recognize only audited Pokémon hack modifiers inserted into a base title."""
     tokens = _normalized_tokens(core, value)
     if is_url:
         # A hack-category path is metadata, not part of the game-title phrase.
         tokens = [token for token in tokens if token not in HACK_PATH_MARKERS]
     alias_tokens = _normalized_tokens(core, alias)
-    allowed_modifiers = POKEMON_HACK_INSERTIONS.get(tuple(alias_tokens))
-    if not allowed_modifiers:
-        return None
 
-    for index in range(1, len(tokens)):
-        modifier = tokens[index]
-        if modifier not in allowed_modifiers:
+    for base_alias_tokens in _pokemon_hack_alias_token_forms(alias_tokens):
+        allowed_modifiers = POKEMON_HACK_INSERTIONS.get(tuple(base_alias_tokens))
+        if not allowed_modifiers:
             continue
-        reduced = tokens[:index] + tokens[index + 1:]
-        for start in _phrase_positions(reduced, alias_tokens):
-            before = reduced[:start]
-            after = reduced[start + len(alias_tokens):]
-            if is_url:
-                before = [
-                    token for token in before
-                    if token not in SAFE_PREFIX_TOKENS and not token.isdigit()
-                ]
-            else:
-                before = [token for token in before if token not in SAFE_PREFIX_TOKENS]
-            after = _identity_suffix_tokens(after, is_url=is_url)
-            # Theta Emerald EX is a known naming form. Permit only that
-            # specific trailing EX tag; all other extra title words still fail.
-            allowed_after = (
-                not after
-                or (
-                    tuple(alias_tokens) == ("pokemon", "emerald")
-                    and modifier == "theta"
-                    and after == ["ex"]
-                )
-            )
-            if before or not allowed_after:
-                continue
-            return {
-                "relation": "variant",
-                "markers": [modifier],
-                "extras": [modifier],
-                "alias_length": len(alias_tokens),
-                "attached_variant": True,
-            }
-    return None
+        modifier_options = [(modifier,) for modifier in sorted(allowed_modifiers)]
+        modifier_options.extend(sorted(
+            POKEMON_HACK_INSERTION_PHRASES.get(tuple(base_alias_tokens), ())
+        ))
 
+        for index in range(1, len(tokens)):
+            for modifier_tokens in modifier_options:
+                end = index + len(modifier_tokens)
+                if tuple(tokens[index:end]) != modifier_tokens:
+                    continue
+                reduced = tokens[:index] + tokens[end:]
+                for start in _phrase_positions(reduced, base_alias_tokens):
+                    before = reduced[:start]
+                    raw_after = reduced[start + len(base_alias_tokens):]
+                    if is_url:
+                        before = [
+                            token for token in before
+                            if token not in SAFE_PREFIX_TOKENS and not token.isdigit()
+                        ]
+                    else:
+                        before = [
+                            token for token in before
+                            if token not in SAFE_PREFIX_TOKENS
+                        ]
+                    if before or not _pokemon_variant_suffix_allowed(
+                        base_alias_tokens, modifier_tokens, raw_after, is_url=is_url,
+                    ):
+                        continue
+                    marker = " ".join(modifier_tokens)
+                    return {
+                        "relation": "variant",
+                        "markers": [marker],
+                        "extras": [marker],
+                        "alias_length": len(base_alias_tokens),
+                        "attached_variant": True,
+                    }
+    return None
 
 def _field_identity(
     core: Any,
@@ -479,6 +642,11 @@ def classify_catalog_page(
             )
             if slug_result:
                 field_results.append(("url_slug", slug_result, alias))
+            slug_named_pokemon_variant = _pokemon_named_variant_identity(
+                core, path, alias, is_url=True,
+            )
+            if slug_named_pokemon_variant:
+                field_results.append(("url_slug", slug_named_pokemon_variant, alias))
             slug_pokemon_variant = _pokemon_inserted_variant_identity(
                 core, path, alias, is_url=True,
             )
@@ -489,6 +657,11 @@ def classify_catalog_page(
             )
             if label_result:
                 field_results.append(("page_title_or_link_text", label_result, alias))
+            label_named_pokemon_variant = _pokemon_named_variant_identity(
+                core, label, alias, is_url=False,
+            )
+            if label_named_pokemon_variant:
+                field_results.append(("page_title_or_link_text", label_named_pokemon_variant, alias))
             label_pokemon_variant = _pokemon_inserted_variant_identity(
                 core, label, alias, is_url=False,
             )
@@ -957,6 +1130,7 @@ class CatalogScanner:
 
         alias_records: list[tuple[dict[str, Any], frozenset[str]]] = []
         token_to_alias_indices: dict[str, list[int]] = {}
+        named_hack_title_game_ids: dict[tuple[str, ...], set[int]] = {}
         fallback_games: list[dict[str, Any]] = []
         for game in wishlist:
             aliases = [str(game.get("title", ""))]
@@ -977,12 +1151,25 @@ class CatalogScanner:
                 alias_records.append((game, alias_tokens))
                 for token in alias_tokens:
                     token_to_alias_indices.setdefault(token, []).append(alias_index)
+                normalized_alias = _normalized_tokens(self.core, alias)
+                for base_form in _pokemon_hack_alias_token_forms(normalized_alias):
+                    for hack_title, base_aliases in POKEMON_HACK_NAMED_TITLE_BASES.items():
+                        if tuple(base_form) in base_aliases:
+                            named_hack_title_game_ids.setdefault(hack_title, set()).add(id(game))
             if has_unindexed_alias:
                 fallback_games.append(game)
 
         self._no_match_index_wishlist = wishlist
         self._no_match_alias_records = alias_records
         self._no_match_token_index = token_to_alias_indices
+        self._no_match_named_hack_title_game_ids = named_hack_title_game_ids
+        # Preserve original wishlist order without rescanning all entries for
+        # every page. This keeps the inverted prefilter's cost proportional to
+        # the small candidate set rather than the full wishlist size.
+        self._no_match_game_by_id = {id(game): game for game in wishlist}
+        self._no_match_game_order = {
+            id(game): index for index, game in enumerate(wishlist)
+        }
         # Rare aliases made only of ignored/common words cannot be safely
         # prefiltered, so retain their games as conservative always-check cases.
         self._no_match_fallback_games = fallback_games
@@ -996,12 +1183,19 @@ class CatalogScanner:
         """Conservatively prefilter titles; the full classifier still decides identity."""
         self._prepare_no_match_candidate_index(wishlist)
         path = urllib.parse.urlsplit(page_url).path
+        title_tokens = _normalized_tokens(self.core, title or "")
+        path_tokens = _normalized_tokens(self.core, path)
         page_tokens = (
-            set(_normalized_tokens(self.core, title or ""))
-            | set(_normalized_tokens(self.core, path))
+            set(title_tokens) | set(path_tokens)
         ) - NO_MATCH_IGNORED_TOKENS
 
         candidate_game_ids = {id(game) for game in self._no_match_fallback_games}
+        for hack_title, game_ids in self._no_match_named_hack_title_game_ids.items():
+            if (
+                _phrase_positions(title_tokens, list(hack_title))
+                or _phrase_positions(path_tokens, list(hack_title))
+            ):
+                candidate_game_ids.update(game_ids)
         candidate_alias_indices: set[int] = set()
         for token in page_tokens:
             candidate_alias_indices.update(self._no_match_token_index.get(token, ()))
@@ -1009,7 +1203,11 @@ class CatalogScanner:
             id(self._no_match_alias_records[index][0])
             for index in candidate_alias_indices
         )
-        return [game for game in wishlist if id(game) in candidate_game_ids]
+        ordered_ids = sorted(
+            candidate_game_ids,
+            key=self._no_match_game_order.__getitem__,
+        )
+        return [self._no_match_game_by_id[game_id] for game_id in ordered_ids]
 
     def _note_no_match_page(
         self,
@@ -1297,11 +1495,15 @@ class CatalogScanner:
             sitemap_urls.append(urllib.parse.urljoin(origin, "sitemap.xml"))
 
         page_urls: list[str] = []
+        seen_page_urls: set[str] = set()
         visited_maps: set[str] = set()
-        map_queue = list(sitemap_urls)
+        map_queue = deque(dict.fromkeys(
+            _canonical_page_url(url) for url in sitemap_urls
+        ))
+        queued_maps = set(map_queue)
         while map_queue:
-            sitemap_url = map_queue.pop(0)
-            sitemap_url = _canonical_page_url(sitemap_url)
+            sitemap_url = map_queue.popleft()
+            queued_maps.discard(sitemap_url)
             if sitemap_url in visited_maps:
                 continue
             visited_maps.add(sitemap_url)
@@ -1324,19 +1526,23 @@ class CatalogScanner:
                     if not _same_host_url(absolute, summary["root_host"], self.core):
                         summary["external_urls_skipped"] += 1
                         continue
-                    child_maps.append(absolute)
+                    child_maps.append(_canonical_page_url(absolute))
                 child_maps.sort(key=lambda item: (
                     0 if set(self.core.normalize_text(urllib.parse.urlsplit(item).path).split()) & {"post", "game", "rom", "product"} else 1,
                     item,
                 ))
                 for child in child_maps:
-                    if child not in visited_maps and child not in map_queue:
+                    if child not in visited_maps and child not in queued_maps:
+                        queued_maps.add(child)
                         map_queue.append(child)
             else:
                 for raw in urls:
                     absolute = urllib.parse.urljoin(sitemap_url, str(raw))
                     if _same_host_url(absolute, summary["root_host"], self.core):
-                        page_urls.append(_canonical_page_url(absolute))
+                        canonical = _canonical_page_url(absolute)
+                        if canonical not in seen_page_urls:
+                            seen_page_urls.add(canonical)
+                            page_urls.append(canonical)
                     else:
                         summary["external_urls_skipped"] += 1
         summary["sitemap_page_urls_seen"] += len(page_urls)

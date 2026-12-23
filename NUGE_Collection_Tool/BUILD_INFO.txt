@@ -1,9 +1,23 @@
 NUGE COLLECTION TOOL — LIGHTWEIGHT EDITION
 =========================================
-Version: 1.4.12
+Version: 1.4.13
 Build date: 2026-12-22
 Runtime: Python 3.11+ standard library only
 Interface: Interactive Windows terminal menu
+
+V1.4.13 — CATALOG ACCURACY AND PERFORMANCE
+--------------------------------------------
+- Expand title-bound Pokémon hack identity rules for report-audited variants
+  and explicit, full-title mappings to documented base games. Modifier and
+  suffix exceptions remain narrowly scoped to named title/base relationships.
+- Keep official titles exact, combined-game ambiguity unresolved, platform
+  mismatches visible, and guides/cheats classified as supporting references.
+- Replace linear sitemap queue removals and membership checks with a deque and
+  queued set; de-duplicate page URLs across sitemap files before classification.
+- Reuse a precomputed wishlist-order lookup when returning candidate games,
+  avoiding a full wishlist rescan for every page while preserving input order.
+- No request-budget, cache/index schema, download-eligibility, or user-data
+  changes. Existing cache metadata is reclassified in place on the next scan.
 
 V1.4.12 — CONSERVATIVE POKÉMON VARIANT IDENTIFICATION
 ------------------------------------------------------

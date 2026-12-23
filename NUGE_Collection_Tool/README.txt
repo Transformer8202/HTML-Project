@@ -1,7 +1,7 @@
 NUGE COLLECTION TOOL — LIGHTWEIGHT EDITION
 =========================================
 
-CURRENT DEFAULT: FREE CATALOG MODE (V1.4.12)
+CURRENT DEFAULT: FREE CATALOG MODE (V1.4.13)
 ---------------------------------------------
 The normal Windows launcher uses a local, standard-library catalog indexer. It
 does not call the OpenAI API, read OPENAI_API_KEY, or require paid credits.
@@ -38,19 +38,28 @@ PERFORMANCE WITHOUT MATCH-QUALITY TRADEOFFS
   rules, variant detection, and platform checks are unchanged.
 
 
-POKÉMON VARIANT IDENTITY (V1.4.12)
+POKÉMON VARIANT IDENTITY (V1.4.13)
 ----------------------------------
-- Recognize only audited hack modifiers inserted into specific Pokémon base
-  titles, such as "Pokemon Volt Yellow", "Pokemon Blaze Black 2", and
-  "Pokemon Super Fire Red". These pages are classified as variants, never as
-  exact original releases.
-- Modifier allowlists are tied to the exact base-title token sequence; words
-  such as "Super" are not global variant markers. Official "Pokemon Super
-  Mystery Dungeon" remains an exact, separate wishlist identity.
-- Preserve platform mismatches (for example, a GBA Light Platinum page remains
-  distinct from the Nintendo DS Pokémon Platinum release).
-- Cached catalog metadata is reclassified on the next scan. No cache/index
-  reset, wishlist edit, request-budget change, or data migration is required.
+- Expand audited, title-bound modifier rules for Boundless/Infinite Black 2,
+  Aether/Volt White 2, Origin Heart Gold, Polished Crystal, additional Emerald
+  and Platinum hacks, Dark Diamond, and Super Glazed.
+- Map complete, source-identified hack titles to their documented bases:
+  Volt Yellow Anime Version and Shiny Gold to FireRed; Fool's Gold to Crystal;
+  Sacred Gold to HeartGold; and Storm Silver to SoulSilver.
+- Allow only the explicit Redux suffixes for Volt White 2 Redux and Blaze Black
+  2 Redux. The multiword "The Last Fire Red" is a variant, while its cheats
+  page remains supporting-only.
+- Named-hack mappings are checked only when the full distinctive title phrase
+  is present and the documented base game exists in the wishlist. "Super" is
+  not a global marker; official "Pokemon Super Mystery Dungeon" remains exact.
+- Preserve combined/ambiguous titles such as Ancient Ruby and Sapphire rather
+  than assigning them to one base game arbitrarily.
+- Sitemap traversal uses a deque plus a queued set and de-duplicates page URLs
+  across sitemap files before classification.
+- Candidate lookup returns prefiltered games in original wishlist order without
+  rescanning the full wishlist for each catalog page.
+- Cached metadata is reclassified on the next scan. No cache/index reset,
+  request-budget change, or data migration is required.
 
 A minimalist Windows command-line utility. No desktop app, local web server,
 Edge window, browser automation, or third-party Python packages.
