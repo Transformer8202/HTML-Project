@@ -230,22 +230,55 @@ def atomic_write(path: Path, data: bytes) -> None:
         tmp.unlink(missing_ok=True)
 
 
+class DataFileCorruptionError(RuntimeError):
+    """Raised when persisted JSON cannot be read safely without risking data loss."""
+
+
+def _preserve_corrupt_json(path: Path, cause: BaseException) -> DataFileCorruptionError:
+    path = Path(path)
+    preserved = ""
+    if path.is_file():
+        stamp = datetime.now(timezone.utc).strftime("%Y%m%d_%H%M%S_%f")
+        corrupt_path = path.with_name(f"{path.name}.corrupt.{stamp}")
+        sequence = 1
+        while corrupt_path.exists():
+            corrupt_path = path.with_name(f"{path.name}.corrupt.{stamp}.{sequence}")
+            sequence += 1
+        try:
+            shutil.copy2(path, corrupt_path)
+            preserved = f" A byte-for-byte copy was preserved at: {corrupt_path}."
+        except OSError as copy_error:
+            preserved = f" The original file was left untouched, but its safety copy failed: {copy_error}."
+    return DataFileCorruptionError(
+        f"Refusing to load or overwrite '{path}' because its JSON data is unreadable "
+        f"({type(cause).__name__}: {cause}). Do not delete the original or its .bak file; "
+        f"inspect and recover them manually.{preserved}"
+    )
+
+
 def atomic_json(path: Path, value: Any) -> None:
+    path = Path(path)
+    # Never rotate an unreadable primary over the last known-good backup.
+    if path.exists():
+        try:
+            json.loads(path.read_text(encoding="utf-8-sig"))
+        except (OSError, UnicodeError, json.JSONDecodeError) as exc:
+            raise _preserve_corrupt_json(path, exc) from exc
     payload = json.dumps(value, ensure_ascii=False, indent=2).encode("utf-8") + b"\n"
     atomic_write(path, payload)
 
 
 def load_json(path: Path, default: Any) -> Any:
+    path = Path(path)
     try:
-        return json.loads(path.read_text(encoding="utf-8"))
+        return json.loads(path.read_text(encoding="utf-8-sig"))
     except FileNotFoundError:
         return default
-    except (OSError, UnicodeError, json.JSONDecodeError):
-        backup = path.with_suffix(path.suffix + ".bak")
-        try:
-            return json.loads(backup.read_text(encoding="utf-8"))
-        except Exception:
-            return default
+    except (OSError, UnicodeError, json.JSONDecodeError) as exc:
+        # A backup is evidence for manual recovery, not permission to silently
+        # replace the live file with an older snapshot. Fail closed and preserve
+        # the exact bytes before any caller can perform a later save.
+        raise _preserve_corrupt_json(path, exc) from exc
 
 
 def default_config() -> dict[str, Any]:
