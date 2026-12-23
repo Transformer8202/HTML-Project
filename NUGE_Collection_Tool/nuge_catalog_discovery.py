@@ -569,7 +569,7 @@ def _field_identity(
                 "markers": markers,
                 "extras": sorted(extras),
                 "numeric_identity_suffix": bool(
-                    not is_url and after and after[0].isdigit() and len(after[0]) <= 3
+                    after and after[0].isdigit() and len(after[0]) <= 3
                 ),
                 "alias_length": len(matched_alias_tokens),
                 # A variant marker immediately following the matched title is
