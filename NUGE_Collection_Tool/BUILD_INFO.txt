@@ -1,9 +1,38 @@
 NUGE COLLECTION TOOL — LIGHTWEIGHT EDITION
 =========================================
-Version: 1.4.16
+Version: 1.4.17
 Build date: 2026-12-23
 Runtime: Python 3.11+ standard library only
 Interface: Interactive Windows terminal menu
+
+V1.4.17 — FULL AUDIT RELIABILITY AND DATA-SAFETY HARDENING
+-----------------------------------------------------------
+- Fail closed on malformed JSON instead of silently loading an empty default or
+  overwriting a known-good backup. UTF-8 BOM files are accepted; corrupt bytes
+  are preserved to a unique .corrupt-* evidence copy.
+- Verify Content-Length for buffered and streamed transfers, reject partial
+  responses, enforce a total response deadline, and preserve HTTP status plus
+  Retry-After metadata.
+- Treat HTTP 429 as a source stop, honor Retry-After, and persist bounded
+  endpoint-failure cooldowns so repeat failures do not consume each scan budget.
+- Correct sequel/prefix matching so short numeric sequel identifiers and
+  identity-bearing prefixes such as "Super" are not discarded as URL noise.
+- Revalidate saved catalog identities, count only reprocessed references from
+  enabled/user-authorized sources as current coverage, and preserve old records
+  as historical/unconfirmed instead of deleting them.
+- Continue reading cached pages after the request budget is exhausted and
+  persist unfinished HTML and sitemap-index frontiers across runs.
+- Parse robots.txt Sitemap, Allow, and Disallow rules and skip disallowed paths.
+- Prevent legacy wishlist entries from being re-added on every launch; add
+  explicit wishlist removal, re-import missing library files, and distinguish
+  duplicate-only archives from quarantined archives.
+- Keep the interactive menu available after individual action/config/queue
+  failures, prevent concurrent processes from writing the same data folder,
+  and neutralize spreadsheet formulas in exported CSV cells.
+- Downgrade N64 signature-only results so header magic alone does not claim
+  complete structural validation or qualify a transfer for automatic import.
+- Expand regression coverage for the audit findings. No new dependency,
+  subscription, paid API, or discovery-source authorization is introduced.
 
 V1.4.16 — ALPHABETICAL CATALOGS AND STABLE COVERAGE REPORTING
 --------------------------------------------------------------
