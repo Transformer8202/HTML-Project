@@ -257,7 +257,7 @@ class PersistenceHardeningTests(unittest.TestCase):
     def test_load_json_accepts_utf8_bom(self):
         with tempfile.TemporaryDirectory() as d:
             path = Path(d) / "state.json"
-            path.write_bytes(b"\\xef\\xbb\\xbf" + b'{"preserved": true}')
+            path.write_bytes(bytes([0xEF, 0xBB, 0xBF]) + b'{"preserved": true}')
             self.assertEqual(tool.load_json(path, {}), {"preserved": True})
 
     def test_manifest_hashes_ignore_missing_files_and_reimportable_entries(self):
@@ -324,7 +324,7 @@ class PersistenceHardeningTests(unittest.TestCase):
     def test_n64_magic_is_only_a_signature_not_auto_import_proof(self):
         with tempfile.TemporaryDirectory() as d:
             p = Path(d) / "possibly-truncated.z64"
-            p.write_bytes(b"\\x80\\x37\\x12\\x40" + bytes(0x2000 - 4))
+            p.write_bytes(bytes([0x80, 0x37, 0x12, 0x40]) + bytes(0x2000 - 4))
             result = tool.validate_rom(p)
             self.assertTrue(result.valid)
             self.assertEqual(result.level, "signature_detected")
