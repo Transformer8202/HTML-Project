@@ -1,0 +1,3 @@
+# Runtime lock sidecars created by NUGE.
+.nuge_instance.lock
+*.json.lock

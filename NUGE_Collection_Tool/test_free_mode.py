@@ -31,9 +31,40 @@ class FreeModeTests(unittest.TestCase):
             effective = catalog_scan.call_args.args[1]
             self.assertEqual(effective["free_discovery_engine"], "catalog_first")
             self.assertEqual(effective["catalog_max_requests_per_source"], 60)
+            self.assertEqual(effective["catalog_cache_ttl_hours"], 168)
+            self.assertEqual(effective["catalog_cache_ttl_migration_version"], 1)
+            self.assertEqual(effective["catalog_failure_cache_ttl_seconds"], 3600)
+            self.assertNotIn("catalog_max_wp_pages", effective)
+            self.assertNotIn("catalog_max_sitemap_files", effective)
+            self.assertNotIn("catalog_max_index_pages", effective)
             self.assertEqual(config["max_pages_per_source"], 25)
             self.assertEqual(config["max_crawl_depth"], 2)
             self.assertTrue(config_path.is_file())
+
+    def test_free_scan_migrates_legacy_24_hour_cache_default_to_seven_days_once(self):
+        with tempfile.TemporaryDirectory() as directory:
+            config_path = Path(directory) / "config.json"
+            config = {"catalog_cache_ttl_hours": 24}
+            with patch.object(core, "CONFIG_PATH", config_path), \
+                 patch.object(free_mode, "scan_catalog_sources", return_value=(0, [])) as catalog_scan:
+                free_mode.run_free_scan(core, config)
+                self.assertEqual(catalog_scan.call_args.args[1]["catalog_cache_ttl_hours"], 168)
+                self.assertEqual(config["catalog_cache_ttl_hours"], 168)
+                self.assertEqual(config["catalog_cache_ttl_migration_version"], 1)
+
+                # The completed migration does not override a user's later choice.
+                config["catalog_cache_ttl_hours"] = 24
+                free_mode.run_free_scan(core, config)
+                self.assertEqual(catalog_scan.call_args.args[1]["catalog_cache_ttl_hours"], 24)
+
+    def test_free_scan_preserves_custom_cache_ttl_during_migration(self):
+        with tempfile.TemporaryDirectory() as directory:
+            config = {"catalog_cache_ttl_hours": 72}
+            with patch.object(core, "CONFIG_PATH", Path(directory) / "config.json"), \
+                 patch.object(free_mode, "scan_catalog_sources", return_value=(0, [])) as catalog_scan:
+                free_mode.run_free_scan(core, config)
+            self.assertEqual(catalog_scan.call_args.args[1]["catalog_cache_ttl_hours"], 72)
+            self.assertEqual(config["catalog_cache_ttl_migration_version"], 1)
 
     def test_free_scan_migrates_legacy_default_budget_from_30_to_60_once(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -100,8 +131,8 @@ class FreeModeTests(unittest.TestCase):
             dummy = DummyCore()
             with patch.object(free_mode, "scan_catalog_sources", return_value=(0, [])) as catalog_scan:
                 free_mode.install(dummy)
-                self.assertEqual(dummy.VERSION, "1.4.16")
-                self.assertIn("1.4.16", dummy.USER_AGENT)
+                self.assertEqual(dummy.VERSION, "1.4.17")
+                self.assertIn("1.4.17", dummy.USER_AGENT)
                 self.assertIs(dummy.extract_zip_safely, free_mode.extract_zip_safely)
                 self.assertTrue(dummy._nuge_free_mode_installed)
                 self.assertEqual(dummy.scan_sources({}), (0, []))

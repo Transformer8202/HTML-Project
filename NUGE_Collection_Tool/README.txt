@@ -1,7 +1,7 @@
 NUGE COLLECTION TOOL — LIGHTWEIGHT EDITION
 =========================================
 
-CURRENT DEFAULT: FREE CATALOG MODE (V1.4.16)
+CURRENT DEFAULT: FREE CATALOG MODE (V1.4.17)
 ---------------------------------------------
 The normal Windows launcher uses a local, standard-library catalog indexer. It
 does not call the OpenAI API, read OPENAI_API_KEY, or require paid credits.
@@ -14,8 +14,11 @@ indexes and relevant nested HTML category pages are followed until their
 queues are exhausted or the shared per-source request budget is reached.
 There are no fixed page-count or extracted-anchor-count caps in these adapters.
 Each fetched response remains byte-bounded, and the default shared network
-request budget is 60 per source (configurable). Extracted metadata is cached
-for 24 hours; metadata cache writes are batched every 10 network responses, and catalog indexes every 50 matched records. Both are saved again after each source.
+request budget is 60 per source (configurable). Successful metadata is cached
+for 7 days by default; metadata cache writes are batched every 10 network
+responses, and catalog indexes every 50 matched records. Both are saved again
+after each source. The legacy persisted 24-hour default is upgraded once to
+7 days; custom cache lifetimes remain unchanged.
 
 Catalog records contain title/platform metadata and the public catalog page
 URL only. They are not verified game files or download candidates. The default
@@ -23,7 +26,56 @@ scanner does not collect direct commercial game-file URLs or download game
 files. JavaScript-only catalogs and unsupported custom APIs may still require
 manual inspection. The previous broad static crawler remains available only
 as an explicit compatibility mode by setting free_discovery_engine to
-"legacy_static" in config.json.
+"legacy_static" in config.json. The standalone ai_discovery.py module is not
+loaded by the free launcher and is not used for catalog discovery.
+
+RELIABILITY AND DATA-INTEGRITY HARDENING (V1.4.17)
+----------------------------------------------------
+- Numbered sequel tokens remain part of title identity; a listing for "Paper
+  Mario 2" cannot be treated as an exact listing for "Paper Mario". "Super" is
+  no longer discarded as a generic prefix.
+- Saved catalog references are reclassified under current identity rules.
+  Current exact coverage counts only records fetched over the network from
+  enabled sources during the current scan. Cache-only references are reported
+  separately, along with older historical and invalidated records; they are
+  not counted as freshly revalidated current coverage or deleted.
+- Catalog scans distinguish scan_failed, partial_scan, rate_limited,
+  access_blocked and no_catalog_matches. A failed or interrupted scan is not
+  evidence that the site has no matching titles. HTTP 429 stops that source
+  and honors Retry-After; failed endpoints use a bounded retry backoff.
+- robots.txt Allow/Disallow rules for NUGE or the wildcard agent are observed
+  across WordPress, sitemap, feed and HTML catalog requests. Access denials
+  are never bypassed.
+- Once the request budget is spent, already-cached pages later in the queue
+  can still be inspected without making additional network requests.
+- Failed endpoints use a one-hour retry backoff by default; the discovery
+  frontier is not a durable cross-expiry crawl cursor, so sources may need
+  previously visited indexes refetched after the 7-day success-cache expiry.
+- JSON reads accept UTF-8 BOMs. Malformed JSON is preserved byte-for-byte in
+  a timestamped .corrupt file and the tool stops instead of substituting an
+  empty default or rotating damaged content over a backup. Backups rotate
+  only from parseable primary JSON; saves use a cross-process file lock.
+- HTTP transfers verify advertised Content-Length and reject incomplete
+  streams. Partial staged files are removed rather than passed to validation.
+- Legacy wishlist reconciliation is one-time, so later user removals are not
+  silently restored from the old external wishlist on every launch. The menu
+  includes a confirmed removal action with a persisted removal-history record;
+  it never edits the external legacy wishlist.
+- Missing files referenced by a library manifest are reported by the
+  read-only library audit and do not block re-import as duplicates.
+- CSV exports neutralize spreadsheet formula cells. Duplicate-only archive
+  imports are reported as duplicates rather than quarantined. A failing menu
+  action is reported without closing the interactive session.
+- The failure-cache lifetime defaults to one hour and is configurable with
+  catalog_failure_cache_ttl_seconds. Successful page metadata remains cached
+  for 7 days by default (the prior persisted 24-hour default is migrated once). The discovery frontier is not a durable cross-expiry crawl
+  cursor: after a gap longer than the cache lifetime, previously visited
+  indexes may need to be fetched again. No request-budget increase or
+  cache/index reset is required.
+- Existing config values for historical page-cap settings are left untouched;
+  inactive defaults are no longer inserted into new configurations.
+- N64 signature-only files are now labeled signature_detected, not
+  structurally_valid, so a minimal header cannot authorize automatic import.
 
 ALPHABETICAL CATALOG INDEXES (V1.4.16)
 ---------------------------------------
@@ -32,7 +84,8 @@ ALPHABETICAL CATALOG INDEXES (V1.4.16)
 - The complete title/edition/platform classifier still decides every match;
   token overlap alone never creates a match. Results remain page references.
 - The console and report separate current-scan matches from exact-title page
-  references already retained in the persistent catalog index.
+  references already retained in the persistent catalog index. V1.4.17 further
+  separates revalidated current coverage from unconfirmed historical records.
 - Example public catalog: add `https://www.nintendolife.com/games/browse` through
   the source menu to inspect Nintendo Life listings and alphabet indexes.
   Source authorization remains an explicit user decision.

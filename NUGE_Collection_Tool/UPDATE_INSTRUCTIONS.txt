@@ -1,4 +1,4 @@
-NUGE COLLECTION TOOL v1.4.16 UPDATE
+NUGE COLLECTION TOOL v1.4.17 UPDATE
 ====================================
 
 1. Close the running NUGE Collection Tool.
@@ -6,7 +6,6 @@ NUGE COLLECTION TOOL v1.4.16 UPDATE
    - nuge_tool.py
    - nuge_free_mode.py
    - nuge_catalog_discovery.py
-   - ai_discovery.py (only needed when using optional paid AI mode)
 3. Optional documentation/test files to update:
    - README.txt
    - BUILD_INFO.txt
@@ -17,11 +16,80 @@ NUGE COLLECTION TOOL v1.4.16 UPDATE
    saved sources, wishlist, discovery history, catalog index/cache, reports,
    and library settings.
 5. Keep E:\ROM_Downloader\NUGE_Game_Wishlist.json in place.
-6. Launch Run_NUGE_Collection_Tool.bat and confirm the header reports v1.4.16.
-7. Run option 2 to rebuild catalog classifications. No cache reset is needed.
+6. Launch Run_NUGE_Collection_Tool.bat and confirm the header reports v1.4.17.
+7. Do not clear the cache or catalog index. The next scan reclassifies saved
+   metadata and keeps unconfirmed historical references for inspection.
+8. Review any timestamped *.corrupt-* file before manually restoring JSON.
+   The application intentionally stops on malformed JSON rather than replacing
+   the wishlist, source list, cache, index or configuration with empty defaults.
+
+BACK UP FIRST
+-------------
+Before updating, copy the entire data folder, config.json, and the library
+manifest to a separate location. Keep E:\ROM_Downloader\NUGE_Game_Wishlist.json
+in place. Never delete the existing cache, index, reports, discovery history
+or library to troubleshoot this update. Do not hand-edit JSON while NUGE runs.
+
+FILES TO REPLACE
+----------------
+- nuge_tool.py
+- nuge_free_mode.py
+- nuge_catalog_discovery.py
+
+Optional documentation/test files:
+- README.txt
+- BUILD_INFO.txt
+- UPDATE_INSTRUCTIONS.txt
+- test_nuge_tool.py
+- test_nuge_tool.py
+- test_catalog_discovery.py
+- test_free_mode.py
+
+Menu option 11 removes a selected wishlist entry after confirmation; option
+12 exits. The removed entry is recorded in wishlist.json and the external
+legacy wishlist is not modified.
+
+The normal launcher files and nuge_free_runner.py are unchanged in this release.
+The optional AI module is unchanged and remains outside default free mode.
 
 WHAT CHANGED
 ------------
+- Reclassify saved title/edition/platform metadata with the current classifier;
+  only records fetched over the network from currently enabled sources count
+  as current saved coverage. Cache-only references are listed separately;
+  historical records are retained and labeled separately.
+- Successful metadata cache retention defaults to 7 days. Existing persisted
+  24-hour defaults are migrated once; custom cache TTL values are preserved.
+  You may change catalog_cache_ttl_hours in config.json after this migration.
+- Reject sequel/prefix identity collisions such as Paper Mario vs Paper Mario 2
+  and Metroid vs Super Metroid.
+- Report scan_failed, partial_scan, rate_limited and access_blocked accurately;
+  stop a source after HTTP 429 and honor Retry-After.
+- Observe robots.txt Allow/Disallow for the scanner's own requests and continue
+  processing cached pages after the network request budget has been used.
+- Cache failed endpoints with a bounded, configurable retry lifetime to avoid
+  immediately burning the same request budget on every run.
+- Preserve malformed JSON byte-for-byte and stop safely; accept UTF-8 BOMs,
+  rotate backups only from valid JSON, and serialize writes across processes.
+- Reject truncated network transfers and delete partial staged files.
+- Prevent legacy wishlist reconciliation from restoring deliberate removals.
+- Detect missing manifest files, harden CSV formula cells, label duplicate-only
+  imports correctly, and keep the menu alive after an individual action fails.
+- N64 byte-order signatures alone no longer count as structural validation.
+  N64 files are not automatically imported on a header signature alone.
+- A second running NUGE instance in the same tool folder is refused, preventing
+  concurrent stale-index writes. Close the first instance before opening another.
+- Transfers now have both a total response-read deadline and a socket timeout.
+- N64 signature-only images are labeled signature_detected, not
+  structurally_valid, and cannot trigger automatic import from a header alone.
+- A process-wide tool-folder lock prevents two NUGE instances from running
+  against the same in-memory data at once; close the first before opening another.
+- A total response-read deadline complements the per-socket timeout.
+- No cache, index, wishlist, report, source, discovery or library reset is needed.
+- The application version and User-Agent now report v1.4.17.
+- Menu option 11 removes a selected wishlist entry after confirmation; option
+  12 exits. The removed entry is recorded in wishlist.json history only.
+
 - Optional public catalog source: add
   `https://www.nintendolife.com/games/browse` through the normal source menu
   and explicitly confirm authorization; no source is auto-authorized.
