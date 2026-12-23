@@ -56,6 +56,22 @@ class CatalogDiscoveryTests(unittest.TestCase):
             data=body,
         )
 
+    @staticmethod
+    def _fetcher_models_robots(fetcher_class):
+        if getattr(fetcher_class, "handles_robots", False):
+            return True
+
+        def contains_robots_constant(value):
+            if isinstance(value, str):
+                return "robots.txt" in value
+            if isinstance(value, (tuple, list, set, frozenset)):
+                return any(contains_robots_constant(item) for item in value)
+            return False
+
+        method = getattr(fetcher_class, "fetch_bytes", None)
+        code = getattr(method, "__code__", None)
+        return bool(code and contains_robots_constant(code.co_consts))
+
     def run_scan(self, fetcher_class, config=None):
         original_config = dict(config or {
             "catalog_cache_ttl_hours": 24,
@@ -63,10 +79,10 @@ class CatalogDiscoveryTests(unittest.TestCase):
             "catalog_request_delay_ms": 0,
             "catalog_request_timeout_seconds": 5,
         })
-        # Most existing fixtures do not model robots.txt. Give them an empty,
-        # successful policy document without changing what each test fetcher
-        # is intended to exercise. Dedicated robots tests opt out explicitly.
-        if not getattr(fetcher_class, "handles_robots", False):
+        # Older fixtures that never modeled robots.txt receive an empty
+        # successful policy document. A fixture that explicitly references
+        # robots.txt keeps full control of its response and failure behavior.
+        if not self._fetcher_models_robots(fetcher_class):
             original_config["catalog_max_requests_per_source"] = (
                 int(original_config.get("catalog_max_requests_per_source", 20)) + 1
             )
@@ -1264,7 +1280,7 @@ class CatalogDiscoveryTests(unittest.TestCase):
                 b"Allow: /private/visible/\n"
                 b"Sitemap: https://example.test/sitemap.xml\n"
                 b"User-agent: OtherBot\n"
-                b"Disallow: /\\n"
+                b"Disallow: /\n"
             ),
         )
         parsed_robots = catalog._parse_robots(robots_result)
@@ -1348,7 +1364,7 @@ class CatalogDiscoveryTests(unittest.TestCase):
         })
         summary = summaries[0]
         self.assertEqual(len(attempted), 1)
-        self.assertEqual(summary["requests"], 1)
+        self.assertEqual(summary["requests"], 2)  # robots preflight + denied adapter request
         self.assertEqual(summary["status"], "access_blocked")
         self.assertEqual(summary["access_blocked_http_status"], 403)
         self.assertIn("HTTP 403", summary["errors"][0])
@@ -1357,10 +1373,12 @@ class CatalogDiscoveryTests(unittest.TestCase):
         report_path = next(self.reports.glob("catalog_discovery_*.json"))
         report = json.loads(report_path.read_text(encoding="utf-8"))
         self.assertEqual(report["summaries"][0]["status"], "access_blocked")
-        self.assertEqual(report["summaries"][0]["requests"], 1)
+        self.assertEqual(report["summaries"][0]["requests"], 2)
 
     def test_total_catalog_request_failure_is_reported_as_scan_failed(self):
         class OfflineFetcher:
+            handles_robots = True
+
             def __init__(self, *args, **kwargs):
                 pass
 
@@ -1602,7 +1620,10 @@ class CatalogDiscoveryTests(unittest.TestCase):
         self.assertEqual(report["historical_exact_wishlist_keys_preserved"], [red_key])
         self.assertEqual(report["wishlist_unmatched_count_in_saved_index"], 2)
         self.assertIn("reobserved in this scan", report["saved_index_coverage_note"])
-        self.assertEqual(index["entries"][0]["historical"], True)
+        saved_index = json.loads(
+            (self.data / "catalog_index.json").read_text(encoding="utf-8")
+        )
+        self.assertTrue(saved_index["entries"][0]["historical"])
 
     def test_report_separates_unique_wishlist_entries_from_exact_page_references(self):
         self.wishlist = self.wishlist[:1]
