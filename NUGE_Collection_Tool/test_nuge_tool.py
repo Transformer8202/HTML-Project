@@ -127,6 +127,27 @@ class FormatTests(unittest.TestCase):
             p.write_bytes(data)
             self.assertFalse(tool.validate_rom(p).valid)
 
+    def test_n64_byte_order_signature_is_not_enough_for_auto_import(self):
+        for suffix, magic in (
+            (".z64", b"\\x80\\x37\\x12\\x40"),
+            (".n64", b"\\x80\\x37\\x12\\x40"),
+            (".v64", b"\\x37\\x80\\x40\\x12"),
+        ):
+            with self.subTest(suffix=suffix):
+                with tempfile.TemporaryDirectory() as d:
+                    path = Path(d) / ("incomplete" + suffix)
+                    data = bytearray(0x1010)
+                    data[:4] = magic
+                    path.write_bytes(data)
+                    result = tool.validate_rom(path)
+                    self.assertTrue(result.valid)
+                    self.assertEqual(result.level, "signature_detected")
+                    self.assertIn("held from automatic import", result.summary)
+                    self.assertFalse(
+                        result.level == "structurally_valid",
+                        "N64 signature-only files must not enter the permanent library.",
+                    )
+
     def test_nes_truncated_prg_rejected(self):
         with tempfile.TemporaryDirectory() as d:
             p = Path(d) / "short.nes"
