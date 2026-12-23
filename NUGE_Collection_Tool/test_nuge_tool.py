@@ -281,18 +281,19 @@ class DownloadQueueEligibilityTests(unittest.TestCase):
 
     def test_discovered_and_failed_candidates_share_download_eligibility(self):
         failed = dict(self.candidate, id="candidate-2", status="failed")
-        eligible, held = tool._eligible_download_candidates(
+        eligible, held, approved_hosts = tool._eligible_download_candidates(
             [self.candidate, failed], [self.source], [self.game],
         )
         self.assertEqual(eligible, [self.candidate, failed])
         self.assertEqual(held, 0)
+        self.assertEqual(approved_hosts, {"catalog.example.test"})
 
     def test_dashboard_excludes_candidates_rejected_by_current_download_checks(self):
         low_confidence = dict(self.candidate, id="low", confidence=84)
         unauthorized = dict(self.candidate, id="unauthorized", source_id="disabled-source")
         restricted_game = dict(self.game, distribution_type="unspecified")
         restricted = dict(self.candidate, id="restricted")
-        eligible, held = tool._eligible_download_candidates(
+        eligible, held, approved_hosts = tool._eligible_download_candidates(
             [low_confidence, unauthorized, restricted],
             [self.source],
             [self.game, restricted_game],

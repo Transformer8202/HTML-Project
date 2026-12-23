@@ -2686,11 +2686,11 @@ def _eligible_download_candidates(
     candidates: list[Any],
     source_rows: list[Any],
     wishlist: list[dict[str, Any]],
-) -> tuple[list[dict[str, Any]], int]:
+) -> tuple[list[dict[str, Any]], int, set[str]]:
     """Apply the exact download-time eligibility checks for both menu and processor."""
     authorized_source_ids: set[str] = set()
     approved_hosts: set[str] = set()
-    for source in source_rows:
+    for source in source_rows if isinstance(source_rows, list) else []:
         if not isinstance(source, dict) or not source.get("authorized_by_user") or not source.get("enabled", True):
             continue
         source_id = str(source.get("id", "")).strip()
@@ -2725,7 +2725,7 @@ def _eligible_download_candidates(
             held += 1
             continue
         pending.append(candidate)
-    return pending, held
+    return pending, held, approved_hosts
 
 
 def _latest_catalog_report_summary() -> dict[str, Any] | None:
@@ -2791,7 +2791,7 @@ def process_downloads(config: dict[str, Any]) -> None:
     source_state = load_json(SOURCES_PATH, {"sources": []})
     source_rows = source_state.get("sources", []) if isinstance(source_state, dict) else []
     wishlist = load_wishlist()
-    pending, held = _eligible_download_candidates(candidates, source_rows, wishlist)
+    pending, held, approved_hosts = _eligible_download_candidates(candidates, source_rows, wishlist)
     if not pending:
         print("No eligible direct-file downloads are queued.")
         if held:
@@ -3316,7 +3316,7 @@ def menu(config: dict[str, Any]) -> None:
             source_state = load_json(SOURCES_PATH, {"sources": []})
             source_rows = source_state.get("sources", []) if isinstance(source_state, dict) else []
             wishlist = load_wishlist()
-            pending_candidates, _held = _eligible_download_candidates(
+            pending_candidates, _held, _approved_hosts = _eligible_download_candidates(
                 candidates, source_rows, wishlist,
             )
             eligible_downloads = len(pending_candidates)
