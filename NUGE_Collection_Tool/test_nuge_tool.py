@@ -129,9 +129,9 @@ class FormatTests(unittest.TestCase):
 
     def test_n64_byte_order_signature_is_not_enough_for_auto_import(self):
         for suffix, magic in (
-            (".z64", b"\\x80\\x37\\x12\\x40"),
-            (".n64", b"\\x80\\x37\\x12\\x40"),
-            (".v64", b"\\x37\\x80\\x40\\x12"),
+            (".z64", b"\x80\x37\x12\x40"),
+            (".n64", b"\x80\x37\x12\x40"),
+            (".v64", b"\x37\x80\x40\x12"),
         ):
             with self.subTest(suffix=suffix):
                 with tempfile.TemporaryDirectory() as d:
