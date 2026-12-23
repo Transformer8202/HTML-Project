@@ -1,14 +1,30 @@
 import tempfile
 import json
+import http.client
+import multiprocessing
 import unittest
 import zipfile
 import zlib
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from io import StringIO
 from unittest.mock import patch
 
 import nuge_tool as tool
+
+
+def _atomic_json_process_writer(path: str, writer_id: int) -> None:
+    for iteration in range(12):
+        tool.atomic_json(Path(path), {"writer": writer_id, "iteration": iteration})
+
+
+def _exclusive_lock_probe(path: str, result_queue) -> None:
+    try:
+        with tool._exclusive_path_lock(Path(path), timeout_seconds=0.1):
+            result_queue.put("acquired")
+    except TimeoutError:
+        result_queue.put("blocked")
 
 
 class FormatTests(unittest.TestCase):
@@ -126,6 +142,17 @@ class FormatTests(unittest.TestCase):
             p.write_bytes(data)
             self.assertFalse(tool.validate_rom(p).valid)
 
+    def test_n64_header_signature_alone_is_not_structurally_validated(self):
+        with tempfile.TemporaryDirectory() as d:
+            p = Path(d) / "signature-only.z64"
+            data = bytearray(0x2000)
+            data[:4] = b"\x80\x37\x12\x40"
+            p.write_bytes(data)
+            result = tool.validate_rom(p)
+            self.assertTrue(result.valid)
+            self.assertEqual(result.level, "signature_detected")
+            self.assertNotEqual(result.level, "structurally_valid")
+
     def test_nes_truncated_prg_rejected(self):
         with tempfile.TemporaryDirectory() as d:
             p = Path(d) / "short.nes"
@@ -231,13 +258,173 @@ class PersistenceHardeningTests(unittest.TestCase):
         stamps = {tool.report_stamp() for _ in range(20)}
         self.assertEqual(len(stamps), 20)
 
-    def test_load_json_falls_back_to_backup_after_invalid_utf8(self):
+    def test_load_json_accepts_utf8_bom(self):
         with tempfile.TemporaryDirectory() as d:
             path = Path(d) / "state.json"
-            path.write_bytes(b"\xff\xfe\x80")
+            path.write_bytes(b"\xef\xbb\xbf" + b'{"kept": true}')
+            self.assertEqual(tool.load_json(path, {}), {"kept": True})
+
+    def test_corrupt_primary_is_preserved_and_backup_is_never_silently_restored(self):
+        with tempfile.TemporaryDirectory() as d:
+            path = Path(d) / "state.json"
+            corrupt = b'{"wishlist": ['
+            path.write_bytes(corrupt)
             backup = path.with_suffix(path.suffix + ".bak")
-            backup.write_text('{"preserved": true}', encoding="utf-8")
-            self.assertEqual(tool.load_json(path, {}), {"preserved": True})
+            backup_bytes = b'{"wishlist": ["older backup"]}'
+            backup.write_bytes(backup_bytes)
+
+            with self.assertRaises(tool.DataIntegrityError):
+                tool.load_json(path, {})
+
+            self.assertEqual(path.read_bytes(), corrupt)
+            self.assertEqual(backup.read_bytes(), backup_bytes)
+            preserved = list(Path(d).glob("state.json.corrupt-*"))
+            self.assertEqual(len(preserved), 1)
+            self.assertEqual(preserved[0].read_bytes(), corrupt)
+
+    def test_atomic_json_refuses_to_rotate_a_corrupt_primary_over_backup(self):
+        with tempfile.TemporaryDirectory() as d:
+            path = Path(d) / "state.json"
+            corrupt = b'{"not": valid'
+            path.write_bytes(corrupt)
+            backup = path.with_suffix(path.suffix + ".bak")
+            backup_bytes = b'{"good": true}'
+            backup.write_bytes(backup_bytes)
+
+            with self.assertRaises(tool.DataIntegrityError):
+                tool.atomic_json(path, {"replacement": True})
+
+            self.assertEqual(path.read_bytes(), corrupt)
+            self.assertEqual(backup.read_bytes(), backup_bytes)
+            preserved = list(Path(d).glob("state.json.corrupt-*"))
+            self.assertEqual(len(preserved), 1)
+            self.assertEqual(preserved[0].read_bytes(), corrupt)
+
+    def test_response_deadline_bounds_socket_reads_and_expired_deadlines_fail_closed(self):
+        class FakeSocket:
+            def __init__(self):
+                self.timeouts = []
+            def settimeout(self, value):
+                self.timeouts.append(value)
+        class FakeConnection:
+            def __init__(self):
+                self.sock = FakeSocket()
+        class FakeResponse:
+            def __init__(self):
+                self.called = False
+            def read(self, size):
+                self.called = True
+                return b"ok"
+
+        response = FakeResponse()
+        connection = FakeConnection()
+        data = tool.SafeFetcher._read_response_chunk(
+            response, connection, 2, time.monotonic() + 5,
+        )
+        self.assertEqual(data, b"ok")
+        self.assertTrue(response.called)
+        self.assertEqual(len(connection.sock.timeouts), 1)
+        self.assertGreater(connection.sock.timeouts[0], 0)
+        expired_response = FakeResponse()
+        with self.assertRaisesRegex(tool.SafeNetworkError, "total request timeout"):
+            tool.SafeFetcher._read_response_chunk(
+                expired_response, connection, 2, time.monotonic() - 1,
+            )
+        self.assertFalse(expired_response.called)
+
+    def test_fetch_bytes_rejects_short_content_length(self):
+        fetcher = tool.SafeFetcher()
+        class Response:
+            status = 200
+            reason = "OK"
+            def getheaders(self):
+                return [("Content-Length", "12"), ("Content-Type", "application/octet-stream")]
+            def __init__(self):
+                self.body = [b"short", b""]
+            def read(self, size=-1):
+                return self.body.pop(0) if self.body else b""
+        class Connection:
+            def close(self):
+                pass
+        fetcher._request = lambda url, headers, timeout_seconds=None: (Response(), Connection())
+        with self.assertRaisesRegex(tool.SafeNetworkError, "received 5 of 12"):
+            fetcher.fetch_bytes("https://example.test/file.gba", limit=1024)
+
+    def test_fetch_to_path_rejects_short_content_length_and_removes_partial_file(self):
+        fetcher = tool.SafeFetcher()
+        class Response:
+            status = 200
+            reason = "OK"
+            def getheaders(self):
+                return [("Content-Length", "12"), ("Content-Type", "application/octet-stream")]
+            def __init__(self):
+                self.body = [b"short", b""]
+            def read(self, size=-1):
+                return self.body.pop(0) if self.body else b""
+        class Connection:
+            def close(self):
+                pass
+        with tempfile.TemporaryDirectory() as d:
+            destination = Path(d) / "partial.gba"
+            fetcher._request = lambda url, headers, timeout_seconds=None: (Response(), Connection())
+            with self.assertRaisesRegex(tool.SafeNetworkError, "received 5 of 12"):
+                fetcher.fetch_to_path("https://example.test/file.gba", destination, 1024)
+            self.assertFalse(destination.exists())
+
+    def test_fetch_methods_accept_exact_content_length(self):
+        def make_response():
+            class Response:
+                status = 200
+                reason = "OK"
+                def getheaders(self):
+                    return [("Content-Length", "5"), ("Content-Type", "application/octet-stream")]
+                def __init__(self):
+                    self.body = [b"12345", b""]
+                def read(self, size=-1):
+                    return self.body.pop(0) if self.body else b""
+            return Response()
+        class Connection:
+            def close(self):
+                pass
+
+        fetcher = tool.SafeFetcher()
+        fetcher._request = lambda url, headers, timeout_seconds=None: (make_response(), Connection())
+        result = fetcher.fetch_bytes("https://example.test/file.gba", limit=1024)
+        self.assertEqual(result.data, b"12345")
+
+        fetcher._request = lambda url, headers, timeout_seconds=None: (make_response(), Connection())
+        with tempfile.TemporaryDirectory() as d:
+            destination = Path(d) / "complete.gba"
+            result = fetcher.fetch_to_path("https://example.test/file.gba", destination, 1024)
+            self.assertEqual(Path(result.path).read_bytes(), b"12345")
+
+    def test_fetch_methods_reject_incomplete_chunked_or_unframed_body(self):
+        class Response:
+            status = 200
+            reason = "OK"
+            def getheaders(self):
+                return [("Transfer-Encoding", "chunked"), ("Content-Type", "application/octet-stream")]
+            def __init__(self):
+                self.calls = 0
+            def read(self, size=-1):
+                self.calls += 1
+                if self.calls == 1:
+                    return b"partial"
+                raise http.client.IncompleteRead(b"partial")
+        class Connection:
+            def close(self):
+                pass
+        fetcher = tool.SafeFetcher()
+        fetcher._request = lambda url, headers, timeout_seconds=None: (Response(), Connection())
+        with self.assertRaisesRegex(tool.SafeNetworkError, "incomplete or could not be read"):
+            fetcher.fetch_bytes("https://example.test/file.gba", limit=1024)
+
+        with tempfile.TemporaryDirectory() as d:
+            destination = Path(d) / "chunked.gba"
+            fetcher._request = lambda url, headers, timeout_seconds=None: (Response(), Connection())
+            with self.assertRaisesRegex(tool.SafeNetworkError, "incomplete or could not be read"):
+                fetcher.fetch_to_path("https://example.test/file.gba", destination, 1024)
+            self.assertFalse(destination.exists())
 
     def test_atomic_json_writes_use_unique_temporary_files(self):
         with tempfile.TemporaryDirectory() as d:
@@ -259,6 +446,182 @@ class PersistenceHardeningTests(unittest.TestCase):
             self.assertIn(value["writer"], range(4))
             self.assertIn(value["iteration"], range(10))
             self.assertEqual(list(Path(d).glob("*.tmp")), [])
+
+    def test_legacy_reconciliation_does_not_resurrect_removed_entries_after_migration(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            app_dir = root / "NUGE_Collection_Tool"
+            app_dir.mkdir()
+            wishlist_file = root / "data" / "wishlist.json"
+            wishlist_file.parent.mkdir()
+            removed_game = {"id": "removed", "title": "Removed After Migration", "aliases": [], "platform": "GameBoy"}
+            wishlist_file.write_text(json.dumps({
+                "games": [],
+                "reconciled_from": str(root / "NUGE_Game_Wishlist.json"),
+                "reconciled_at": "2026-12-23T00:00:00Z",
+            }), encoding="utf-8")
+            legacy_file = root / "NUGE_Game_Wishlist.json"
+            legacy_file.write_text(json.dumps({"games": [removed_game]}), encoding="utf-8")
+            with patch.object(tool, "APP_DIR", app_dir), \
+                 patch.object(tool, "WISHLIST_PATH", wishlist_file), \
+                 patch.object(tool, "_legacy_wishlist_candidates", return_value=[legacy_file]):
+                self.assertEqual(tool.reconcile_legacy_wishlist(), 0)
+                current = json.loads(wishlist_file.read_text(encoding="utf-8"))
+            self.assertEqual(current["games"], [])
+
+    def test_legacy_reconciliation_marks_complete_even_when_no_entries_are_added(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            app_dir = root / "NUGE_Collection_Tool"
+            app_dir.mkdir()
+            wishlist_file = root / "data" / "wishlist.json"
+            wishlist_file.parent.mkdir()
+            existing = {"id": "existing", "title": "Already Present", "aliases": [], "platform": "GameBoy"}
+            wishlist_file.write_text(json.dumps({"games": [existing]}), encoding="utf-8")
+            legacy_file = root / "NUGE_Game_Wishlist.json"
+            legacy_file.write_text(json.dumps({"games": [existing]}), encoding="utf-8")
+            with patch.object(tool, "APP_DIR", app_dir), \
+                 patch.object(tool, "WISHLIST_PATH", wishlist_file), \
+                 patch.object(tool, "_legacy_wishlist_candidates", return_value=[legacy_file]):
+                self.assertEqual(tool.reconcile_legacy_wishlist(), 0)
+                first = json.loads(wishlist_file.read_text(encoding="utf-8"))
+                self.assertTrue(first["legacy_reconciliation_complete"])
+                # A later deliberate removal must not be undone, even though
+                # the first reconciliation added no new records.
+                first["games"] = []
+                wishlist_file.write_text(json.dumps(first), encoding="utf-8")
+                self.assertEqual(tool.reconcile_legacy_wishlist(), 0)
+                final = json.loads(wishlist_file.read_text(encoding="utf-8"))
+            self.assertEqual(final["games"], [])
+
+    def test_missing_manifest_file_does_not_block_reimport_as_duplicate(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            manifest = {
+                "version": 1,
+                "entries": [{
+                    "sha256": "a" * 64,
+                    "relative_path": "missing/example.gba",
+                }],
+            }
+            hashes = tool.existing_hashes(root, manifest)
+            self.assertNotIn("a" * 64, hashes)
+
+    def test_csv_formula_values_are_neutralized(self):
+        for value in ("=HYPERLINK(\"https://example.test\")", "  +CMD()", "\t-1+2", "@SUM(A1:A2)"):
+            with self.subTest(value=value):
+                self.assertTrue(tool._csv_safe_value(value).startswith("'"))
+        self.assertEqual(tool._csv_safe_value("ordinary text"), "ordinary text")
+        self.assertEqual(tool._csv_safe_value(123), 123)
+
+    def test_second_process_cannot_acquire_active_application_lock(self):
+        with tempfile.TemporaryDirectory() as d:
+            lock_target = Path(d) / ".nuge_instance"
+            context = multiprocessing.get_context("spawn")
+            result_queue = context.Queue()
+            with tool._exclusive_path_lock(lock_target, timeout_seconds=0.0):
+                process = context.Process(
+                    target=_exclusive_lock_probe,
+                    args=(str(lock_target), result_queue),
+                )
+                process.start()
+                process.join(10)
+                self.assertFalse(process.is_alive(), "Lock probe timed out.")
+                self.assertEqual(process.exitcode, 0)
+                self.assertEqual(result_queue.get(timeout=2), "blocked")
+
+    def test_atomic_json_writes_are_serialized_across_processes(self):
+        with tempfile.TemporaryDirectory() as d:
+            path = Path(d) / "shared.json"
+            context = multiprocessing.get_context("spawn")
+            processes = [
+                context.Process(target=_atomic_json_process_writer, args=(str(path), index))
+                for index in range(3)
+            ]
+            for process in processes:
+                process.start()
+            for process in processes:
+                process.join(30)
+            for process in processes:
+                self.assertFalse(process.is_alive(), "Writer process timed out waiting for the data lock.")
+                self.assertEqual(process.exitcode, 0)
+            current = json.loads(path.read_text(encoding="utf-8"))
+            self.assertIn(current["writer"], range(3))
+            self.assertIn(current["iteration"], range(12))
+            backup = path.with_suffix(".json.bak")
+            if backup.exists():
+                self.assertIsInstance(json.loads(backup.read_text(encoding="utf-8")), dict)
+
+    def test_library_audit_reports_missing_manifest_files_without_modifying_manifest(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d) / "library"
+            reports = Path(d) / "reports"
+            root.mkdir()
+            reports.mkdir()
+            manifest_path = root / tool.MANIFEST_NAME
+            original_manifest = {
+                "version": 1,
+                "entries": [{
+                    "sha256": "b" * 64,
+                    "relative_path": "GameBoy/missing-title.gba",
+                }],
+            }
+            manifest_bytes = json.dumps(original_manifest).encode("utf-8")
+            manifest_path.write_bytes(manifest_bytes)
+            with patch.object(tool, "library_root", return_value=root), \
+                 patch.object(tool, "REPORT_DIR", reports), \
+                 patch("sys.stdout", new_callable=StringIO):
+                tool.audit_library({})
+            csv_path = next(reports.glob("library_audit_*.csv"))
+            report_text = csv_path.read_text(encoding="utf-8-sig")
+            self.assertIn("missing_manifest_file", report_text)
+            self.assertIn("GameBoy/missing-title.gba", report_text)
+            self.assertIn("missing or outside the managed library", report_text)
+            self.assertEqual(manifest_path.read_bytes(), manifest_bytes)
+
+    def test_wishlist_remove_option_removes_only_selected_entry_and_records_history(self):
+        with tempfile.TemporaryDirectory() as d:
+            path = Path(d) / "wishlist.json"
+            data = {
+                "games": [
+                    {"id": "remove", "title": "Remove Me", "platform": "GameBoy"},
+                    {"id": "keep", "title": "Keep Me", "platform": "GameBoyAdvance"},
+                ],
+                "legacy_reconciliation_complete": True,
+            }
+            path.write_text(json.dumps(data), encoding="utf-8")
+            answers = iter(["1", "y"])
+            with patch.object(tool, "WISHLIST_PATH", path), \
+                 patch("builtins.input", side_effect=lambda prompt="": next(answers)), \
+                 patch("sys.stdout", new_callable=StringIO):
+                tool.remove_wishlist_title()
+            result = json.loads(path.read_text(encoding="utf-8"))
+            self.assertEqual([row["title"] for row in result["games"]], ["Keep Me"])
+            self.assertEqual(result["removed_wishlist_entries"][0]["title"], "Remove Me")
+            self.assertTrue(result["legacy_reconciliation_complete"])
+
+    def test_duplicate_only_archive_result_is_not_labelled_quarantined(self):
+        status, result = tool._archive_result_summary(0, 3, 0, 3)
+        self.assertEqual(status, "duplicate")
+        self.assertIn("3 duplicate(s)", result)
+        mixed_status, mixed_result = tool._archive_result_summary(0, 2, 1, 3)
+        self.assertEqual(mixed_status, "quarantined")
+        self.assertIn("1 member(s) quarantined", mixed_result)
+
+    def test_menu_survives_a_failing_action_and_continues(self):
+        with tempfile.TemporaryDirectory() as d:
+            discoveries = Path(d) / "discoveries.json"
+            discoveries.write_text('{"candidates": []}', encoding="utf-8")
+            answers = iter(["2", "12"])
+            with patch.object(tool, "library_root", return_value=Path(d)), \
+                 patch.object(tool, "DISCOVERIES_PATH", discoveries), \
+                 patch.object(tool, "load_wishlist", return_value=[]), \
+                 patch.object(tool, "scan_sources", side_effect=ValueError("fixture failure")), \
+                 patch("builtins.input", side_effect=lambda prompt="": next(answers)), \
+                 patch("sys.stdout", new_callable=StringIO) as output:
+                tool.menu({})
+            self.assertIn("Discovery failed: ValueError: fixture failure", output.getvalue())
+            self.assertIn("Goodbye.", output.getvalue())
 
 class ArchiveTests(unittest.TestCase):
     def test_valid_zip_member_is_extracted_for_validation(self):

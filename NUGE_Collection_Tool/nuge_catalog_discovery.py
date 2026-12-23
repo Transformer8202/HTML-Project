@@ -15,6 +15,7 @@ from collections import deque
 import json
 import math
 import re
+from email.utils import parsedate_to_datetime
 import time
 import urllib.parse
 import xml.etree.ElementTree as ET
@@ -109,7 +110,7 @@ SAFE_PREFIX_TOKENS = {
     "version", "the", "usa", "us", "europe", "eur", "eu", "japan", "jpn",
     "world", "region", "gba", "gbc", "gb", "nds", "ds", "dsi", "3ds", "n64",
     "snes", "nes", "wii", "wiiu", "switch", "gameboy", "advance", "color",
-    "cube", "super", "entertainment", "system", "famicom", "sfc",
+    "cube", "entertainment", "system", "famicom", "sfc",
     "boy", "gamecube", "playstation", "add", "on",
 }
 SAFE_SUFFIX_TOKENS = {
@@ -299,8 +300,6 @@ def _identity_suffix_tokens(tokens: list[str], *, is_url: bool) -> list[str]:
             skip_version_number = False
             continue
         skip_version_number = False
-        if is_url and token.isdigit():
-            continue
         result.append(token)
     return result
 
@@ -573,6 +572,7 @@ def _field_identity(
                 "attached_variant": bool(
                     (set(before[-2:]) | set(after[:3])) & VARIANT_MARKERS
                 ),
+                "numeric_suffix": any(token.isdigit() for token in after),
             })
     if not assessments:
         return None
@@ -685,6 +685,7 @@ def classify_catalog_page(
         chosen_fields.sort(
             key=lambda item: (
                 item[1]["alias_length"],
+                item[1].get("numeric_suffix", False),
                 item[1]["attached_variant"],
                 2 if item[1]["relation"] == "exact" else 1,
                 item[0] == "url_slug",
@@ -786,8 +787,9 @@ def classify_catalog_page(
     # Words that are part of the selected wishlist title (e.g. "Yellow" in
     # Pokemon Yellow or "Radical" in Pokemon Radical Red) are not variant
     # markers. Keeping them here caused exact pages to be mislabeled as hacks.
+    selected_alias_tokens = set(_normalized_tokens(core, chosen["alias"]))
     extra_variant_markers = sorted(
-        (set(global_markers) | set(chosen["markers"])) - alias_tokens
+        (set(global_markers) | set(chosen["markers"])) - selected_alias_tokens
     )
     page_type = _classify_page_type(core, page_url, label, extra_variant_markers)
     identity_relation = (
@@ -846,14 +848,86 @@ def _xml_text(element: ET.Element, names: set[str]) -> str:
 
 
 def _parse_robots(result: Any) -> dict[str, Any]:
-    body = (result.data or b"").decode("utf-8", errors="replace")
-    values = []
-    for line in body.splitlines():
-        if line.strip().casefold().startswith("sitemap:"):
-            value = line.split(":", 1)[1].strip()
+    """Parse sitemap declarations and rules matching NUGE or the wildcard agent."""
+    body = (result.data or b"").decode("utf-8-sig", errors="replace")
+    sitemaps: list[str] = []
+    groups: list[dict[str, Any]] = []
+    agents: list[str] = []
+    rules: list[dict[str, str]] = []
+    saw_rule = False
+
+    def flush_group() -> None:
+        nonlocal agents, rules, saw_rule
+        if agents:
+            groups.append({"agents": list(agents), "rules": list(rules)})
+        agents, rules, saw_rule = [], [], False
+
+    for raw_line in body.splitlines():
+        line = raw_line.split("#", 1)[0].strip()
+        if not line or ":" not in line:
+            continue
+        directive, value = line.split(":", 1)
+        directive, value = directive.strip().casefold(), value.strip()
+        if directive == "sitemap":
             if value:
-                values.append(value)
-    return {"sitemaps": values}
+                sitemaps.append(value)
+        elif directive == "user-agent":
+            if saw_rule:
+                flush_group()
+            if value:
+                agents.append(value.casefold())
+        elif directive in {"allow", "disallow"} and agents:
+            # Empty directives still terminate the User-agent header section.
+            saw_rule = True
+            if value:
+                rules.append({"directive": directive, "path": value[:1000]})
+    flush_group()
+    specific = [
+        group for group in groups
+        if any(agent == "nuge-collection-tool" for agent in group["agents"])
+    ]
+    selected = specific or [group for group in groups if "*" in group["agents"]]
+    return {
+        "sitemaps": list(dict.fromkeys(sitemaps)),
+        "rules": [rule for group in selected for rule in group["rules"]],
+        "matched_user_agent": "nuge-collection-tool" if specific else "*",
+    }
+
+
+def _robots_rule_matches(path: str, rule: str) -> bool:
+    if not rule:
+        return False
+    anchored = rule.endswith("$")
+    expression = re.escape(rule[:-1] if anchored else rule).replace(r"\*", ".*")
+    return bool(re.match("^" + expression + ("$" if anchored else ""), path))
+
+
+def _robots_allows(url: str, summary: dict[str, Any]) -> bool:
+    rules = summary.get("robots_rules")
+    if not isinstance(rules, list):
+        return True
+    parsed = urllib.parse.urlsplit(url)
+    target = parsed.path or "/"
+    if parsed.query:
+        target += "?" + parsed.query
+    matches = []
+    for item in rules:
+        if not isinstance(item, dict):
+            continue
+        rule = str(item.get("path", ""))
+        directive = str(item.get("directive", "")).casefold()
+        if directive in {"allow", "disallow"} and _robots_rule_matches(target, rule):
+            matches.append((len(rule.replace("*", "").rstrip("$")), directive == "allow"))
+    return max(matches, key=lambda item: (item[0], item[1]))[1] if matches else True
+
+
+def _source_should_stop(summary: dict[str, Any]) -> bool:
+    return bool(summary.get("access_blocked_http_status") or summary.get("rate_limited_http_status"))
+
+
+def _http_rate_limit_retry_after(detail: str) -> str:
+    match = re.search(r"Retry-After:\s*([^\r\n]+)", str(detail), flags=re.IGNORECASE)
+    return match.group(1).strip().rstrip(".")[:120] if match else ""
 
 
 def _parse_sitemap(result: Any, core: Any) -> dict[str, Any]:
@@ -1028,7 +1102,8 @@ class CatalogScanner:
             for item in self.index_state["entries"]
             if isinstance(item, dict) and item.get("id") and raw_schema >= INDEX_SCHEMA
         }
-        self.cache_ttl_seconds = self._setting("catalog_cache_ttl_hours", 24, 0, 720) * 3600
+        self.cache_ttl_seconds = self._setting("catalog_cache_ttl_hours", 168, 0, 720) * 3600
+        self.failure_cache_ttl_seconds = self._setting("catalog_failure_cache_ttl_seconds", 3600, 60, 86400)
         # Adapters run to index exhaustion; only the shared request budget is a
         # traversal bound. Cached pages can still be inspected after it is hit.
         self.max_requests = self._setting("catalog_max_requests_per_source", 60, 1, 150)
@@ -1048,12 +1123,17 @@ class CatalogScanner:
         core = self.core
         if hasattr(parent, "_request"):
             class ExactHostFetcher(parent):
-                def _request(self, url: str, headers: dict[str, str]) -> Any:
+                def _request(
+                    self,
+                    url: str,
+                    headers: dict[str, str],
+                    timeout_seconds: float | None = None,
+                ) -> Any:
                     if not _same_host_url(url, root_host, core):
                         raise core.SafeNetworkError(
                             "Request or redirect outside the exact configured source hostname was blocked."
                         )
-                    return super()._request(url, headers)
+                    return super()._request(url, headers, timeout_seconds=timeout_seconds)
             return ExactHostFetcher(self.timeout)
         # Test doubles can implement fetch_bytes only; final URLs are still validated.
         return parent(self.timeout)
@@ -1110,7 +1190,31 @@ class CatalogScanner:
             and now - _cache_fetched_at(cache_entry) <= self.cache_ttl_seconds
         ):
             summary["cache_hits"] += 1
+            summary["successful_fetches"] += 1
+            summary["last_fetch_outcome"] = "cache"
             return cache_entry["payload"], "cache"
+
+        if isinstance(cache_entry, dict) and cache_entry.get("parser") == parser_name and cache_entry.get("failure"):
+            try:
+                retry_until = float(cache_entry.get("retry_until", 0))
+            except (TypeError, ValueError, OverflowError):
+                retry_until = 0.0
+            if retry_until > now:
+                status = cache_entry.get("http_status")
+                if status in {404, 405, 410}:
+                    summary["unsupported_endpoints"] += 1
+                else:
+                    summary["cached_failures"] += 1
+                if status in {401, 403}:
+                    summary["access_blocked_http_status"] = int(status)
+                elif status == 429:
+                    summary["rate_limited_http_status"] = 429
+                    summary["retry_after"] = str(cache_entry.get("retry_after", ""))
+                if len(summary["errors"]) < 12:
+                    summary["errors"].append(
+                        f"{self.core.safe_report_url(url)}: cached {str(cache_entry.get('failure', 'request failure'))[:500]}"
+                    )
+                return None, "cached_error"
 
         if summary["requests"] >= self.max_requests:
             summary["request_budget_reached"] = True
@@ -1130,15 +1234,51 @@ class CatalogScanner:
                 "fetched_at": now,
                 "payload": payload,
             }
+            summary["successful_fetches"] += 1
+            summary["last_fetch_outcome"] = "network"
             self.cache_updates_since_checkpoint += 1
             if self.cache_updates_since_checkpoint >= self.cache_checkpoint_interval:
                 self._save_cache()
             return payload, "network"
         except Exception as exc:
             detail = f"{type(exc).__name__}: {exc}"
+            status_match = re.search(r"\bHTTP\s+(\d{3})\b", detail, flags=re.IGNORECASE)
+            status = int(status_match.group(1)) if status_match else None
             denied_status = _http_access_denial_status(detail)
             if denied_status is not None:
                 summary["access_blocked_http_status"] = denied_status
+            retry_match = re.search(r"Retry-After:\s*([^\r\n]+)", detail, flags=re.IGNORECASE) if status == 429 else None
+            retry_after = retry_match.group(1).strip().rstrip(".")[:120] if retry_match else ""
+            if status == 429:
+                summary["rate_limited_http_status"] = 429
+                summary["retry_after"] = retry_after
+            retry_until = now + self.failure_cache_ttl_seconds
+            if status == 429 and retry_after:
+                try:
+                    retry_until = max(now, now + max(0.0, float(retry_after)))
+                except (TypeError, ValueError, OverflowError):
+                    try:
+                        parsed_retry = parsedate_to_datetime(retry_after)
+                        if parsed_retry.tzinfo is None:
+                            parsed_retry = parsed_retry.replace(tzinfo=timezone.utc)
+                        retry_until = max(now, parsed_retry.timestamp())
+                    except (TypeError, ValueError, OverflowError):
+                        pass
+            self.cache[url] = {
+                "parser": parser_name,
+                "failed_at": now,
+                "retry_until": retry_until,
+                "failure": detail[:600],
+                "http_status": status,
+                "retry_after": retry_after,
+            }
+            self.cache_updates_since_checkpoint += 1
+            if status in {404, 405, 410}:
+                summary["unsupported_endpoints"] += 1
+            else:
+                summary["request_failures"] += 1
+            if self.cache_updates_since_checkpoint >= self.cache_checkpoint_interval:
+                self._save_cache()
             if len(summary["errors"]) < 12:
                 summary["errors"].append(f"{self.core.safe_report_url(url)}: {detail}")
             return None, "error"
@@ -1341,6 +1481,9 @@ class CatalogScanner:
             return False
         if not page_url or not _same_host_url(page_url, summary["root_host"], self.core):
             return False
+        if not _robots_allows(page_url, summary):
+            summary["robots_disallowed_urls"] += 1
+            return False
         page_url = _canonical_page_url(page_url)
         candidate_wishlist = self._candidate_wishlist_for_page(
             wishlist, title, page_url,
@@ -1357,6 +1500,14 @@ class CatalogScanner:
             return False
         if category == "ambiguous":
             summary["ambiguous_records"] += 1
+            samples = summary.setdefault("ambiguous_record_samples", [])
+            if len(samples) < 25:
+                samples.append({
+                    "page_title": str(title or "")[:240],
+                    "page_url": self.core.safe_report_url(page_url),
+                    "candidate_titles": [str(value)[:160] for value in classification.get("candidates", [])[:5]],
+                    "adapter": adapter,
+                })
             return False
         if (
             require_exact_identity
@@ -1365,6 +1516,15 @@ class CatalogScanner:
             # When a link label is only a number/badge, do not attach a page to
             # a broad franchise substring. Exact URL identity is still accepted.
             summary["ambiguous_records"] += 1
+            samples = summary.setdefault("ambiguous_record_samples", [])
+            if len(samples) < 25:
+                samples.append({
+                    "page_title": str(title or "")[:240],
+                    "page_url": self.core.safe_report_url(page_url),
+                    "candidate_titles": [str(item.get("title", ""))[:160] for item in candidate_wishlist[:5]],
+                    "adapter": adapter,
+                    "reason": "The available label was not an exact identity match.",
+                })
             return False
         game = classification.get("game")
         if not isinstance(game, dict):
@@ -1405,6 +1565,7 @@ class CatalogScanner:
             "page_url": page_url,
             "page_urls": [page_url],
             "page_title": str(title or "")[:240],
+            "page_context": str(context or "")[:1200],
             "page_type": classification.get("page_type", "unknown"),
             "match_classification": category,
             "underlying_classification": classification.get("underlying_classification", category),
@@ -1425,6 +1586,9 @@ class CatalogScanner:
             "identity_status": identity_by_category[category],
             "status": status_by_category[category],
             "last_seen": now_iso,
+            "last_seen_scan_id": getattr(self, "current_scan_id", ""),
+            "last_seen_via": str(summary.get("last_fetch_outcome", "unknown")),
+            "historical": summary.get("last_fetch_outcome") != "network",
         })
         if isinstance(existing, dict):
             record["adapters"] = sorted(set(existing.get("adapters", [])) | {adapter})
@@ -1462,7 +1626,8 @@ class CatalogScanner:
         endpoint = urllib.parse.urljoin(origin, "wp-json/wp/v2/posts")
         any_success = False
         page = 1
-        while True:
+        known_total_pages = 1
+        while page <= known_total_pages:
             query = urllib.parse.urlencode({
                 "per_page": "100",
                 "page": str(page),
@@ -1477,11 +1642,14 @@ class CatalogScanner:
             if payload is None:
                 if outcome == "budget":
                     summary["request_budget_reached"] = True
+                    if page < known_total_pages:
+                        page += 1
+                        continue
+                if _source_should_stop(summary):
+                    break
                 if page == 1:
                     summary["wordpress_status"] = "unavailable"
                 else:
-                    # A later-page failure means the REST index may be incomplete;
-                    # try sitemap/feed/HTML adapters rather than treating it as done.
                     summary["wordpress_pages_truncated"] = True
                 break
             any_success = True
@@ -1493,8 +1661,8 @@ class CatalogScanner:
                     source, wishlist, str(item.get("title", "")), link,
                     str(item.get("excerpt", "")), "wordpress_rest", summary,
                 )
-            total_pages = max(1, int(payload.get("total_pages", 1)))
-            if page >= total_pages:
+            known_total_pages = max(1, int(payload.get("total_pages", 1)))
+            if page >= known_total_pages:
                 break
             page += 1
         return any_success
@@ -1507,13 +1675,18 @@ class CatalogScanner:
         summary: dict[str, Any],
     ) -> bool:
         robots_url = urllib.parse.urljoin(origin, "robots.txt")
-        robots, _ = self._fetch_parsed(robots_url, "robots_sitemaps_v2", _parse_robots, summary, summary["root_host"])
-        if summary["access_blocked_http_status"]:
+        robots, _ = self._fetch_parsed(robots_url, "robots_sitemaps_v3", _parse_robots, summary, summary["root_host"])
+        if _source_should_stop(summary):
             return False
+        if robots:
+            summary["robots_rules"] = robots.get("rules", [])
         sitemap_urls = []
         if robots:
             for raw in robots.get("sitemaps", []):
                 absolute = urllib.parse.urljoin(robots_url, str(raw))
+                if not _robots_allows(absolute, summary):
+                    summary["robots_disallowed_urls"] += 1
+                    continue
                 if _same_host_url(absolute, summary["root_host"], self.core) and absolute not in sitemap_urls:
                     sitemap_urls.append(absolute)
         if not sitemap_urls:
@@ -1529,6 +1702,9 @@ class CatalogScanner:
         while map_queue:
             sitemap_url = map_queue.popleft()
             queued_maps.discard(sitemap_url)
+            if not _robots_allows(sitemap_url, summary):
+                summary["robots_disallowed_urls"] += 1
+                continue
             if sitemap_url in visited_maps:
                 continue
             visited_maps.add(sitemap_url)
@@ -1540,8 +1716,8 @@ class CatalogScanner:
             if not payload:
                 if outcome == "budget":
                     summary["request_budget_reached"] = True
-                    break
-                if summary["access_blocked_http_status"]:
+                    continue
+                if _source_should_stop(summary):
                     break
                 continue
             summary["sitemap_files_examined"] += 1
@@ -1552,6 +1728,9 @@ class CatalogScanner:
                     absolute = urllib.parse.urljoin(sitemap_url, str(raw))
                     if not _same_host_url(absolute, summary["root_host"], self.core):
                         summary["external_urls_skipped"] += 1
+                        continue
+                    if not _robots_allows(absolute, summary):
+                        summary["robots_disallowed_urls"] += 1
                         continue
                     child_maps.append(_canonical_page_url(absolute))
                 child_maps.sort(key=lambda item: (
@@ -1566,6 +1745,9 @@ class CatalogScanner:
                 for raw in urls:
                     absolute = urllib.parse.urljoin(sitemap_url, str(raw))
                     if _same_host_url(absolute, summary["root_host"], self.core):
+                        if not _robots_allows(absolute, summary):
+                            summary["robots_disallowed_urls"] += 1
+                            continue
                         canonical = _canonical_page_url(absolute)
                         if canonical not in seen_page_urls:
                             seen_page_urls.add(canonical)
@@ -1601,8 +1783,11 @@ class CatalogScanner:
         matched = False
         for suffix in ("feed/", "rss.xml", "feed.xml"):
             url = urllib.parse.urljoin(origin, suffix)
+            if not _robots_allows(url, summary):
+                summary["robots_disallowed_urls"] += 1
+                continue
             payload, _ = self._fetch_parsed(url, "rss_atom_v2", lambda result: _parse_feed(result, self.core), summary, summary["root_host"])
-            if summary["access_blocked_http_status"]:
+            if _source_should_stop(summary):
                 break
             if payload is None:
                 continue
@@ -1625,6 +1810,9 @@ class CatalogScanner:
         root: str,
         summary: dict[str, Any],
     ) -> bool:
+        if not _robots_allows(root, summary):
+            summary["robots_disallowed_urls"] += 1
+            return False
         root_payload, _ = self._fetch_parsed(root, "html_index_v2", lambda result: _parse_html_index(result, self.core), summary, summary["root_host"])
         if not root_payload:
             return False
@@ -1641,6 +1829,9 @@ class CatalogScanner:
                 absolute = urllib.parse.urljoin(base_url, str(link.get("href", "")))
                 if not _same_host_url(absolute, summary["root_host"], self.core):
                     summary["external_urls_skipped"] += 1
+                    continue
+                if not _robots_allows(absolute, summary):
+                    summary["robots_disallowed_urls"] += 1
                     continue
 
                 path = urllib.parse.urlsplit(absolute).path
@@ -1694,8 +1885,8 @@ class CatalogScanner:
             if not payload:
                 if outcome == "budget":
                     summary["request_budget_reached"] = True
-                    break
-                if summary["access_blocked_http_status"]:
+                    continue
+                if _source_should_stop(summary):
                     break
                 continue
 
@@ -1721,13 +1912,17 @@ class CatalogScanner:
         return priority
 
     def _saved_exact_wishlist_keys(self, wishlist: list[dict[str, Any]]) -> list[str]:
-        """Return exact-title keys already represented in the persistent catalog index."""
+        """Return exact-title keys reconfirmed by enabled sources in this scan."""
         current_keys = {self.core.wishlist_entry_key(item) for item in wishlist}
         return sorted({
             str(record.get("wishlist_key", ""))
             for record in self.index_entries.values()
             if isinstance(record, dict)
             and record.get("match_classification") == "exact"
+            and record.get("historical") is False
+            and record.get("last_seen_via") == "network"
+            and str(record.get("last_seen_scan_id", "")) == getattr(self, "current_scan_id", "")
+            and str(record.get("source_id", "")) in getattr(self, "enabled_source_ids", set())
             and str(record.get("wishlist_key", "")) in current_keys
         })
 
@@ -1741,49 +1936,85 @@ class CatalogScanner:
         # Every candidate still goes through the unchanged full identity classifier.
         self._prepare_no_match_candidate_index(wishlist)
 
-        # Revalidate existing weak single-word related records under the stricter
-        # identity rule. This removes previously persisted collisions such as
-        # "Celeste" matching the unrelated ZX Spectrum title "Marie Celeste".
+        # Preserve saved references, but reclassify them under current identity rules.
+        # They remain historical until a currently enabled source revisits the page.
+        self.current_scan_id = datetime.now(timezone.utc).strftime("%Y%m%d_%H%M%S_%f")
         wishlist_by_key = {
             self.core.wishlist_entry_key(item): item for item in wishlist
         }
-        pruned_single_word_related_records = 0
-        for record_id, record in list(self.index_entries.items()):
-            if not isinstance(record, dict) or record.get("match_classification") != "related":
+        reclassified_historical_records = 0
+        for record in self.index_entries.values():
+            if not isinstance(record, dict):
                 continue
+            record["historical"] = True
             game = wishlist_by_key.get(str(record.get("wishlist_key", "")))
             if not isinstance(game, dict):
-                continue
-            aliases = [str(game.get("title", "")), *[
-                str(value) for value in game.get("aliases", [])
-            ]]
-            if not any(
-                len(_normalized_tokens(self.core, alias)) == 1
-                for alias in aliases if alias.strip()
-            ):
                 continue
             reassessed = classify_catalog_page(
                 self.core,
                 [game],
                 str(record.get("page_title", "")),
                 str(record.get("page_url", "")),
+                str(record.get("page_context", record.get("candidate_platform", ""))),
             )
-            if reassessed.get("classification") == "no_match":
-                del self.index_entries[record_id]
-                pruned_single_word_related_records += 1
+            new_classification = reassessed.get("classification", "no_match")
+            if new_classification not in {"exact", "supporting", "variant", "related", "platform_mismatch"}:
+                if record.get("match_classification") != "historical_invalidated":
+                    reclassified_historical_records += 1
+                record["previous_match_classification"] = record.get("match_classification", "")
+                record["match_classification"] = "historical_invalidated"
+                record["underlying_classification"] = "no_match"
+                record["status"] = "historical_unconfirmed"
+                record["identity_status"] = "saved_page_no_longer_matches_current_classifier"
+                record["historical_reason"] = "Saved page metadata no longer satisfies current title identity rules."
+                continue
+            record["previous_match_classification"] = record.get("match_classification", "")
+            record["match_classification"] = new_classification
+            record["underlying_classification"] = reassessed.get("underlying_classification", new_classification)
+            record["page_type"] = reassessed.get("page_type", record.get("page_type", "unknown"))
+            record["candidate_platform"] = reassessed.get("candidate_platform", record.get("candidate_platform", ""))
+            record["platform_status"] = reassessed.get("platform_status", record.get("platform_status", "unspecified"))
+            record["variant_markers"] = reassessed.get("variant_markers", record.get("variant_markers", []))
+            record["confidence"] = int(reassessed.get("confidence", record.get("confidence", 0)))
+            record["match_relationship"] = {
+                "exact": "exact_wishlist_title",
+                "supporting": "supporting_reference",
+                "variant": "modified_variant_of_wishlist_title",
+                "related": "related_title_reference",
+                "platform_mismatch": "platform_mismatch_reference",
+            }[new_classification]
+            record["identity_status"] = {
+                "exact": "catalog_title_match_not_file_verification",
+                "supporting": "supporting_reference_not_a_game_listing",
+                "variant": "possible_modified_variant_of_wishlist_title",
+                "related": "related_title_reference_not_an_exact_match",
+                "platform_mismatch": "platform_mismatch_reference_not_an_exact_match",
+            }[new_classification]
+            record["historical"] = True
+            record["status"] = {
+                "exact": "catalog_only",
+                "supporting": "supporting_reference_only",
+                "variant": "variant_reference_only",
+                "related": "related_reference_only",
+                "platform_mismatch": "platform_mismatch_only",
+            }[new_classification]
         raw = self.core.load_json(self.core.SOURCES_PATH, {"sources": []})
         sources = [
             source for source in raw.get("sources", [])
             if isinstance(source, dict) and source.get("enabled", True)
         ]
+        self.enabled_source_ids = {str(source.get("id", "")) for source in sources if source.get("id")}
         if not sources:
-            print("No sources saved. Use menu option 1 to add a source.")
+            # Keep historical markers durable even when all sources are disabled.
+            self._save_index()
+            self._save_cache()
+            print("No enabled sources saved. Historical catalog references were preserved; use menu option 1 to add an authorized source.")
             return 0, []
 
         summaries = []
         scan_keys: set[str] = set()
         run_leads = []
-        started = datetime.now(timezone.utc).strftime("%Y%m%d_%H%M%S_%f")
+        started = self.current_scan_id
         report_path = Path(self.core.REPORT_DIR) / f"catalog_discovery_{started}.json"
         for source in sources:
             source_url = str(source.get("url", "")).strip()
@@ -1797,6 +2028,15 @@ class CatalogScanner:
                 "root_host": root_host,
                 "requests": 0,
                 "cache_hits": 0,
+                "successful_fetches": 0,
+                "request_failures": 0,
+                "cached_failures": 0,
+                "unsupported_endpoints": 0,
+                "rate_limited_http_status": None,
+                "retry_after": "",
+                "robots_rules": [],
+                "robots_disallowed_urls": 0,
+                "ambiguous_record_samples": [],
                 "wordpress_status": "not_checked",
                 "wordpress_records_examined": 0,
                 "wordpress_pages_truncated": False,
@@ -1840,9 +2080,24 @@ class CatalogScanner:
             origin = _origin(source_url)
             self.fetcher = self._make_fetcher(root_host)
             try:
-                wp_ok = self._wordpress(source, wishlist, origin, summary)
-                if wp_ok:
-                    summary["adapters_used"].append("wordpress_rest")
+                robots_url = urllib.parse.urljoin(origin, "robots.txt")
+                robots_payload, _ = self._fetch_parsed(
+                    robots_url, "robots_sitemaps_v3", _parse_robots,
+                    summary, summary["root_host"],
+                )
+                if robots_payload:
+                    summary["robots_rules"] = robots_payload.get("rules", [])
+                wordpress_url = urllib.parse.urljoin(origin, "wp-json/wp/v2/posts")
+                if _source_should_stop(summary):
+                    wp_ok = False
+                elif not _robots_allows(wordpress_url, summary):
+                    summary["robots_disallowed_urls"] += 1
+                    summary["wordpress_status"] = "disallowed_by_robots"
+                    wp_ok = False
+                else:
+                    wp_ok = self._wordpress(source, wishlist, origin, summary)
+                    if wp_ok:
+                        summary["adapters_used"].append("wordpress_rest")
                 # A complete WordPress post index with exact matches is already a
                 # high-value catalog. Avoid spending requests rediscovering the
                 # same entries through feeds, sitemaps, and HTML navigation.
@@ -1851,20 +2106,25 @@ class CatalogScanner:
                     or not summary["matches"]
                     or summary["wordpress_pages_truncated"]
                 )
-                if need_fallback_indexes and not summary["access_blocked_http_status"]:
+                if need_fallback_indexes and not _source_should_stop(summary):
                     sitemap_ok = self._sitemaps(source, wishlist, origin, summary)
                     if sitemap_ok or summary["sitemap_files_examined"]:
                         summary["adapters_used"].append("robots_sitemap")
-                    if not summary["access_blocked_http_status"]:
+                    if not _source_should_stop(summary):
                         feed_ok = self._feed(source, wishlist, origin, summary)
                         if feed_ok or summary["feed_status"] == "available":
                             summary["adapters_used"].append("rss_atom")
-                    if not summary["access_blocked_http_status"]:
+                    if not _source_should_stop(summary):
                         html_ok = self._html_indexes(source, wishlist, source_url, summary)
                         if html_ok or summary["html_index_pages_examined"]:
                             summary["adapters_used"].append("html_indexes")
                 summary["status"] = (
                     "access_blocked" if summary["access_blocked_http_status"]
+                    else "rate_limited" if summary["rate_limited_http_status"]
+                    else "scan_failed" if not summary["successful_fetches"] and (
+                        summary["request_failures"] or summary["cached_failures"]
+                    )
+                    else "partial_scan" if summary["request_failures"] or summary["cached_failures"]
                     else "catalog_matches_found" if summary["matches"]
                     else "catalog_references_found" if summary["catalog_record_ids"]
                     else "no_catalog_matches"
@@ -1913,26 +2173,36 @@ class CatalogScanner:
             summary["matched_wishlist_keys"] = final_exact_keys
             self._finalize_no_match_audit(summary)
             if summary["access_blocked_http_status"]:
-                summary["status"] = "access_blocked" if not final_source_records else "partial_scan"
+                summary["status"] = "access_blocked"
                 summary["diagnosis"] = (
                     f"The source returned HTTP {summary['access_blocked_http_status']}. "
                     "NUGE stopped probing alternate catalog endpoints. This is an access "
                     "restriction, not evidence that wishlist titles are absent; no access-control "
                     "bypass is attempted."
                 )
+            elif summary["rate_limited_http_status"]:
+                summary["status"] = "rate_limited"
+                retry_note = f" Retry-After: {summary['retry_after']}." if summary["retry_after"] else " The source did not provide Retry-After."
+                summary["diagnosis"] = "The source rate-limited this scan with HTTP 429. NUGE stopped requests to this source." + retry_note
+            elif summary["request_failures"] or summary["cached_failures"]:
+                summary["status"] = "partial_scan" if summary["successful_fetches"] or final_source_records else "scan_failed"
+                first_error = summary["errors"][0] if summary["errors"] else "A recent request failure is still in its retry backoff period."
+                if summary["status"] == "partial_scan":
+                    summary["diagnosis"] = "The scan completed only partially; some catalog requests failed. Missing titles are not confirmed absent. First error: " + first_error
+                else:
+                    summary["diagnosis"] = "The scanner could not fetch any catalog metadata. No conclusion about title absence can be made. First error: " + first_error
             else:
-                if summary["status"] != "partial_scan":
-                    summary["status"] = (
-                        "catalog_matches_found" if summary["matches"]
-                        else "catalog_references_found" if final_source_records
-                        else "no_catalog_matches"
-                    )
+                summary["status"] = (
+                    "catalog_matches_found" if summary["matches"]
+                    else "catalog_references_found" if final_source_records
+                    else "no_catalog_matches"
+                )
                 summary["diagnosis"] = (
                     "Exact wishlist-title page metadata was found. Modified variants, "
-                "related editions, and supporting pages are classified separately; "
+                    "related editions, and supporting pages are classified separately; "
                     "none of these references verifies a game file."
                     if summary["matches"] else
-                    "No exact wishlist-title metadata was found through the supported public catalog indexes. "
+                    "No exact wishlist-title metadata was found through the allowed public catalog indexes. "
                     "The site may require JavaScript, an unsupported custom API, or manual inspection."
                 )
             if summary["request_budget_reached"]:
@@ -1966,6 +2236,13 @@ class CatalogScanner:
             # Checkpoint the report after each completed source.
             saved_index_keys = self._saved_exact_wishlist_keys(wishlist)
             current_wishlist_keys = {self.core.wishlist_entry_key(item) for item in wishlist}
+            saved_index_historical_keys = sorted({
+                str(record.get("wishlist_key", ""))
+                for record in self.index_entries.values()
+                if isinstance(record, dict)
+                and record.get("historical") is True
+                and str(record.get("wishlist_key", "")) in current_wishlist_keys
+            })
             saved_index_unmatched_keys = sorted(current_wishlist_keys - set(saved_index_keys))
             self.core.atomic_json(report_path, {
                 "mode": "catalog_metadata_only",
@@ -1985,18 +2262,28 @@ class CatalogScanner:
                 "catalog_no_match_page_urls_examined_this_scan": sum(
                     item.get("no_match_pages_examined", 0) for item in summaries
                 ),
-                "catalog_stale_single_word_related_records_pruned_this_scan": pruned_single_word_related_records,
+                "catalog_historical_records_invalidated_this_scan": reclassified_historical_records,
                 "legacy_unverified_records_preserved": len(self.legacy_entries),
                 "wishlist_total": len(wishlist),
                 "wishlist_matched": len(scan_keys),
                 "wishlist_matched_keys_this_scan": sorted(scan_keys),
                 "catalog_unique_wishlist_entries_in_saved_index": len(saved_index_keys),
                 "wishlist_matched_keys_in_saved_index": saved_index_keys,
+                "wishlist_historical_keys_in_index": saved_index_historical_keys,
+                "wishlist_cached_keys_in_index": sorted({
+                    str(record.get("wishlist_key", ""))
+                    for record in self.index_entries.values()
+                    if isinstance(record, dict)
+                    and record.get("match_classification") == "exact"
+                    and record.get("last_seen_via") == "cache"
+                    and str(record.get("last_seen_scan_id", "")) == self.current_scan_id
+                    and str(record.get("wishlist_key", "")) in current_wishlist_keys
+                }),
                 "wishlist_unmatched_count_in_saved_index": len(saved_index_unmatched_keys),
                 "wishlist_unmatched_keys_in_saved_index": saved_index_unmatched_keys,
                 "saved_index_coverage_note": (
-                    "Saved-index matches are historical exact-title page references from this and prior scans; "
-                    "they may not have been revisited or revalidated in the current scan."
+                    "Saved-index matches count exact page references fetched from enabled sources over the network during this scan. "
+                    "Fresh cache-hit matches and all older or invalidated references are listed separately; cache-only evidence is not current network coverage."
                 ),
                 "wishlist_unmatched_count_this_scan": len(wishlist) - len(scan_keys),
                 "wishlist_unmatched_keys_this_scan": [

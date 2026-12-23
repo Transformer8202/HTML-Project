@@ -20,10 +20,8 @@ from typing import Any
 
 FREE_DEFAULTS = {
     "free_discovery_engine": "catalog_first",
-    "catalog_cache_ttl_hours": 24,
-    "catalog_max_wp_pages": 5,
-    "catalog_max_sitemap_files": 8,
-    "catalog_max_index_pages": 8,
+    "catalog_cache_ttl_hours": 168,
+    "catalog_failure_cache_ttl_seconds": 3600,
     "catalog_max_requests_per_source": 60,
     "catalog_max_leads_per_source": 500,
     "catalog_request_delay_ms": 250,
@@ -63,6 +61,20 @@ def run_free_scan(core: Any, config: dict[str, Any]) -> tuple[int, list[dict[str
         config[migration_key] = 1
         changed = True
 
+    # The original 24-hour value was persisted as a default by older releases.
+    # Extend that legacy default once so runs separated by a day can keep using
+    # already-indexed public metadata without resetting caches or raising budgets.
+    cache_ttl_migration_key = "catalog_cache_ttl_migration_version"
+    cache_ttl_migration_version = _bounded_int(
+        config.get(cache_ttl_migration_key), 0, 0, 1,
+    )
+    if cache_ttl_migration_version < 1:
+        previous_cache_ttl = config.get("catalog_cache_ttl_hours")
+        if previous_cache_ttl is None or _bounded_int(previous_cache_ttl, 24, 1, 720) == 24:
+            config["catalog_cache_ttl_hours"] = 168
+        config[cache_ttl_migration_key] = 1
+        changed = True
+
     for key, default in FREE_DEFAULTS.items():
         if key not in config:
             config[key] = default
@@ -97,8 +109,8 @@ def run_free_scan(core: Any, config: dict[str, Any]) -> tuple[int, list[dict[str
         "and a small number of relevant HTML index pages."
     )
     print(
-        "The scanner caches extracted metadata for 24 hours by default, checkpoints "
-        "each source, and does not recursively crawl the site's entire link graph."
+        "Successful metadata is cached for 24 hours; failed endpoints use a bounded retry backoff. "
+        "The scanner checkpoints each source and does not recursively crawl the site's entire link graph."
     )
     print(
         "Each page is classified separately: exact title, variant, related edition, "
@@ -291,6 +303,6 @@ def install(core: Any) -> None:
         return
     core.scan_sources = lambda config: run_free_scan(core, config)
     core.extract_zip_safely = extract_zip_safely
-    core.VERSION = "1.4.16"
-    core.USER_AGENT = "NUGE-Collection-Tool/1.4.16 (+local library manager)"
+    core.VERSION = "1.4.17"
+    core.USER_AGENT = "NUGE-Collection-Tool/1.4.17 (+local library manager)"
     core._nuge_free_mode_installed = True

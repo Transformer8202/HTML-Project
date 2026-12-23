@@ -1,9 +1,47 @@
 NUGE COLLECTION TOOL — LIGHTWEIGHT EDITION
 =========================================
-Version: 1.4.16
+Version: 1.4.17
 Build date: 2026-12-23
 Runtime: Python 3.11+ standard library only
 Interface: Interactive Windows terminal menu
+
+V1.4.17 — CATALOG, TRANSFER, AND PERSISTENCE RELIABILITY
+-----------------------------------------------------------
+- Keep numeric sequel suffixes and title-bearing prefixes in catalog identity;
+  do not classify Paper Mario 2 as Paper Mario or Super Metroid as Metroid.
+- Reclassify saved page metadata under current title/edition/platform rules.
+  Retain invalidated and unconfirmed records as historical; only records
+  fetched over the network from enabled sources count as current coverage.
+  Cache-only references are reported separately and excluded from fresh coverage.
+- Add a confirmed wishlist-removal menu action with persisted removal history;
+  the external legacy wishlist remains untouched.
+- Distinguish scan_failed, partial_scan, rate_limited, access_blocked and
+  no_catalog_matches. Stop after HTTP 429, record Retry-After and cache failed
+  endpoints with a bounded configurable retry lifetime.
+- Respect the selected robots.txt Allow/Disallow rules throughout WordPress,
+  sitemap, feed and HTML catalog requests. Continue consuming cached pages
+  after uncached pages reach the shared network request budget.
+- Accept UTF-8-SIG JSON; preserve malformed primaries byte-for-byte and fail
+  closed instead of silently substituting defaults. Rotate backups only from
+  valid JSON and serialize atomic writes with cross-process OS file locks.
+- Verify Content-Length, reject incomplete streams and remove partial staged
+  files before validation/import.
+- Make legacy wishlist reconciliation one-time; report missing manifest paths,
+  ignore missing files for duplicate detection, sanitize exported CSV formulas,
+  report duplicate-only archive results, and isolate menu-action errors.
+- Remove unused page-cap defaults from fresh configurations while retaining
+  any existing user settings. Add a configurable one-hour failed-request
+  backoff; successful metadata cache is 7 days by default, with a one-time
+  migration from the prior persisted 24-hour default and custom lifetimes kept.
+- Use the corrected relationship/classification when revalidating historical
+  records and include bounded ambiguity details in scan reports.
+- Downgrade N64 signature-only validation to signature_detected so a header
+  signature alone cannot trigger automatic import.
+- Add a cross-process application lock to prevent two NUGE instances from
+  loading and then overwriting shared in-memory indexes concurrently.
+- Enforce an absolute response-read deadline in addition to per-socket timeout.
+- No cache/index/schema reset, new dependency, paid service, request-budget
+  increase, download-permission change, or metadata-only boundary change.
 
 V1.4.16 — ALPHABETICAL CATALOGS AND STABLE COVERAGE REPORTING
 --------------------------------------------------------------
