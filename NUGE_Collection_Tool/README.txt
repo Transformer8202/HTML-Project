@@ -1,7 +1,7 @@
 NUGE COLLECTION TOOL — LIGHTWEIGHT EDITION
 =========================================
 
-CURRENT DEFAULT: FREE CATALOG MODE (V1.4.14)
+CURRENT DEFAULT: FREE CATALOG MODE (V1.4.15)
 ---------------------------------------------
 The normal Windows launcher uses a local, standard-library catalog indexer. It
 does not call the OpenAI API, read OPENAI_API_KEY, or require paid credits.
@@ -72,6 +72,22 @@ SOURCE ACCESS DIAGNOSIS (V1.4.14)
   no_catalog_matches.
 - Unsupported endpoints and ordinary not-found responses still allow the other
   catalog adapters to run. NUGE never attempts to bypass access controls.
+
+SOURCE / DOWNLOAD SAFETY AND PERFORMANCE (V1.4.15)
+--------------------------------------------------
+- Download candidates are rechecked against the current wishlist and current
+  enabled/authorized source list. The canonical wishlist distribution_type is
+  authoritative; a saved queue field cannot grant itself permission.
+- Direct-file hosts and every HTTP redirect must remain within a currently
+  authorized source hostname or its subdomains. External file links must be
+  separately authorized as their own source.
+- Downloads use unique private staging directories; saved candidate IDs are
+  never used as filesystem path components.
+- Game Boy global checksums are calculated in bounded chunks instead of loading
+  an entire ROM into memory. Nintendo DS identity and ARM section fields receive
+  stricter checks before automatic import.
+- Malformed/future cache timestamps are treated as stale. Atomic writes use
+  unique temporary files, and report filenames include microseconds.
 
 A minimalist Windows command-line utility. No desktop app, local web server,
 Edge window, browser automation, or third-party Python packages.

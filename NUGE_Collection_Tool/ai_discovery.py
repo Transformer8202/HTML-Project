@@ -414,7 +414,7 @@ def _openai_request(api_key: str, payload: dict[str, Any], timeout: int) -> dict
         OPENAI_RESPONSES_URL,
         data=json.dumps(payload, ensure_ascii=False).encode("utf-8"),
         headers={"Authorization": f"Bearer {api_key}", "Content-Type": "application/json",
-                 "Accept": "application/json", "User-Agent": "NUGE-Collection-Tool/1.3.0"},
+                 "Accept": "application/json", "User-Agent": "NUGE-Collection-Tool/1.4.15"},
         method="POST",
     )
     try:
@@ -492,7 +492,7 @@ def _run_source_agent(core: Any, source: dict[str, Any], wishlist: list[dict[str
                       allowed_roots: set[str], config: dict[str, Any], api_key: str
                       ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
     source_hash = hashlib.sha256(str(source.get("url", "")).encode("utf-8")).hexdigest()[:8]
-    report_path = core.REPORT_DIR / f"ai_discovery_{datetime.now().strftime('%Y%m%d_%H%M%S')}_{source_hash}.json"
+    report_path = core.REPORT_DIR / f"ai_discovery_{datetime.now().strftime('%Y%m%d_%H%M%S_%f')}_{source_hash}.json"
     agent = SourceAgent(core, source, wishlist, allowed_roots,
                         _approved_host_fetcher(core, allowed_roots, config.get("request_timeout_seconds", 20)), config, report_path)
     if not source.get("authorized_by_user"):
