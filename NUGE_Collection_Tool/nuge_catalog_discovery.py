@@ -1688,6 +1688,10 @@ class CatalogScanner:
         summary: dict[str, Any],
     ) -> bool:
         endpoint = urllib.parse.urljoin(origin, "wp-json/wp/v2/posts")
+        if not _robots_url_allowed(endpoint, summary.get("_robots_rules", [])):
+            summary["robots_disallowed_urls"] += 1
+            summary["wordpress_status"] = "robots_disallowed"
+            return False
         any_success = False
         page = 1
         while True:
