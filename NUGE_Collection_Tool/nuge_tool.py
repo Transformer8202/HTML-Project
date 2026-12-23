@@ -2694,6 +2694,8 @@ def process_downloads(config: dict[str, Any]) -> None:
                     for warning in warnings[:5]:
                         print("  Archive: " + warning)
                 imported_count = 0
+                duplicate_count = 0
+                quarantined_count = 0
                 wishlist = load_wishlist()
                 if not members:
                     reason = "Archive contained no supported game files or could not be extracted safely. " + " ".join(warnings[:3])
@@ -2713,12 +2715,23 @@ def process_downloads(config: dict[str, Any]) -> None:
                         status, message = import_validated_file(member.path, resolved_title, validation, candidate, root, manifest, hashes, result.final_url, member.original_name)
                         print(f"  {status.upper()}: {member.path.name} — {message}")
                         imported_count += status == "imported"
+                        duplicate_count += status == "duplicate"
+                        quarantined_count += status == "quarantined"
                         continue
                     quarantine_file(member.path, candidate["game_title"], validation, candidate, root, result.final_url)
+                    quarantined_count += 1
                     print(f"  QUARANTINED: {member.path.name} — {validation.summary}")
-                candidate["status"] = "imported" if imported_count else "quarantined"
-                candidate["result"] = (f"{imported_count} member(s) imported; {len(members)-imported_count} member(s) quarantined or skipped."
-                                       if members else "Archive preserved in quarantine because no supported game files were extracted.")
+                candidate["status"] = (
+                    "imported" if imported_count
+                    else "duplicate" if members and duplicate_count == len(members)
+                    else "quarantined"
+                )
+                candidate["result"] = (
+                    f"{imported_count} member(s) imported; {duplicate_count} duplicate(s); "
+                    f"{quarantined_count} quarantined."
+                    if members else
+                    "Archive preserved in quarantine because no supported game files were extracted."
+                )
                 # Extraction folders are cleaned in the per-candidate finally
                 # block, so failures cannot leave staging debris and parallel
                 # NUGE instances cannot delete each other's work directories.
@@ -2795,6 +2808,20 @@ def quarantine_file(path: Path, title: str, validation: Validation, candidate: d
     atomic_json(quarantine / "quarantine-manifest.json", log)
 
 
+def _csv_safe_value(value: Any) -> Any:
+    """Neutralize spreadsheet formulas in untrusted text while preserving numbers."""
+    if not isinstance(value, str):
+        return value
+    probe = value.lstrip(" \\t\\r\\n\\x00\\ufeff")
+    if probe[:1] in {"=", "+", "-", "@"}:
+        return "'" + value
+    return value
+
+
+def _csv_safe_row(row: dict[str, Any]) -> dict[str, Any]:
+    return {key: _csv_safe_value(value) for key, value in row.items()}
+
+
 def write_batch_report(rows: list[dict[str, Any]]) -> None:
     stamp = report_stamp()
     csv_path = REPORT_DIR / f"batch_{stamp}.csv"
@@ -2804,7 +2831,7 @@ def write_batch_report(rows: list[dict[str, Any]]) -> None:
     with csv_path.open("w", encoding="utf-8-sig", newline="") as stream:
         writer = csv.DictWriter(stream, fieldnames=fields)
         writer.writeheader()
-        writer.writerows(rows)
+        writer.writerows(_csv_safe_row(row) for row in rows)
     counts: dict[str, int] = {}
     for row in rows:
         counts[row.get("status", "unknown")] = counts.get(row.get("status", "unknown"), 0) + 1
