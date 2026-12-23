@@ -1072,6 +1072,9 @@ class CatalogScanner:
         self.frontiers = self.cache_state.get("frontiers", {})
         if not isinstance(self.frontiers, dict):
             self.frontiers = {}
+        self.sitemap_frontiers = self.cache_state.get("sitemap_frontiers", {})
+        if not isinstance(self.sitemap_frontiers, dict):
+            self.sitemap_frontiers = {}
         self.index_state = core.load_json(self.index_path, {"schema": INDEX_SCHEMA, "entries": []})
         if not isinstance(self.index_state, dict) or not isinstance(self.index_state.get("entries"), list):
             self.index_state = {"schema": INDEX_SCHEMA, "entries": []}
@@ -1152,18 +1155,16 @@ class CatalogScanner:
             self.cache = dict(ordered[:4000])
             self.cache_state["entries"] = self.cache
         if len(self.failure_cache) > 1000:
-            failed = sorted(
-                self.failure_cache.items(),
-                key=lambda pair: float(pair[1].get("failed_at", 0)) if isinstance(pair[1], dict) else 0,
-                reverse=True,
-            )
-            self.failure_cache = dict(failed[:1000])
+            # Retain the newest-inserted failures without trusting disk values
+            # that may have come from an older or manually edited cache schema.
+            self.failure_cache = dict(list(self.failure_cache.items())[-1000:])
         self.core.atomic_json(self.cache_path, {
             "schema": CACHE_SCHEMA,
             "updated_at": self.core.now_iso(),
             "entries": self.cache,
             "failures": self.failure_cache,
             "frontiers": self.frontiers,
+            "sitemap_frontiers": self.sitemap_frontiers,
         })
         self.cache_updates_since_checkpoint = 0
 
@@ -1677,13 +1678,21 @@ class CatalogScanner:
         if not sitemap_urls:
             sitemap_urls.append(urllib.parse.urljoin(origin, "sitemap.xml"))
 
+        frontier_key = str(source.get("id") or summary["root_host"])
+        saved_maps = [
+            _canonical_page_url(url)
+            for url in self.sitemap_frontiers.get(frontier_key, [])
+            if isinstance(url, str) and _same_host_url(url, summary["root_host"], self.core)
+        ]
         page_urls: list[str] = []
         seen_page_urls: set[str] = set()
         visited_maps: set[str] = set()
-        map_queue = deque(dict.fromkeys(
-            _canonical_page_url(url) for url in sitemap_urls
-        ))
+        map_queue = deque(dict.fromkeys([
+            *saved_maps,
+            *(_canonical_page_url(url) for url in sitemap_urls),
+        ]))
         queued_maps = set(map_queue)
+        pending_maps: list[str] = []
         while map_queue:
             sitemap_url = map_queue.popleft()
             queued_maps.discard(sitemap_url)
@@ -1698,8 +1707,11 @@ class CatalogScanner:
             if not payload:
                 if outcome == "budget":
                     summary["request_budget_reached"] = True
+                    pending_maps.append(sitemap_url)
                     continue
                 if summary["access_blocked_http_status"] or summary["rate_limited"]:
+                    pending_maps.append(sitemap_url)
+                    pending_maps.extend(map_queue)
                     break
                 continue
             summary["sitemap_files_examined"] += 1
@@ -1730,6 +1742,10 @@ class CatalogScanner:
                             page_urls.append(canonical)
                     else:
                         summary["external_urls_skipped"] += 1
+        self.sitemap_frontiers[frontier_key] = list(dict.fromkeys(pending_maps))[:5000]
+        summary["sitemap_frontier_pending"] = len(self.sitemap_frontiers[frontier_key])
+        if not self.sitemap_frontiers[frontier_key]:
+            self.sitemap_frontiers.pop(frontier_key, None)
         summary["sitemap_page_urls_seen"] += len(page_urls)
         matched = False
         for page_url in page_urls:
