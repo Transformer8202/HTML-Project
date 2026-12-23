@@ -1069,6 +1069,9 @@ class CatalogScanner:
         self.failure_cache = self.cache_state.get("failures", {})
         if not isinstance(self.failure_cache, dict):
             self.failure_cache = {}
+        self.frontiers = self.cache_state.get("frontiers", {})
+        if not isinstance(self.frontiers, dict):
+            self.frontiers = {}
         self.index_state = core.load_json(self.index_path, {"schema": INDEX_SCHEMA, "entries": []})
         if not isinstance(self.index_state, dict) or not isinstance(self.index_state.get("entries"), list):
             self.index_state = {"schema": INDEX_SCHEMA, "entries": []}
@@ -1148,11 +1151,19 @@ class CatalogScanner:
             )
             self.cache = dict(ordered[:4000])
             self.cache_state["entries"] = self.cache
+        if len(self.failure_cache) > 1000:
+            failed = sorted(
+                self.failure_cache.items(),
+                key=lambda pair: float(pair[1].get("failed_at", 0)) if isinstance(pair[1], dict) else 0,
+                reverse=True,
+            )
+            self.failure_cache = dict(failed[:1000])
         self.core.atomic_json(self.cache_path, {
             "schema": CACHE_SCHEMA,
             "updated_at": self.core.now_iso(),
             "entries": self.cache,
             "failures": self.failure_cache,
+            "frontiers": self.frontiers,
         })
         self.cache_updates_since_checkpoint = 0
 
@@ -1654,11 +1665,11 @@ class CatalogScanner:
         summary: dict[str, Any],
     ) -> bool:
         robots_url = urllib.parse.urljoin(origin, "robots.txt")
-        robots, _ = self._fetch_parsed(robots_url, "robots_sitemaps_v2", _parse_robots, summary, summary["root_host"])
-        if summary["access_blocked_http_status"]:
+        robots = summary.get("_robots_policy")
+        if summary["access_blocked_http_status"] or summary["rate_limited"]:
             return False
         sitemap_urls = []
-        if robots:
+        if isinstance(robots, dict):
             for raw in robots.get("sitemaps", []):
                 absolute = urllib.parse.urljoin(robots_url, str(raw))
                 if _same_host_url(absolute, summary["root_host"], self.core) and absolute not in sitemap_urls:
@@ -1781,6 +1792,14 @@ class CatalogScanner:
         candidates: list[tuple[int, str]] = []
         queued_pages: set[str] = set()
         visited_pages: set[str] = {_canonical_page_url(root)}
+        frontier_key = str(source.get("id") or summary["root_host"])
+        saved_frontier = [
+            _canonical_page_url(url)
+            for url in self.frontiers.get(frontier_key, [])
+            if isinstance(url, str) and _same_host_url(url, summary["root_host"], self.core)
+        ]
+        saved_frontier_set = set(saved_frontier)
+        pending_frontier: list[str] = []
 
         def inspect_links(base_url: str, payload: dict[str, Any]) -> None:
             nonlocal matched
@@ -1819,10 +1838,10 @@ class CatalogScanner:
                 if candidate_url in visited_pages or candidate_url in queued_pages:
                     continue
                 queued_pages.add(candidate_url)
-                heapq.heappush(
-                    candidates,
-                    (self._index_priority(candidate_url, label), candidate_url),
-                )
+                priority = self._index_priority(candidate_url, label)
+                if candidate_url in saved_frontier_set:
+                    priority -= 1000000
+                heapq.heappush(candidates, (priority, candidate_url))
 
         # Start with category/catalog links from the home page, then expand
         # recursively through newly discovered same-host category indexes.
@@ -1841,8 +1860,11 @@ class CatalogScanner:
             if not payload:
                 if outcome == "budget":
                     summary["request_budget_reached"] = True
-                    break
+                    pending_frontier.append(page_url)
+                    continue
                 if summary["access_blocked_http_status"] or summary["rate_limited"]:
+                    pending_frontier.append(page_url)
+                    pending_frontier.extend(item[1] for item in candidates)
                     break
                 continue
 
@@ -1851,8 +1873,13 @@ class CatalogScanner:
             inspect_links(page_url, payload)
             if summary["matches"] >= self.max_leads:
                 summary["lead_limit_reached"] = True
+                pending_frontier.extend(item[1] for item in candidates)
                 break
 
+        self.frontiers[frontier_key] = list(dict.fromkeys(pending_frontier))[:5000]
+        summary["frontier_pending"] = len(self.frontiers[frontier_key])
+        if not self.frontiers[frontier_key]:
+            self.frontiers.pop(frontier_key, None)
         return matched
 
     def _index_priority(self, url: str, label: str) -> int:
@@ -2045,7 +2072,7 @@ class CatalogScanner:
                     summary, summary["root_host"],
                 )
                 summary["_robots_policy"] = robots_policy if isinstance(robots_policy, dict) else {}
-                wp_ok = False if summary["rate_limited"] else self._wordpress(source, wishlist, origin, summary)
+                wp_ok = False if (summary["rate_limited"] or summary["access_blocked_http_status"]) else self._wordpress(source, wishlist, origin, summary)
                 if wp_ok:
                     summary["adapters_used"].append("wordpress_rest")
                 # A complete WordPress post index with exact matches is already a
