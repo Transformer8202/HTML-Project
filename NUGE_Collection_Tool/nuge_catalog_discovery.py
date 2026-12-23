@@ -141,7 +141,12 @@ OFFICIAL_SUBTITLE_SUFFIXES = {
     "final fantasy vi": {("j",)},
 }
 OFFICIAL_SUBTITLE_PREFIXES = {
-    "super mario advance 3": {("yoshis", "island")},
+    # Catalogs vary between punctuation-stripped "yoshis" and the
+    # tokenized possessive form "yoshi s".
+    "super mario advance 3": {
+        ("yoshis", "island"),
+        ("yoshi", "s", "island"),
+    },
 }
 
 
@@ -618,11 +623,15 @@ def _field_identity(
         reverse=True,
     )
     best = assessments[0]
-    if len(alias_tokens) == 1 and best["relation"] == "related":
+    if (
+        len(alias_tokens) == 1
+        and best["relation"] == "related"
+        and "super" not in best.get("extras", [])
+    ):
         # Single-word game names are especially collision-prone inside unrelated
         # titles (e.g. the ZX Spectrum title "Marie Celeste" vs. "Celeste").
-        # Keep exact and explicitly marked variant matches, but don't infer a
-        # relationship from an arbitrary longer phrase containing one token.
+        # "Super" is a known identity-bearing prefix, so "Super Metroid" must
+        # remain a distinct related title rather than an exact "Metroid" match.
         return None
     return best
 
