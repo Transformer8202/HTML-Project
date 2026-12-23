@@ -1469,6 +1469,10 @@ class CatalogScanner:
             "identity_status": identity_by_category[category],
             "status": status_by_category[category],
             "last_seen": now_iso,
+            "historical": False,
+            "historical_reason": "",
+            "historical_since": "",
+            "last_confirmed_scan": str(summary.get("scan_id", "")),
         })
         if isinstance(existing, dict):
             record["adapters"] = sorted(set(existing.get("adapters", [])) | {adapter})
@@ -1770,14 +1774,104 @@ class CatalogScanner:
         priority += 25 * len(tokens & LOW_VALUE_PATH_TERMS)
         return priority
 
-    def _saved_exact_wishlist_keys(self, wishlist: list[dict[str, Any]]) -> list[str]:
-        """Return exact-title keys already represented in the persistent catalog index."""
+    def _revalidate_saved_index_records(
+        self,
+        wishlist: list[dict[str, Any]],
+        active_source_ids: set[str],
+        scan_id: str,
+    ) -> None:
+        """Reclassify saved pages and mark all unobserved records as historical."""
+        wishlist_by_key = {
+            self.core.wishlist_entry_key(item): item for item in wishlist
+        }
+        category_status = {
+            "exact": ("catalog_only", "catalog_title_match_not_file_verification"),
+            "supporting": ("supporting_reference_only", "supporting_reference_not_a_game_listing"),
+            "variant": ("variant_reference_only", "possible_modified_variant_of_wishlist_title"),
+            "related": ("related_reference_only", "related_title_reference_not_an_exact_match"),
+            "platform_mismatch": ("platform_mismatch_only", "platform_mismatch_reference_not_an_exact_match"),
+        }
+        now = self.core.now_iso()
+        for record in self.index_entries.values():
+            if not isinstance(record, dict):
+                continue
+            source_id = str(record.get("source_id", ""))
+            record["historical"] = True
+            record["historical_reason"] = (
+                "source_not_currently_enabled_and_authorized"
+                if source_id not in active_source_ids
+                else "not_reobserved_in_current_scan"
+            )
+            record["historical_since"] = record.get("historical_since") or now
+            record["pending_scan_id"] = scan_id
+            game = wishlist_by_key.get(str(record.get("wishlist_key", "")))
+            if not isinstance(game, dict):
+                record["revalidation_classification"] = "wishlist_entry_removed"
+                continue
+
+            reassessed = classify_catalog_page(
+                self.core,
+                [game],
+                str(record.get("page_title", "")),
+                str(record.get("page_url", "")),
+            )
+            category = str(reassessed.get("classification", "no_match"))
+            record["revalidation_classification"] = category
+            record["revalidated_at"] = now
+            if category not in category_status:
+                record["historical_reason"] = "current_classifier_no_longer_confirms_identity"
+                continue
+
+            status, identity_status = category_status[category]
+            record.update({
+                "match_classification": category,
+                "underlying_classification": reassessed.get("underlying_classification", category),
+                "status": status,
+                "identity_status": identity_status,
+                "page_type": reassessed.get("page_type", record.get("page_type", "unknown")),
+                "candidate_platform": reassessed.get("candidate_platform", ""),
+                "platform_status": reassessed.get("platform_status", "unspecified"),
+                "variant_markers": reassessed.get("variant_markers", []),
+                "confidence": int(reassessed.get("confidence", 0)),
+                "confidence_basis": "reclassified_saved_page_text_not_file_verification",
+            })
+
+    def _saved_exact_wishlist_keys(
+        self,
+        wishlist: list[dict[str, Any]],
+        active_source_ids: set[str] | None = None,
+    ) -> list[str]:
+        """Return exact records reobserved in this scan from currently authorized sources."""
+        if active_source_ids is None:
+            raw = self.core.load_json(self.core.SOURCES_PATH, {"sources": []})
+            active_source_ids = {
+                str(source.get("id", ""))
+                for source in raw.get("sources", [])
+                if isinstance(source, dict)
+                and source.get("enabled", True)
+                and source.get("authorized_by_user")
+                and source.get("id")
+            } if isinstance(raw, dict) else set()
         current_keys = {self.core.wishlist_entry_key(item) for item in wishlist}
         return sorted({
             str(record.get("wishlist_key", ""))
             for record in self.index_entries.values()
             if isinstance(record, dict)
             and record.get("match_classification") == "exact"
+            and not record.get("historical", True)
+            and str(record.get("source_id", "")) in active_source_ids
+            and str(record.get("wishlist_key", "")) in current_keys
+        })
+
+    def _historical_exact_wishlist_keys(self, wishlist: list[dict[str, Any]]) -> list[str]:
+        """Return preserved exact-title records that were not reobserved this scan."""
+        current_keys = {self.core.wishlist_entry_key(item) for item in wishlist}
+        return sorted({
+            str(record.get("wishlist_key", ""))
+            for record in self.index_entries.values()
+            if isinstance(record, dict)
+            and record.get("match_classification") == "exact"
+            and record.get("historical", True)
             and str(record.get("wishlist_key", "")) in current_keys
         })
 
@@ -1834,6 +1928,12 @@ class CatalogScanner:
         scan_keys: set[str] = set()
         run_leads = []
         started = datetime.now(timezone.utc).strftime("%Y%m%d_%H%M%S_%f")
+        active_source_ids = {
+            str(source.get("id", ""))
+            for source in sources
+            if source.get("authorized_by_user") and source.get("id")
+        }
+        self._revalidate_saved_index_records(wishlist, active_source_ids, started)
         report_path = Path(self.core.REPORT_DIR) / f"catalog_discovery_{started}.json"
         for source in sources:
             source_url = str(source.get("url", "")).strip()
@@ -1842,6 +1942,7 @@ class CatalogScanner:
             summary = {
                 "source": self.core.safe_report_url(source_url),
                 "source_label": source.get("label", root_host or "unknown source"),
+                "scan_id": started,
                 "status": "blocked",
                 "reason": "",
                 "root_host": root_host,
@@ -2044,7 +2145,8 @@ class CatalogScanner:
             self._save_index()
             summaries.append(summary)
             # Checkpoint the report after each completed source.
-            saved_index_keys = self._saved_exact_wishlist_keys(wishlist)
+            saved_index_keys = self._saved_exact_wishlist_keys(wishlist, active_source_ids)
+            historical_exact_keys = self._historical_exact_wishlist_keys(wishlist)
             current_wishlist_keys = {self.core.wishlist_entry_key(item) for item in wishlist}
             saved_index_unmatched_keys = sorted(current_wishlist_keys - set(saved_index_keys))
             self.core.atomic_json(report_path, {
@@ -2072,11 +2174,15 @@ class CatalogScanner:
                 "wishlist_matched_keys_this_scan": sorted(scan_keys),
                 "catalog_unique_wishlist_entries_in_saved_index": len(saved_index_keys),
                 "wishlist_matched_keys_in_saved_index": saved_index_keys,
+                "catalog_historical_exact_wishlist_entries_preserved": len(historical_exact_keys),
+                "historical_exact_wishlist_keys_preserved": historical_exact_keys,
                 "wishlist_unmatched_count_in_saved_index": len(saved_index_unmatched_keys),
                 "wishlist_unmatched_keys_in_saved_index": saved_index_unmatched_keys,
                 "saved_index_coverage_note": (
-                    "Saved-index matches are historical exact-title page references from this and prior scans; "
-                    "they may not have been revisited or revalidated in the current scan."
+                    "Saved-index exact matches count only page records reobserved in this scan from currently "
+                    "enabled, user-authorized sources and reclassified as exact. Older or unconfirmed records "
+                    "remain preserved as historical references and are listed separately; they are not counted "
+                    "as current coverage."
                 ),
                 "wishlist_unmatched_count_this_scan": len(wishlist) - len(scan_keys),
                 "wishlist_unmatched_keys_this_scan": [
@@ -2100,7 +2206,7 @@ class CatalogScanner:
             for item in wishlist
             if self.core.wishlist_entry_key(item) not in scan_keys
         ]
-        saved_index_keys = self._saved_exact_wishlist_keys(wishlist)
+        saved_index_keys = self._saved_exact_wishlist_keys(wishlist, active_source_ids)
         print(
             f"\nCatalog discovery complete: {len(scan_keys)}/{len(wishlist)} wishlist entries "
             f"matched in this scan; {len(saved_index_keys)}/{len(wishlist)} have exact-title "
