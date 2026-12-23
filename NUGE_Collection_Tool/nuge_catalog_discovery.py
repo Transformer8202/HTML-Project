@@ -1636,7 +1636,17 @@ class CatalogScanner:
         summary: dict[str, Any],
     ) -> bool:
         robots_url = urllib.parse.urljoin(origin, "robots.txt")
-        robots, _ = self._fetch_parsed(robots_url, "robots_sitemaps_v2", _parse_robots, summary, summary["root_host"])
+        if summary.get("_robots_checked"):
+            robots = summary.get("_robots_payload")
+        else:
+            robots, _ = self._fetch_parsed(
+                robots_url, "robots_sitemaps_v2", _parse_robots,
+                summary, summary["root_host"],
+            )
+            summary["_robots_checked"] = True
+            summary["_robots_payload"] = robots
+            if robots is None and not _source_stop_requested(summary):
+                summary["robots_fetch_failed"] = bool(summary["request_errors"])
         if _source_stop_requested(summary):
             return False
         robots_rules = robots.get("rules", []) if isinstance(robots, dict) else []
@@ -2081,6 +2091,10 @@ class CatalogScanner:
                 "errors": [],
                 "request_errors": 0,
                 "successful_fetches": 0,
+                "http_not_found_responses": 0,
+                "robots_fetch_failed": False,
+                "_robots_checked": False,
+                "_robots_payload": None,
                 "access_blocked_http_status": None,
                 "rate_limited_http_status": None,
                 "retry_after": None,
@@ -2107,7 +2121,22 @@ class CatalogScanner:
             origin = _origin(source_url)
             self.fetcher = self._make_fetcher(root_host)
             try:
-                wp_ok = self._wordpress(source, wishlist, origin, summary)
+                robots_url = urllib.parse.urljoin(origin, "robots.txt")
+                robots_payload, _ = self._fetch_parsed(
+                    robots_url, "robots_sitemaps_v2", _parse_robots,
+                    summary, summary["root_host"],
+                )
+                summary["_robots_checked"] = True
+                summary["_robots_payload"] = robots_payload
+                summary["_robots_rules"] = (
+                    robots_payload.get("rules", [])
+                    if isinstance(robots_payload, dict) else []
+                )
+                if robots_payload is None and not _source_stop_requested(summary):
+                    summary["robots_fetch_failed"] = bool(summary["request_errors"])
+                wp_ok = False
+                if not _source_stop_requested(summary):
+                    wp_ok = self._wordpress(source, wishlist, origin, summary)
                 if wp_ok:
                     summary["adapters_used"].append("wordpress_rest")
                 # A complete WordPress post index with exact matches is already a
