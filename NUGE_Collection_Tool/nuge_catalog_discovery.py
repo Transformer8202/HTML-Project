@@ -865,14 +865,82 @@ def _xml_text(element: ET.Element, names: set[str]) -> str:
 
 
 def _parse_robots(result: Any) -> dict[str, Any]:
+    """Extract sitemap directives and rules that apply to generic user agents."""
     body = (result.data or b"").decode("utf-8", errors="replace")
-    values = []
-    for line in body.splitlines():
-        if line.strip().casefold().startswith("sitemap:"):
-            value = line.split(":", 1)[1].strip()
+    sitemaps: list[str] = []
+    groups: list[dict[str, Any]] = []
+    agents: list[str] = []
+    rules: list[dict[str, str]] = []
+
+    def finish_group() -> None:
+        nonlocal agents, rules
+        if agents:
+            groups.append({"agents": agents, "rules": rules})
+        agents = []
+        rules = []
+
+    for raw_line in body.splitlines():
+        line = raw_line.split("#", 1)[0].strip()
+        if not line or ":" not in line:
+            continue
+        directive, raw_value = line.split(":", 1)
+        name = directive.strip().casefold()
+        value = raw_value.strip()
+        if name == "sitemap":
             if value:
-                values.append(value)
-    return {"sitemaps": values}
+                sitemaps.append(value)
+        elif name == "user-agent":
+            if rules:
+                finish_group()
+            if value:
+                agents.append(value.casefold())
+        elif name in {"allow", "disallow"} and agents:
+            # An empty Disallow means no path is disallowed by that rule.
+            if value:
+                rules.append({"directive": name, "path": value})
+
+    finish_group()
+    wildcard_rules = [
+        rule
+        for group in groups
+        if "*" in group.get("agents", [])
+        for rule in group.get("rules", [])
+    ]
+    return {"sitemaps": sitemaps, "rules": wildcard_rules}
+
+
+def _robots_url_allowed(url: str, rules: list[dict[str, str]]) -> bool:
+    """Apply the longest matching wildcard-agent robots rule; Allow wins ties."""
+    try:
+        parsed = urllib.parse.urlsplit(url)
+    except (TypeError, ValueError):
+        return False
+    target = parsed.path or "/"
+    if parsed.query:
+        target += "?" + parsed.query
+
+    best_specificity = -1
+    best_allow = True
+    for rule in rules:
+        directive = str(rule.get("directive", "")).casefold()
+        pattern = str(rule.get("path", ""))
+        if directive not in {"allow", "disallow"} or not pattern:
+            continue
+        anchored = pattern.endswith("$")
+        body = pattern[:-1] if anchored else pattern
+        expression = "^" + re.escape(body).replace(r"\\*", ".*")
+        if anchored:
+            expression += "$"
+        if re.search(expression, target) is None:
+            continue
+        specificity = len(body.replace("*", ""))
+        allowed = directive == "allow"
+        if specificity > best_specificity or (
+            specificity == best_specificity and allowed and not best_allow
+        ):
+            best_specificity = specificity
+            best_allow = allowed
+    return best_allow
 
 
 def _parse_sitemap(result: Any, core: Any) -> dict[str, Any]:
