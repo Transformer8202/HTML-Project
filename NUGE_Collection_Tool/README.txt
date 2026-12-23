@@ -697,3 +697,37 @@ V1.4.11 — CATALOG TITLE NORMALIZATION
 - No request-budget, source traversal, cache/index schema, download, or file-
   verification behavior changes. Existing cache and catalog index can be reused.
 - No wishlist, settings, cache, report, discovery, or library reset is required.
+
+
+ARCHITECTURE AND AUDIT STATUS — V1.4.17
+---------------------------------------
+The normal launcher and direct nuge_tool.py path both use explicit lazy wrappers
+for the free catalog scanner and the single hardened ZIP extractor. The free
+mode no longer patches core functions at runtime.
+
+The retained ai_discovery.py module and its historical tests are not connected
+to the current launcher's menu or normal scan path. OPENAI_API_KEY does not
+activate it. The supported normal workflow remains free and standard-library
+only. No new paid API, dependency, source authorization, or access-control
+bypass is used.
+
+robots.txt rules are honored before other source paths are requested. Successful
+robots policies are refreshed after at most 24 hours. If robots.txt becomes
+unreachable, a previously cached policy may be used; without one, NUGE assumes
+complete disallow and does not crawl the source. A 4xx robots response other
+than authentication denial/rate limiting is treated as unavailable; HTTP 401
+and 403 remain hard stops, and HTTP 429 stops the source.
+
+Catalog scan status distinguishes completed no-match scans from partial,
+failed, budget-limited, rate-limited, unsupported, and robots-restricted scans.
+The current saved-index count can include eligible cached metadata reprocessed
+during the current scan; it does not claim every page was freshly fetched.
+Historical exact references are preserved and reported separately.
+
+DATA PRESERVATION
+-----------------
+The tool does not reset user data. Before updating, back up the complete data
+folder, config.json, library manifest, library files, and external wishlist.
+Malformed JSON now stops execution and preserves the original under a timestamped
+.corrupt-* name rather than silently substituting an empty default or overwriting
+the backup. Keep both the corrupt copy and .bak during recovery.
