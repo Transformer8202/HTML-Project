@@ -93,6 +93,125 @@ class FormatTests(unittest.TestCase):
             self.assertFalse(tool.validate_rom(p).valid)
 
 
+    def test_nds_rejects_blank_header_even_when_extension_and_size_look_valid(self):
+        with tempfile.TemporaryDirectory() as d:
+            p = Path(d) / "blank.nds"
+            p.write_bytes(bytes(0x10000))
+            result = tool.validate_rom(p)
+            self.assertFalse(result.valid)
+            self.assertIn("title", result.summary.casefold())
+
+    def test_nds_accepts_synthetic_header_with_bounded_nonoverlapping_arm_sections(self):
+        with tempfile.TemporaryDirectory() as d:
+            p = Path(d) / "valid.nds"
+            data = bytearray(0x10000)
+            data[:12] = b"TEST NDS   "
+            data[0x0C:0x10] = b"TNDS"
+            data[0x10:0x12] = b"01"
+            data[0x12] = 0
+            data[0x80:0x84] = len(data).to_bytes(4, "little")
+            data[0x20:0x24] = (0x4000).to_bytes(4, "little")
+            data[0x2C:0x30] = (0x1000).to_bytes(4, "little")
+            data[0x30:0x34] = (0x8000).to_bytes(4, "little")
+            data[0x3C:0x40] = (0x1000).to_bytes(4, "little")
+            p.write_bytes(data)
+            result = tool.validate_rom(p)
+            self.assertTrue(result.valid)
+            self.assertEqual(result.level, "structurally_valid")
+
+    def test_nds_rejects_overlapping_arm_sections(self):
+        with tempfile.TemporaryDirectory() as d:
+            p = Path(d) / "overlap.nds"
+            data = bytearray(0x10000)
+            data[:12] = b"TEST NDS   "
+            data[0x0C:0x10] = b"TNDS"
+            data[0x10:0x12] = b"01"
+            data[0x12] = 0
+            data[0x80:0x84] = len(data).to_bytes(4, "little")
+            data[0x20:0x24] = (0x4000).to_bytes(4, "little")
+            data[0x2C:0x30] = (0x5000).to_bytes(4, "little")
+            data[0x30:0x34] = (0x6000).to_bytes(4, "little")
+            data[0x3C:0x40] = (0x1000).to_bytes(4, "little")
+            p.write_bytes(data)
+            result = tool.validate_rom(p)
+            self.assertFalse(result.valid)
+            self.assertIn("overlap", result.summary.casefold())
+
+class DownloadAuthorizationTests(unittest.TestCase):
+    def setUp(self):
+        self.game = {"id": "homebrew-1", "title": "Example Homebrew", "aliases": [], "platform": "GameBoyAdvance", "distribution_type": "homebrew"}
+        self.candidate = {
+            "id": "../../outside-directory/escape",
+            "url": "https://catalog.example.test/files/example-homebrew.gba",
+            "source_id": "source-1", "game_id": "homebrew-1",
+            "wishlist_key": tool.wishlist_entry_key(self.game),
+            "game_title": "Example Homebrew", "platform_hint": "GameBoyAdvance",
+            "distribution_type": "unspecified", "filename": "example-homebrew.gba",
+            "extension": ".gba", "confidence": 95,
+        }
+
+    def reason(self, game=None, candidate=None, hosts=None):
+        selected = game or self.game
+        return tool._download_candidate_block_reason(
+            candidate or self.candidate, {"source-1"},
+            hosts if hosts is not None else {"catalog.example.test"},
+            {tool.wishlist_entry_key(selected): selected},
+        )
+
+    def test_saved_candidate_cannot_grant_rights_disallowed_by_canonical_wishlist(self):
+        game = dict(self.game, distribution_type="unspecified")
+        candidate = dict(self.candidate, distribution_type="homebrew")
+        self.assertIn("Automatic downloads are disabled", self.reason(game, candidate))
+
+    def test_candidate_metadata_does_not_override_canonical_permission(self):
+        self.assertEqual(self.reason(), "")
+
+    def test_external_file_host_requires_separate_authorization(self):
+        candidate = dict(self.candidate, url="https://files.other.test/example-homebrew.gba")
+        self.assertIn("file host", self.reason(candidate=candidate).casefold())
+
+    def test_saved_extension_and_filename_must_match_url(self):
+        candidate = dict(self.candidate, extension=".zip")
+        self.assertIn("extension", self.reason(candidate=candidate).casefold())
+        candidate = dict(self.candidate, filename="other.gba")
+        self.assertIn("filename", self.reason(candidate=candidate).casefold())
+
+    def test_host_allowlist_blocks_redirect_destination_before_dns(self):
+        fetcher = tool.SafeFetcher(allowed_hosts={"catalog.example.test"})
+        with patch("nuge_tool.resolve_public_ips") as resolve:
+            with self.assertRaises(tool.SafeNetworkError):
+                fetcher._request("https://evil.example.test/file.gba", {})
+            resolve.assert_not_called()
+        self.assertFalse(tool.is_same_site_or_subdomain(
+            "https://catalog.example.test.evil.invalid/file.gba", "catalog.example.test",
+        ))
+
+class PersistenceHardeningTests(unittest.TestCase):
+    def test_report_stamps_have_microsecond_uniqueness(self):
+        stamps = {tool.report_stamp() for _ in range(20)}
+        self.assertEqual(len(stamps), 20)
+
+    def test_atomic_json_writes_use_unique_temporary_files(self):
+        with tempfile.TemporaryDirectory() as d:
+            path = Path(d) / "state.json"
+            errors = []
+            def write(index):
+                try:
+                    for iteration in range(10):
+                        tool.atomic_json(path, {"writer": index, "iteration": iteration})
+                except Exception as exc:
+                    errors.append(exc)
+            threads = [threading.Thread(target=write, args=(i,)) for i in range(4)]
+            for thread in threads:
+                thread.start()
+            for thread in threads:
+                thread.join()
+            self.assertEqual(errors, [])
+            value = json.loads(path.read_text(encoding="utf-8"))
+            self.assertIn(value["writer"], range(4))
+            self.assertIn(value["iteration"], range(10))
+            self.assertEqual(list(Path(d).glob("*.tmp")), [])
+
 class ArchiveTests(unittest.TestCase):
     def test_valid_zip_member_is_extracted_for_validation(self):
         with tempfile.TemporaryDirectory() as d:
