@@ -1552,7 +1552,7 @@ class CatalogScanner:
     ) -> bool:
         robots_url = urllib.parse.urljoin(origin, "robots.txt")
         robots, _ = self._fetch_parsed(robots_url, "robots_sitemaps_v2", _parse_robots, summary, summary["root_host"])
-        if summary["access_blocked_http_status"]:
+        if _source_stop_requested(summary):
             return False
         sitemap_urls = []
         if robots:
@@ -1906,11 +1906,11 @@ class CatalogScanner:
                     or not summary["matches"]
                     or summary["wordpress_pages_truncated"]
                 )
-                if need_fallback_indexes and not summary["access_blocked_http_status"]:
+                if need_fallback_indexes and not _source_stop_requested(summary):
                     sitemap_ok = self._sitemaps(source, wishlist, origin, summary)
                     if sitemap_ok or summary["sitemap_files_examined"]:
                         summary["adapters_used"].append("robots_sitemap")
-                    if not summary["access_blocked_http_status"]:
+                    if not _source_stop_requested(summary):
                         feed_ok = self._feed(source, wishlist, origin, summary)
                         if feed_ok or summary["feed_status"] == "available":
                             summary["adapters_used"].append("rss_atom")
@@ -1968,12 +1968,37 @@ class CatalogScanner:
             summary["matched_wishlist_keys"] = final_exact_keys
             self._finalize_no_match_audit(summary)
             if summary["access_blocked_http_status"]:
-                summary["status"] = "access_blocked" if not final_source_records else "partial_scan"
+                summary["status"] = (
+                    "partial_scan" if summary["successful_fetches"] else "access_blocked"
+                )
                 summary["diagnosis"] = (
                     f"The source returned HTTP {summary['access_blocked_http_status']}. "
                     "NUGE stopped probing alternate catalog endpoints. This is an access "
                     "restriction, not evidence that wishlist titles are absent; no access-control "
                     "bypass is attempted."
+                )
+            elif summary["rate_limited_http_status"] == 429:
+                summary["status"] = (
+                    "partial_scan" if summary["successful_fetches"] else "scan_failed"
+                )
+                retry_note = (
+                    f" Retry-After: {summary['retry_after']}."
+                    if summary.get("retry_after") else
+                    " The server did not provide a Retry-After value."
+                )
+                summary["diagnosis"] = (
+                    "The source rate-limited this scan with HTTP 429. NUGE stopped all further "
+                    "requests to this source for this run." + retry_note
+                )
+            elif summary["request_errors"]:
+                summary["status"] = (
+                    "partial_scan" if summary["successful_fetches"] else "scan_failed"
+                )
+                first_error = summary["errors"][0] if summary["errors"] else "No error detail was retained."
+                summary["diagnosis"] = (
+                    f"{summary['request_errors']} catalog request(s) failed; "
+                    f"{summary['successful_fetches']} request(s) succeeded. "
+                    f"First error: {first_error}"
                 )
             else:
                 if summary["status"] != "partial_scan":
@@ -1984,7 +2009,7 @@ class CatalogScanner:
                     )
                 summary["diagnosis"] = (
                     "Exact wishlist-title page metadata was found. Modified variants, "
-                "related editions, and supporting pages are classified separately; "
+                    "related editions, and supporting pages are classified separately; "
                     "none of these references verifies a game file."
                     if summary["matches"] else
                     "No exact wishlist-title metadata was found through the supported public catalog indexes. "
