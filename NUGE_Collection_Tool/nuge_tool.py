@@ -3132,9 +3132,27 @@ def remove_wishlist_title() -> None:
 
 def menu(config: dict[str, Any]) -> None:
     while True:
-        root = library_root(config)
-        candidates = load_json(DISCOVERIES_PATH, {"candidates": []}).get("candidates", [])
-        pending = sum(1 for c in candidates if c.get("status") == "discovered" and c.get("confidence", 0) >= 85 and c.get("distribution_type") in AUTO_DISTRIBUTABLE_TYPES)
+        try:
+            root = library_root(config)
+        except Exception as exc:
+            root = Path(str(config.get("library_dir", "(library unavailable)")))
+            print(f"Library setting could not be read: {type(exc).__name__}: {exc}")
+        try:
+            discoveries = load_json(DISCOVERIES_PATH, {"candidates": []})
+            candidates = discoveries.get("candidates", []) if isinstance(discoveries, dict) else []
+            if not isinstance(candidates, list):
+                raise ValueError("Discovery file must contain a candidates list.")
+            pending = sum(
+                1 for item in candidates
+                if isinstance(item, dict)
+                and item.get("status") == "discovered"
+                and item.get("confidence", 0) >= 85
+                and item.get("distribution_type") in AUTO_DISTRIBUTABLE_TYPES
+            )
+        except Exception as exc:
+            candidates = []
+            pending = 0
+            print(f"Discovery queue could not be read; no queue changes were made: {type(exc).__name__}: {exc}")
         print("\n" + "=" * 58)
         print(" NUGE COLLECTION TOOL")
         print("=" * 58)
