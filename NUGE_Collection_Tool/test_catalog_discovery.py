@@ -1478,8 +1478,8 @@ class CatalogDiscoveryTests(unittest.TestCase):
             "catalog_request_timeout_seconds": 5,
         })
         summary = summaries[0]
-        self.assertEqual(attempted_paths, ["/wp-json/wp/v2/posts", "/robots.txt"])
-        self.assertEqual(summary["requests"], 2)
+        self.assertEqual(attempted_paths, ["/robots.txt"])
+        self.assertEqual(summary["requests"], 1)
         self.assertEqual(summary["status"], "access_blocked")
         self.assertEqual(summary["access_blocked_http_status"], 403)
         self.assertIn("HTTP 403", summary["errors"][0])
