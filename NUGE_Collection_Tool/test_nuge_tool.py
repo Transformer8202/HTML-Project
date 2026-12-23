@@ -6,6 +6,8 @@ import zlib
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from contextlib import redirect_stdout
+from io import StringIO
 from unittest.mock import patch
 
 import nuge_tool as tool
@@ -329,6 +331,18 @@ class PersistenceHardeningTests(unittest.TestCase):
             self.assertTrue(result.valid)
             self.assertEqual(result.level, "signature_detected")
             self.assertIn("full image integrity is not established", result.summary)
+
+
+class MenuRecoveryTests(unittest.TestCase):
+    def test_run_menu_action_reports_errors_without_ending_session(self):
+        output = StringIO()
+        with redirect_stdout(output):
+            tool._run_menu_action(
+                "fixture action",
+                lambda: (_ for _ in ()).throw(OSError("fixture failure")),
+            )
+        self.assertIn("fixture action failed", output.getvalue())
+        self.assertIn("fixture failure", output.getvalue())
 
 
 class ArchiveTests(unittest.TestCase):
