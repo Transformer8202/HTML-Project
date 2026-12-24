@@ -3399,9 +3399,12 @@ def menu(config: dict[str, Any]) -> None:
                 candidates = []
             source_state = load_json(SOURCES_PATH, {"sources": []})
             source_rows = source_state.get("sources", []) if isinstance(source_state, dict) else []
+            from nuge_distribution import load_sources as load_distribution_sources
+            distribution_sources = load_distribution_sources(sys.modules[__name__])
             wishlist = load_wishlist()
             pending_candidates, _held, _approved_hosts = _eligible_download_candidates(
-                candidates, source_rows, wishlist,
+                candidates, list(source_rows if isinstance(source_rows, list) else []) + distribution_sources,
+                wishlist,
             )
             eligible_downloads = len(pending_candidates)
             wishlist_display = str(len(wishlist))
