@@ -34,7 +34,7 @@ from pathlib import Path, PurePosixPath
 from typing import Any
 import http.client
 
-VERSION = "1.4.17"
+VERSION = "1.5.0"
 APP_DIR = Path(__file__).resolve().parent
 DATA_DIR = APP_DIR / "data"
 REPORT_DIR = APP_DIR / "reports"
@@ -43,8 +43,9 @@ CONFIG_PATH = APP_DIR / "config.json"
 SOURCES_PATH = DATA_DIR / "sources.json"
 WISHLIST_PATH = DATA_DIR / "wishlist.json"
 DISCOVERIES_PATH = DATA_DIR / "discoveries.json"
+DISTRIBUTION_SOURCES_PATH = DATA_DIR / "distribution_sources.json"
 MANIFEST_NAME = "nuge-lite-manifest.json"
-USER_AGENT = "NUGE-Collection-Tool/1.4.17 (+local library manager)"
+USER_AGENT = "NUGE-Collection-Tool/1.5.0 (+local library manager)"
 
 ROM_PLATFORM: dict[str, str] = {
     ".gba": "GameBoyAdvance",
@@ -2085,6 +2086,9 @@ def import_validated_file(
     platform_dir = root / validation.platform
     if subfolder:
         platform_dir = platform_dir / safe_filename(subfolder)
+    # New imports use one deterministic folder per game. Existing files are
+    # never moved; deduplication still keys on exact SHA-256 bytes.
+    platform_dir = platform_dir / safe_filename(game_title, "Untitled Game")
     platform_dir.mkdir(parents=True, exist_ok=True)
     filename = safe_filename(source_path.name)
     target = unique_target(platform_dir, filename)
@@ -2673,8 +2677,37 @@ def _download_candidate_block_reason(
     canonical_id = str(game.get("id", "")).strip()
     if canonical_id and str(candidate.get("game_id", "")).strip() != canonical_id:
         return "The candidate game ID does not match the canonical wishlist entry."
-    if str(game.get("distribution_type", "unspecified")).casefold().strip() not in AUTO_DISTRIBUTABLE_TYPES:
+    canonical_distribution_type = str(game.get("distribution_type", "unspecified")).casefold().strip()
+    if canonical_distribution_type not in AUTO_DISTRIBUTABLE_TYPES:
         return "Automatic downloads are disabled for this canonical wishlist entry."
+    if candidate.get("candidate_origin") == "authorized_distribution_manifest":
+        if candidate.get("redistribution_allowed") is not True:
+            return "Publisher manifest does not explicitly permit redistribution."
+        if candidate.get("rights_confirmation_version") != 1:
+            return "The publisher-manifest rights review is missing or outdated."
+        if str(candidate.get("distribution_type", "")).casefold().strip() != canonical_distribution_type:
+            return "Publisher manifest distribution type does not match the canonical wishlist permission."
+        if not str(candidate.get("rights_holder", "")).strip() or not str(candidate.get("license_id", "")).strip():
+            return "Publisher manifest lacks a rights holder or licence ID."
+        try:
+            license_url = urllib.parse.urlsplit(str(candidate.get("license_url", "")))
+            expected_size = candidate.get("expected_size_bytes")
+            expected_sha256 = str(candidate.get("expected_sha256", "")).casefold()
+            manifest_sha256 = str(candidate.get("manifest_sha256", "")).casefold()
+        except (TypeError, ValueError):
+            return "Publisher manifest integrity metadata is malformed."
+        if (license_url.scheme.casefold() != "https" or not license_url.hostname
+                or has_sensitive_query(str(candidate.get("license_url", "")))):
+            return "Publisher manifest licence URL must be a public HTTPS reference."
+        if (isinstance(expected_size, bool) or not isinstance(expected_size, int)
+                or expected_size <= 0 or expected_size > 4 * 1024 * 1024 * 1024):
+            return "Publisher manifest expected size is invalid."
+        if not re.fullmatch(r"[0-9a-f]{64}", expected_sha256):
+            return "Publisher manifest expected SHA-256 is invalid."
+        if not re.fullmatch(r"[0-9a-f]{64}", manifest_sha256):
+            return "Publisher manifest content SHA-256 is invalid."
+        if urllib.parse.urlsplit(url).scheme.casefold() != "https":
+            return "Publisher-authorized file URLs must use HTTPS."
     game_platform = platform_group(str(game.get("platform", "")))
     file_platform = platform_group(ROM_PLATFORM.get(ext, ""))
     if game_platform and file_platform and file_platform not in {game_platform, "DiscImage"}:
@@ -2702,8 +2735,20 @@ def _eligible_download_candidates(
         if (source_id and source_parsed.scheme in {"http", "https"} and source_host
                 and not source_parsed.username and not source_parsed.password
                 and not has_sensitive_query(str(source.get("url", "")))):
+            if (source.get("source_kind") == "authorized_distribution_manifest"
+                    and (source.get("rights_review_confirmed") is not True
+                         or source.get("rights_confirmation_version") != 1)):
+                continue
             authorized_source_ids.add(source_id)
             approved_hosts.add(source_host.casefold().rstrip("."))
+            asset_hosts = source.get("asset_hosts", [])
+            if isinstance(asset_hosts, list):
+                for asset_host in asset_hosts:
+                    candidate_host = str(asset_host).casefold().rstrip(".").strip()
+                    if candidate_host and len(candidate_host) <= 253 and not any(
+                        char in candidate_host for char in "/\\@?#"
+                    ):
+                        approved_hosts.add(candidate_host)
 
     wishlist_by_key = {wishlist_entry_key(game): game for game in wishlist}
     pending: list[dict[str, Any]] = []
@@ -2791,7 +2836,22 @@ def process_downloads(config: dict[str, Any]) -> None:
     source_state = load_json(SOURCES_PATH, {"sources": []})
     source_rows = source_state.get("sources", []) if isinstance(source_state, dict) else []
     wishlist = load_wishlist()
-    pending, held, approved_hosts = _eligible_download_candidates(candidates, source_rows, wishlist)
+    from nuge_distribution import load_sources as load_distribution_sources, refresh_queued_candidates
+    distribution_sources = load_distribution_sources(sys.modules[__name__])
+    candidates, refreshed_summaries = refresh_queued_candidates(
+        sys.modules[__name__], candidates, wishlist, config,
+    )
+    if any(
+        isinstance(item, dict) and item.get("candidate_origin") == "authorized_distribution_manifest"
+        for item in candidates
+    ):
+        state["candidates"] = candidates
+        state["updated_at"] = now_iso()
+        atomic_json(DISCOVERIES_PATH, state)
+    all_source_rows = list(source_rows if isinstance(source_rows, list) else []) + distribution_sources
+    pending, held, approved_hosts = _eligible_download_candidates(candidates, all_source_rows, wishlist)
+    if refreshed_summaries:
+        print("Revalidated queued publisher-manifest entries against the current HTTPS manifest.")
     if not pending:
         print("No eligible direct-file downloads are queued.")
         if held:
@@ -2852,11 +2912,26 @@ def process_downloads(config: dict[str, Any]) -> None:
                 raise SafeNetworkError("Unsupported file extension; skipped.")
             download_dir = Path(tempfile.mkdtemp(prefix="download_", dir=str(STAGING_DIR)))
             temp_path = download_dir / ("payload.part" + ext)
-            result = fetcher.fetch_to_path(candidate["url"], temp_path, max_download)
+            candidate_fetcher = fetcher
+            if candidate.get("candidate_origin") == "authorized_distribution_manifest":
+                from nuge_distribution import make_download_fetcher
+                candidate_fetcher = make_download_fetcher(
+                    sys.modules[__name__], approved_hosts, int(config.get("request_timeout_seconds", 20)),
+                )
+            result = candidate_fetcher.fetch_to_path(candidate["url"], temp_path, max_download)
             candidate["final_url"] = safe_report_url(result.final_url)
+            if candidate.get("candidate_origin") == "authorized_distribution_manifest":
+                from nuge_distribution import verify_download
+                candidate["download_sha256"] = verify_download(sys.modules[__name__], candidate, temp_path)
             if ext in ARCHIVE_EXTENSIONS:
                 members, warnings = extract_zip_safely(temp_path, STAGING_DIR, config)
                 extraction_dirs.update(member.path.parent for member in members)
+                if candidate.get("candidate_origin") == "authorized_distribution_manifest":
+                    from nuge_distribution import verify_archive_members
+                    try:
+                        verify_archive_members(sys.modules[__name__], candidate, members)
+                    except Exception as exc:
+                        raise SafeNetworkError(f"Publisher ZIP-member verification failed: {exc}") from exc
                 if warnings:
                     for warning in warnings[:5]:
                         print("  Archive: " + warning)
@@ -2879,7 +2954,12 @@ def process_downloads(config: dict[str, Any]) -> None:
                         validation = Validation(True, validation.platform, "identity_conflict", f"Archive listing says '{candidate['game_title']}', but member filename matches '{member_match['title']}'.", [member_evidence])
                     elif validation.level == "structurally_valid" and validation.valid and config.get("auto_import_structurally_valid", True):
                         resolved_title = member_match["title"] if member_match else candidate["game_title"]
-                        status, message = import_validated_file(member.path, resolved_title, validation, candidate, root, manifest, hashes, result.final_url, member.original_name)
+                        from nuge_distribution import manifest_import_metadata
+                        status, message = import_validated_file(
+                            member.path, resolved_title, validation, candidate, root, manifest, hashes,
+                            result.final_url, member.original_name,
+                            extra_entry=manifest_import_metadata(candidate),
+                        )
                         print(f"  {status.upper()}: {member.path.name} — {message}")
                         imported_count += status == "imported"
                         duplicate_count += status == "duplicate"
@@ -2914,7 +2994,11 @@ def process_downloads(config: dict[str, Any]) -> None:
                         named = temp_path.with_name(safe_filename(candidate["filename"]))
                         os.replace(temp_path, named)
                         resolved_title = filename_match["title"] if filename_match else candidate["game_title"]
-                        status, message = import_validated_file(named, resolved_title, validation, candidate, root, manifest, hashes, result.final_url)
+                        from nuge_distribution import manifest_import_metadata
+                        status, message = import_validated_file(
+                            named, resolved_title, validation, candidate, root, manifest, hashes,
+                            result.final_url, extra_entry=manifest_import_metadata(candidate),
+                        )
                         named.unlink(missing_ok=True)
                         candidate["status"] = status
                         candidate["result"] = message
@@ -3315,9 +3399,12 @@ def menu(config: dict[str, Any]) -> None:
                 candidates = []
             source_state = load_json(SOURCES_PATH, {"sources": []})
             source_rows = source_state.get("sources", []) if isinstance(source_state, dict) else []
+            from nuge_distribution import load_sources as load_distribution_sources
+            distribution_sources = load_distribution_sources(sys.modules[__name__])
             wishlist = load_wishlist()
             pending_candidates, _held, _approved_hosts = _eligible_download_candidates(
-                candidates, source_rows, wishlist,
+                candidates, list(source_rows if isinstance(source_rows, list) else []) + distribution_sources,
+                wishlist,
             )
             eligible_downloads = len(pending_candidates)
             wishlist_display = str(len(wishlist))
@@ -3367,6 +3454,8 @@ def menu(config: dict[str, Any]) -> None:
         print(" 10. Apply a local IPS/BPS/UPS patch")
         print(" 11. Remove a wishlist title")
         print(" 12. Exit")
+        print(" 13. Add an authorized publisher distribution manifest")
+        print(" 14. Manage publisher distribution manifests")
         choice = input("\nSelect: ").strip()
         try:
             if choice == "1":
@@ -3415,8 +3504,14 @@ def menu(config: dict[str, Any]) -> None:
             elif choice == "12":
                 print("Goodbye.")
                 return
+            elif choice == "13":
+                from nuge_distribution import add_source_from_menu
+                add_source_from_menu(sys.modules[__name__], config)
+            elif choice == "14":
+                from nuge_distribution import manage_sources_from_menu
+                manage_sources_from_menu(sys.modules[__name__])
             else:
-                print("Choose a number from 1 to 12.")
+                print("Choose a number from 1 to 14.")
 
         except KeyboardInterrupt:
             raise

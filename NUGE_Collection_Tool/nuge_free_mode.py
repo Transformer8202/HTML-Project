@@ -105,7 +105,20 @@ def run_free_scan(core: Any, config: dict[str, Any]) -> tuple[int, list[dict[str
         "Catalog results are page references only. No commercial game-file URLs are "
         "collected or downloaded; use local-folder import for files you already possess."
     )
-    return scan_catalog_sources(core, free_config)
+    catalog_pending, catalog_summaries = scan_catalog_sources(core, free_config)
+    try:
+        from nuge_distribution import scan_and_update
+        distribution_pending, distribution_summaries = scan_and_update(
+            core, core.load_wishlist(), free_config,
+        )
+    except Exception as exc:
+        distribution_pending, distribution_summaries = 0, []
+        print(
+            "Authorized publisher-manifest scan unavailable: "
+            f"{type(exc).__name__}: {exc}. Catalog discovery results were preserved."
+        )
+    combined_summaries = list(catalog_summaries) + list(distribution_summaries)
+    return catalog_pending + distribution_pending, combined_summaries
 
 
 def extract_zip_safely(
@@ -288,6 +301,6 @@ def install(core: Any) -> None:
         return
     core.scan_sources = lambda config: run_free_scan(core, config)
     core.extract_zip_safely = extract_zip_safely
-    core.VERSION = "1.4.17"
-    core.USER_AGENT = "NUGE-Collection-Tool/1.4.17 (+local library manager)"
+    core.VERSION = "1.5.0"
+    core.USER_AGENT = "NUGE-Collection-Tool/1.5.0 (+local library manager)"
     core._nuge_free_mode_installed = True

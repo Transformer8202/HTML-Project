@@ -1,7 +1,7 @@
 NUGE COLLECTION TOOL — LIGHTWEIGHT EDITION
 =========================================
 
-CURRENT DEFAULT: FREE CATALOG MODE (V1.4.17)
+CURRENT DEFAULT: FREE CATALOG + REVIEWED PUBLISHER MANIFESTS (V1.5.0)
 ---------------------------------------------
 The normal Windows launcher uses a local, standard-library catalog indexer. It
 does not call the OpenAI API, read OPENAI_API_KEY, or require paid credits.
@@ -33,6 +33,41 @@ Use menu option 9 to import game files already on your device. The direct-file
 queue continues to require a current authorized source, a matching canonical
 wishlist entry, a supported direct-file URL, high confidence, and an explicitly
 eligible distribution classification.
+
+PUBLISHER-AUTHORIZED DISTRIBUTION AND AUTOMATIC ORGANIZATION (V1.5.0)
+----------------------------------------------------------------------
+Menu option 13 registers an HTTPS JSON manifest published by a rightsholder
+for content they explicitly permit to be redistributed. Menu option 14 manages
+those registrations. This is separate from catalog discovery: page references
+remain metadata and can never become download URLs.
+
+Registration requires a human rights review and an exact confirmation phrase.
+Each manifest entry must declare redistribution_allowed=true, a rightsholder,
+a licence ID and HTTPS licence reference, the exact title/platform and permitted
+distribution_type, a direct HTTPS file URL, byte size, and SHA-256. The exact
+manifest bytes are pinned at registration; a later content change blocks the
+source until the user reviews and re-registers it. File hosts/CDNs must be
+explicitly approved. NUGE does not independently certify legal claims.
+
+At option 2, NUGE checks the separate publisher manifests after the normal
+catalog scan. At option 3, it re-fetches each queued manifest and revalidates
+the entry before download. The downloaded file must match the publisher-declared
+size and SHA-256. Publisher ZIPs must contain exactly one declared ROM member,
+which is separately checked by filename, size, and SHA-256 before format
+validation. ZIP is supported; 7z/RAR are not.
+
+New imports are organized into Platform/Game Title/Original Filename.
+Patched copies stay under Platform/Patched/Game Title. Existing library files
+are never moved. SHA-256 deduplication prevents a byte-identical ROM from being
+copied twice, including when it arrives under another filename or archive.
+ROM contents are never transcoded, modified, or lossily recompressed; the copy
+is re-hashed before permanent placement.
+
+The publisher registrations live in data/distribution_sources.json. This flow
+does not read, reset, or write catalog_index.json or catalog_cache.json. It
+does not change the user's wishlist, catalog sources, or config automatically.
+See PUBLISHER_MANIFEST_GUIDE.md for the JSON schema, host rules, ZIP member
+declaration, and workflow details.
 
 RELIABILITY AND DATA SAFETY (V1.4.17)
 --------------------------------------
