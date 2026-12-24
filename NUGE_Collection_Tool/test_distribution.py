@@ -422,5 +422,101 @@ class ManifestDownloadIntegrationTests(unittest.TestCase):
             self.assertEqual(list(stage.iterdir()), [])
 
 
+    def test_manifest_duplicate_json_keys_are_rejected(self):
+        raw = (
+            b'{"schema_version":1,"publisher":"First","publisher":"Second","entries":[]}'
+        )
+        with self.assertRaisesRegex(
+            distribution.DistributionManifestError, "duplicate JSON key"
+        ):
+            distribution._parse_manifest_bytes(core, raw)
+
+    def test_manifest_sizes_must_be_exact_json_integers(self):
+        self.assertEqual(distribution._positive_size(123, 1000, "Fixture"), 123)
+        for value in (True, False, 12.9, "123", None, 0, -1, 1001):
+            with self.subTest(value=value):
+                with self.assertRaises(distribution.DistributionManifestError):
+                    distribution._positive_size(value, 1000, "Fixture")
+
+    def test_manifest_network_failure_does_not_masquerade_as_withdrawal(self):
+        old = {
+            "id": "old-candidate",
+            "candidate_origin": "authorized_distribution_manifest",
+            "source_id": "source-a",
+            "status": "discovered",
+        }
+        source = {
+            "id": "source-a",
+            "source_kind": "authorized_distribution_manifest",
+            "manifest_url": self.url,
+            "url": self.url,
+            "enabled": True,
+        }
+        with tempfile.TemporaryDirectory() as directory:
+            data_dir = Path(directory) / "data"
+            data_dir.mkdir()
+            (data_dir / "distribution_sources.json").write_text(
+                json.dumps({"schema_version": 1, "sources": [source]}),
+                encoding="utf-8",
+            )
+            with patch.object(core, "DATA_DIR", data_dir), patch.object(
+                distribution, "scan_candidates",
+                return_value=([], [{
+                    "source_id": "source-a",
+                    "status": "scan_failed",
+                    "reason": "network unavailable",
+                }]),
+            ):
+                updated, summaries = distribution.refresh_queued_candidates(
+                    core, [old], self.wishlist, {},
+                )
+        self.assertEqual(updated[0]["status"], "source_validation_failed")
+        self.assertIn("download blocked", updated[0]["result"])
+        self.assertEqual(summaries[0]["status"], "scan_failed")
+
+    def test_completed_candidate_history_survives_manifest_withdrawal(self):
+        old = {
+            "id": "old-candidate",
+            "candidate_origin": "authorized_distribution_manifest",
+            "source_id": "source-a",
+            "status": "imported",
+            "result": "Already imported to library.",
+            "processed_at": "2026-12-23T12:00:00Z",
+        }
+        source = {
+            "id": "source-a",
+            "source_kind": "authorized_distribution_manifest",
+            "manifest_url": self.url,
+            "url": self.url,
+            "publisher": "Fixture Publisher",
+            "asset_hosts": ["downloads.example.test"],
+            "authorized_by_user": True,
+            "rights_review_confirmed": True,
+            "rights_confirmation_version": 1,
+            "reviewed_manifest_sha256": hashlib.sha256(self.manifest_bytes).hexdigest(),
+            "enabled": True,
+        }
+        with tempfile.TemporaryDirectory() as directory:
+            data_dir = Path(directory) / "data"
+            data_dir.mkdir()
+            registry = data_dir / "distribution_sources.json"
+            registry.write_text(
+                json.dumps({"schema_version": 1, "sources": [source]}),
+                encoding="utf-8",
+            )
+            with patch.object(core, "DATA_DIR", data_dir), patch.object(
+                distribution, "scan_candidates",
+                return_value=([], [{
+                    "source_id": "source-a",
+                    "status": "no_eligible_entries",
+                }]),
+            ):
+                updated, _summaries = distribution.refresh_queued_candidates(
+                    core, [old], self.wishlist, {},
+                )
+        self.assertEqual(updated[0]["status"], "imported")
+        self.assertEqual(updated[0]["result"], "Already imported to library.")
+
+
 if __name__ == "__main__":
     unittest.main()
