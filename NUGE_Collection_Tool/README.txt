@@ -1,7 +1,7 @@
 NUGE COLLECTION TOOL — LIGHTWEIGHT EDITION
 =========================================
 
-CURRENT DEFAULT: FREE CATALOG MODE (V1.4.16)
+CURRENT DEFAULT: FREE CATALOG MODE (V1.4.17)
 ---------------------------------------------
 The normal Windows launcher uses a local, standard-library catalog indexer. It
 does not call the OpenAI API, read OPENAI_API_KEY, or require paid credits.
@@ -25,7 +25,48 @@ manual inspection. The previous broad static crawler remains available only
 as an explicit compatibility mode by setting free_discovery_engine to
 "legacy_static" in config.json.
 
-ALPHABETICAL CATALOG INDEXES (V1.4.16)
+The main menu reports **eligible direct-file downloads** separately from the
+latest catalog scan's exact-title matches and page-reference count. A zero
+eligible-download count is expected when using catalog-first discovery: catalog
+page references are not files and never enter the direct-file download queue.
+Use menu option 9 to import game files already on your device. The direct-file
+queue continues to require a current authorized source, a matching canonical
+wishlist entry, a supported direct-file URL, high confidence, and an explicitly
+eligible distribution classification.
+
+RELIABILITY AND DATA SAFETY (V1.4.17)
+--------------------------------------
+- JSON state is read with UTF-8 BOM support. Unreadable/corrupt files now stop
+  the operation, preserve a timestamped byte-for-byte copy, and are never
+  silently replaced with an empty default or rotated over the last backup.
+- Network downloads and catalog responses must complete their declared body
+  length. Streamed requests have one total deadline across redirects and body
+  reads; partial destination files are removed on failure.
+- Catalog status distinguishes scan_failed and partial_scan, records the first
+  request error, stops after HTTP 429, and preserves Retry-After. Sources that
+  deny access continue to be treated as blocked; no restriction is bypassed.
+- robots.txt Allow/Disallow rules are honored for catalog, sitemap, feed, and
+  HTML-index listing URLs. Robots policy is checked before other adapters.
+- Sequel numbers and identity-bearing prefixes are retained by the classifier.
+  Saved records are reclassified; current, currently authorized observations
+  are counted separately from preserved historical page references.
+- One NUGE process per installation may write local state at a time. A second
+  launch is refused while the first process holds the lock.
+- Wishlist migration from the external canonical JSON is one-time. Menu option
+  11 removes a saved entry without modifying the original canonical file.
+- N64 byte-order signatures are recognized but are not considered sufficient proof
+  of a complete image; N64 files are held from automatic import until a stronger
+  size/checksum validator is available.
+- Missing library files no longer count as valid duplicates, duplicate-only
+  archives report duplicate, and spreadsheet-formula text is escaped in CSV.
+- Catalog cache metadata expires after 24 hours by default. Failed endpoints
+  are retried on a later scan, and traversal currently restarts from adapter
+  entry points; cached pages are still read after the request budget is spent.
+  This is a documented progress limitation, not a claim of resumable crawling.
+- The free launcher does not call the dormant legacy ai_discovery.py module.
+  No new paid service, API, dependency, or external catalog source is enabled.
+
+ALPHABETICAL CATALOG INDEXES (V1.4.17)
 ---------------------------------------
 - Follow same-host one-letter catalog indexes such as `/letter/p` when a
   source exposes explicit alphabet navigation.

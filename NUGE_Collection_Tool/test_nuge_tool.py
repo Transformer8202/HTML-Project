@@ -4,6 +4,9 @@ import unittest
 import zipfile
 import zlib
 import threading
+import time
+from contextlib import redirect_stdout
+from io import StringIO
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from unittest.mock import patch
@@ -126,6 +129,27 @@ class FormatTests(unittest.TestCase):
             p.write_bytes(data)
             self.assertFalse(tool.validate_rom(p).valid)
 
+    def test_n64_byte_order_signature_is_not_enough_for_auto_import(self):
+        for suffix, magic in (
+            (".z64", b"\x80\x37\x12\x40"),
+            (".n64", b"\x80\x37\x12\x40"),
+            (".v64", b"\x37\x80\x40\x12"),
+        ):
+            with self.subTest(suffix=suffix):
+                with tempfile.TemporaryDirectory() as d:
+                    path = Path(d) / ("incomplete" + suffix)
+                    data = bytearray(0x1010)
+                    data[:4] = magic
+                    path.write_bytes(data)
+                    result = tool.validate_rom(path)
+                    self.assertTrue(result.valid)
+                    self.assertEqual(result.level, "signature_detected")
+                    self.assertIn("held from automatic import", result.summary)
+                    self.assertFalse(
+                        result.level == "structurally_valid",
+                        "N64 signature-only files must not enter the permanent library.",
+                    )
+
     def test_nes_truncated_prg_rejected(self):
         with tempfile.TemporaryDirectory() as d:
             p = Path(d) / "short.nes"
@@ -226,18 +250,141 @@ class DownloadAuthorizationTests(unittest.TestCase):
             "https://catalog.example.test.evil.invalid/file.gba", "catalog.example.test",
         ))
 
+class DownloadQueueEligibilityTests(unittest.TestCase):
+    def setUp(self):
+        self.game = {
+            "id": "homebrew-1",
+            "title": "Example Homebrew",
+            "aliases": [],
+            "platform": "GameBoyAdvance",
+            "distribution_type": "homebrew",
+        }
+        self.source = {
+            "id": "source-1",
+            "url": "https://catalog.example.test/",
+            "authorized_by_user": True,
+            "enabled": True,
+        }
+        self.candidate = {
+            "id": "candidate-1",
+            "url": "https://catalog.example.test/files/example-homebrew.gba",
+            "source_id": "source-1",
+            "game_id": "homebrew-1",
+            "wishlist_key": tool.wishlist_entry_key(self.game),
+            "game_title": "Example Homebrew",
+            "platform_hint": "GameBoyAdvance",
+            "filename": "example-homebrew.gba",
+            "extension": ".gba",
+            "confidence": 95,
+            "status": "discovered",
+        }
+
+    def test_discovered_and_failed_candidates_share_download_eligibility(self):
+        failed = dict(self.candidate, id="candidate-2", status="failed")
+        eligible, held, approved_hosts = tool._eligible_download_candidates(
+            [self.candidate, failed], [self.source], [self.game],
+        )
+        self.assertEqual(eligible, [self.candidate, failed])
+        self.assertEqual(held, 0)
+        self.assertEqual(approved_hosts, {"catalog.example.test"})
+
+    def test_dashboard_excludes_candidates_rejected_by_current_download_checks(self):
+        low_confidence = dict(self.candidate, id="low", confidence=84)
+        unauthorized = dict(self.candidate, id="unauthorized", source_id="disabled-source")
+        restricted_game = dict(self.game, distribution_type="unspecified")
+        restricted = dict(self.candidate, id="restricted")
+        eligible, held, approved_hosts = tool._eligible_download_candidates(
+            [low_confidence, unauthorized, restricted],
+            [self.source],
+            [self.game, restricted_game],
+        )
+        self.assertEqual(eligible, [])
+        self.assertEqual(held, 2)
+
+    def test_latest_catalog_summary_reads_scan_coverage_not_download_candidates(self):
+        with tempfile.TemporaryDirectory() as directory:
+            reports = Path(directory) / "reports"
+            reports.mkdir()
+            report = {
+                "mode": "catalog_metadata_only",
+                "scan_status": "complete",
+                "wishlist_total": 246,
+                "catalog_matches_this_scan": 230,
+                "catalog_references_this_scan": 1569,
+            }
+            (reports / "catalog_discovery_20261223_184116_388606.json").write_text(
+                json.dumps(report), encoding="utf-8",
+            )
+            with patch.object(tool, "REPORT_DIR", reports):
+                self.assertEqual(tool._latest_catalog_report_summary(), {
+                    "wishlist_total": 246,
+                    "wishlist_matched": 230,
+                    "catalog_references": 1569,
+                    "scan_status": "complete",
+                })
+
+
 class PersistenceHardeningTests(unittest.TestCase):
     def test_report_stamps_have_microsecond_uniqueness(self):
         stamps = {tool.report_stamp() for _ in range(20)}
         self.assertEqual(len(stamps), 20)
 
-    def test_load_json_falls_back_to_backup_after_invalid_utf8(self):
+    def test_load_json_accepts_utf8_bom(self):
         with tempfile.TemporaryDirectory() as d:
             path = Path(d) / "state.json"
-            path.write_bytes(b"\xff\xfe\x80")
-            backup = path.with_suffix(path.suffix + ".bak")
-            backup.write_text('{"preserved": true}', encoding="utf-8")
+            path.write_bytes(b"\xef\xbb\xbf" + b'{"preserved": true}')
             self.assertEqual(tool.load_json(path, {}), {"preserved": True})
+
+    def test_load_json_fails_closed_and_preserves_invalid_data_with_or_without_backup(self):
+        bad_inputs = (b'{"truncated": ', b"\xff\xfe\x80")
+        for bad_bytes in bad_inputs:
+            for with_backup in (False, True):
+                with self.subTest(bad_bytes=bad_bytes, with_backup=with_backup):
+                    with tempfile.TemporaryDirectory() as d:
+                        path = Path(d) / "state.json"
+                        path.write_bytes(bad_bytes)
+                        backup = path.with_suffix(path.suffix + ".bak")
+                        backup_bytes = b'{"last_known_good": true}'
+                        if with_backup:
+                            backup.write_bytes(backup_bytes)
+
+                        with self.assertRaises(tool.DataFileCorruptionError):
+                            tool.load_json(path, {})
+
+                        self.assertEqual(path.read_bytes(), bad_bytes)
+                        preserved = list(Path(d).glob("state.json.corrupt.*"))
+                        self.assertEqual(len(preserved), 1)
+                        self.assertEqual(preserved[0].read_bytes(), bad_bytes)
+                        if with_backup:
+                            self.assertEqual(backup.read_bytes(), backup_bytes)
+
+    def test_atomic_json_never_rotates_corrupt_primary_over_good_backup(self):
+        with tempfile.TemporaryDirectory() as d:
+            path = Path(d) / "state.json"
+            bad_bytes = b'{"broken":'
+            backup = path.with_suffix(path.suffix + ".bak")
+            backup_bytes = b'{"last_known_good": true}'
+            path.write_bytes(bad_bytes)
+            backup.write_bytes(backup_bytes)
+
+            for _ in range(2):
+                with self.assertRaises(tool.DataFileCorruptionError):
+                    tool.atomic_json(path, {"replacement": True})
+
+            self.assertEqual(path.read_bytes(), bad_bytes)
+            self.assertEqual(backup.read_bytes(), backup_bytes)
+            preserved = list(Path(d).glob("state.json.corrupt.*"))
+            self.assertGreaterEqual(len(preserved), 1)
+            self.assertTrue(all(item.read_bytes() == bad_bytes for item in preserved))
+
+    def test_csv_exports_neutralize_formula_like_remote_text(self):
+        for value in ("=HYPERLINK(\\\"https://bad.invalid\\\")", "+cmd|/C calc", "-1+2", "@SUM(A1:A2)", "  =1+1", "\\t@SUM(A1)"):
+            with self.subTest(value=value):
+                safe = tool._csv_safe_value(value)
+                self.assertTrue(safe.startswith("'"))
+        self.assertEqual(tool._csv_safe_value("Pokemon Red"), "Pokemon Red")
+        self.assertEqual(tool._csv_safe_value(-12), -12)
+        self.assertEqual(tool._csv_safe_value(12), 12)
 
     def test_atomic_json_writes_use_unique_temporary_files(self):
         with tempfile.TemporaryDirectory() as d:
@@ -260,7 +407,307 @@ class PersistenceHardeningTests(unittest.TestCase):
             self.assertIn(value["iteration"], range(10))
             self.assertEqual(list(Path(d).glob("*.tmp")), [])
 
+class MenuResilienceTests(unittest.TestCase):
+    def test_corrupt_status_summary_does_not_prevent_menu_exit(self):
+        output = StringIO()
+        with patch.multiple(
+            tool,
+            library_root=lambda _config: Path("C:/NUGE/library"),
+            load_json=unittest.mock.Mock(
+                side_effect=tool.DataFileCorruptionError("fixture corruption")
+            ),
+        ), patch("builtins.input", side_effect=["12"]):
+            with redirect_stdout(output):
+                tool.menu({"library_dir": "C:/NUGE/library"})
+        self.assertIn("Status summary unavailable", output.getvalue())
+        self.assertIn("Goodbye.", output.getvalue())
+
+    def test_menu_survives_an_action_error_and_accepts_next_action(self):
+        output = StringIO()
+        with patch.multiple(
+            tool,
+            library_root=lambda _config: Path("C:/NUGE/library"),
+            load_json=lambda *_args, **_kwargs: {"candidates": []},
+            load_wishlist=lambda: [],
+            audit_library=unittest.mock.Mock(
+                side_effect=OSError("library drive unavailable")
+            ),
+        ), patch("builtins.input", side_effect=["7", "12"]):
+            with redirect_stdout(output):
+                tool.menu({"library_dir": "C:/NUGE/library"})
+        self.assertIn("Action failed: OSError: library drive unavailable", output.getvalue())
+        self.assertIn("Goodbye.", output.getvalue())
+
+
+class CatalogDownloadStatusTests(unittest.TestCase):
+    def test_menu_shows_catalog_coverage_separately_from_direct_download_queue(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            reports = root / "reports"
+            reports.mkdir()
+            discoveries = root / "discoveries.json"
+            discoveries.write_text(json.dumps({"candidates": []}), encoding="utf-8")
+            sources = root / "sources.json"
+            sources.write_text(json.dumps({"sources": []}), encoding="utf-8")
+            (reports / "catalog_discovery_20261223_184116_388606.json").write_text(
+                json.dumps({
+                    "mode": "catalog_metadata_only",
+                    "scan_status": "complete",
+                    "wishlist_total": 246,
+                    "catalog_matches_this_scan": 230,
+                    "catalog_references_this_scan": 1569,
+                }),
+                encoding="utf-8",
+            )
+            output = StringIO()
+            with patch.multiple(
+                tool,
+                REPORT_DIR=reports,
+                DISCOVERIES_PATH=discoveries,
+                SOURCES_PATH=sources,
+                library_root=lambda _config: root / "library",
+                load_wishlist=lambda: [],
+            ), patch("builtins.input", side_effect=["12"]):
+                with redirect_stdout(output):
+                    tool.menu({"free_discovery_engine": "catalog_first"})
+            displayed = output.getvalue()
+            self.assertIn("Eligible direct-file downloads: 0", displayed)
+            self.assertIn(
+                "Latest catalog discovery: 230/246 exact-title matches | 1,569 page references (complete).",
+                displayed,
+            )
+            self.assertNotIn("| Pending:", displayed)
+
+    def test_empty_download_queue_explains_catalog_only_mode_without_scanning_or_fetching(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            reports = root / "reports"
+            reports.mkdir()
+            discoveries = root / "discoveries.json"
+            discoveries.write_text(json.dumps({"candidates": []}), encoding="utf-8")
+            sources = root / "sources.json"
+            sources.write_text(json.dumps({"sources": []}), encoding="utf-8")
+            (reports / "catalog_discovery_20261223_184116_388606.json").write_text(
+                json.dumps({
+                    "mode": "catalog_metadata_only",
+                    "scan_status": "complete",
+                    "wishlist_total": 246,
+                    "catalog_matches_this_scan": 230,
+                    "catalog_references_this_scan": 1569,
+                }),
+                encoding="utf-8",
+            )
+            output = StringIO()
+            with patch.multiple(
+                tool,
+                REPORT_DIR=reports,
+                DISCOVERIES_PATH=discoveries,
+                SOURCES_PATH=sources,
+                library_root=lambda _config: root / "library",
+                load_manifest=lambda _root: {"entries": []},
+                existing_hashes=lambda _root, _manifest: {},
+                load_wishlist=lambda: [],
+            ), redirect_stdout(output):
+                tool.process_downloads({"free_discovery_engine": "catalog_first"})
+            displayed = output.getvalue()
+            self.assertIn("No eligible direct-file downloads are queued.", displayed)
+            self.assertIn("Latest catalog scan: 230/246 exact-title matches; 1,569 page references (complete).", displayed)
+            self.assertIn("does not collect game-file URLs", displayed)
+            self.assertIn("menu option 9", displayed)
+
+
+class SingleInstanceLockTests(unittest.TestCase):
+    def test_second_process_lock_is_rejected_until_first_releases(self):
+        with tempfile.TemporaryDirectory() as directory:
+            lock_path = Path(directory) / ".nuge_instance.lock"
+            first = tool.SingleInstanceLock(lock_path)
+            second = tool.SingleInstanceLock(lock_path)
+            self.assertTrue(first.acquire())
+            try:
+                self.assertFalse(second.acquire())
+            finally:
+                first.release()
+
+            self.assertTrue(second.acquire())
+            second.release()
+            self.assertTrue(lock_path.is_file())
+
+
+class NetworkTransferIntegrityTests(unittest.TestCase):
+    def test_fetchers_reject_short_fixed_length_and_truncated_chunked_bodies(self):
+        expected = b"complete"
+        short = b"partial"
+
+        class Handler(BaseHTTPRequestHandler):
+            protocol_version = "HTTP/1.1"
+
+            def do_GET(self):
+                if self.path == "/short":
+                    self.send_response(200)
+                    self.send_header("Content-Type", "application/octet-stream")
+                    self.send_header("Content-Length", "100")
+                    self.end_headers()
+                    self.wfile.write(short)
+                    self.wfile.flush()
+                    self.close_connection = True
+                elif self.path == "/chunk-short":
+                    self.send_response(200)
+                    self.send_header("Content-Type", "application/octet-stream")
+                    self.send_header("Transfer-Encoding", "chunked")
+                    self.end_headers()
+                    self.wfile.write(b"8\r\npartial\r\n")
+                    self.wfile.flush()
+                    self.close_connection = True
+                elif self.path == "/exact":
+                    self.send_response(200)
+                    self.send_header("Content-Type", "application/octet-stream")
+                    self.send_header("Content-Length", str(len(expected)))
+                    self.end_headers()
+                    self.wfile.write(expected)
+                else:
+                    self.send_error(404)
+
+            def log_message(self, *_args):
+                pass
+
+        server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            base = f"http://127.0.0.1:{server.server_port}"
+            fetcher = tool.SafeFetcher(allow_nonstandard_ports=True)
+            with patch("nuge_tool.resolve_public_ips", return_value=["127.0.0.1"]):
+                for endpoint in ("/short", "/chunk-short"):
+                    with self.subTest(endpoint=endpoint, method="fetch_bytes"):
+                        with self.assertRaises(tool.SafeNetworkError):
+                            fetcher.fetch_bytes(base + endpoint, 1024)
+                    with self.subTest(endpoint=endpoint, method="fetch_to_path"):
+                        with tempfile.TemporaryDirectory() as d:
+                            target = Path(d) / "partial.bin"
+                            with self.assertRaises(tool.SafeNetworkError):
+                                fetcher.fetch_to_path(base + endpoint, target, 1024)
+                            self.assertFalse(target.exists())
+
+                exact_result = fetcher.fetch_bytes(base + "/exact", 1024)
+                self.assertEqual(exact_result.data, expected)
+                with tempfile.TemporaryDirectory() as d:
+                    target = Path(d) / "exact.bin"
+                    exact_result = fetcher.fetch_to_path(base + "/exact", target, 1024)
+                    self.assertEqual(exact_result.size, len(expected))
+                    self.assertEqual(target.read_bytes(), expected)
+        finally:
+            server.shutdown()
+            server.server_close()
+            thread.join(timeout=2)
+
+
+    def test_slow_trickle_body_cannot_extend_total_request_deadline(self):
+        class SlowHandler(BaseHTTPRequestHandler):
+            protocol_version = "HTTP/1.1"
+
+            def do_GET(self):
+                self.send_response(200)
+                self.send_header("Content-Type", "application/octet-stream")
+                self.send_header("Content-Length", "3")
+                self.end_headers()
+                try:
+                    self.wfile.write(b"A")
+                    self.wfile.flush()
+                    time.sleep(3)
+                    self.wfile.write(b"B")
+                    self.wfile.flush()
+                    time.sleep(3)
+                    self.wfile.write(b"C")
+                    self.wfile.flush()
+                except OSError:
+                    pass
+
+            def log_message(self, *_args):
+                pass
+
+        server = ThreadingHTTPServer(("127.0.0.1", 0), SlowHandler)
+        server.daemon_threads = True
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            url = f"http://127.0.0.1:{server.server_port}/trickle"
+            fetcher = tool.SafeFetcher(timeout=5, allow_nonstandard_ports=True)
+            started = time.monotonic()
+            with patch("nuge_tool.resolve_public_ips", return_value=["127.0.0.1"]):
+                with self.assertRaises(tool.SafeNetworkError):
+                    fetcher.fetch_bytes(url, 1024)
+            elapsed = time.monotonic() - started
+            self.assertLess(elapsed, 6.5)
+        finally:
+            server.shutdown()
+            server.server_close()
+            thread.join(timeout=2)
+
+
+    def test_legacy_wishlist_reconciliation_runs_once_and_preserves_later_removals(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            app_dir = root / "NUGE_Collection_Tool"
+            data_dir = app_dir / "data"
+            reports_dir = app_dir / "reports"
+            staging_dir = data_dir / "staging"
+            app_dir.mkdir()
+            data_dir.mkdir(parents=True)
+            canonical_path = root / "NUGE_Game_Wishlist.json"
+            canonical = {
+                "games": [
+                    {"title": "Keep This Entry", "platform": "GameBoy"},
+                    {"title": "User Removed Entry", "platform": "GameBoyAdvance"},
+                ]
+            }
+            canonical_bytes = json.dumps(canonical).encode("utf-8")
+            canonical_path.write_bytes(canonical_bytes)
+            wishlist_path = data_dir / "wishlist.json"
+            wishlist_path.write_text(
+                json.dumps({"games": [{"title": "Keep This Entry", "platform": "GameBoy"}]}),
+                encoding="utf-8",
+            )
+            config_path = app_dir / "config.json"
+            config_path.write_text("{}", encoding="utf-8")
+            sources_path = data_dir / "sources.json"
+            discoveries_path = data_dir / "discoveries.json"
+
+            with patch.multiple(
+                tool,
+                APP_DIR=app_dir,
+                DATA_DIR=data_dir,
+                REPORT_DIR=reports_dir,
+                STAGING_DIR=staging_dir,
+                CONFIG_PATH=config_path,
+                WISHLIST_PATH=wishlist_path,
+                SOURCES_PATH=sources_path,
+                DISCOVERIES_PATH=discoveries_path,
+            ):
+                first_config = tool.ensure_layout()
+                first_titles = [item["title"] for item in tool.load_wishlist()]
+                self.assertIn("User Removed Entry", first_titles)
+                self.assertTrue(first_config["legacy_wishlist_reconciliation_completed"])
+
+                saved = tool.load_json(wishlist_path, {"games": []})
+                saved["games"] = [
+                    item for item in saved["games"]
+                    if item.get("title") != "User Removed Entry"
+                ]
+                tool.atomic_json(wishlist_path, saved)
+
+                second_config = tool.ensure_layout()
+                second_titles = [item["title"] for item in tool.load_wishlist()]
+                self.assertNotIn("User Removed Entry", second_titles)
+                self.assertTrue(second_config["legacy_wishlist_reconciliation_completed"])
+                self.assertEqual(canonical_path.read_bytes(), canonical_bytes)
+
+
 class ArchiveTests(unittest.TestCase):
+    def test_duplicate_only_archives_are_reported_as_duplicates_not_quarantine(self):
+        self.assertEqual(tool._archive_candidate_status(0, 3, 0, 3), "duplicate")
+        self.assertEqual(tool._archive_candidate_status(0, 2, 1, 3), "quarantined")
+        self.assertEqual(tool._archive_candidate_status(1, 1, 1, 3), "imported")
+        self.assertEqual(tool._archive_candidate_status(0, 0, 0, 0), "quarantined")
     def test_valid_zip_member_is_extracted_for_validation(self):
         with tempfile.TemporaryDirectory() as d:
             root = Path(d)
@@ -512,6 +959,49 @@ class SafetyTests(unittest.TestCase):
         with self.assertRaises(tool.SafeNetworkError):
             tool.resolve_public_ips("127.0.0.1", 80)
 
+    def test_special_ip_ranges_and_ipv4_mapped_ipv6_are_blocked(self):
+        hosts = (
+            "0.0.0.0",
+            "10.1.2.3",
+            "100.64.0.1",
+            "127.0.0.1",
+            "169.254.10.20",
+            "172.16.0.1",
+            "192.168.1.1",
+            "192.0.2.1",
+            "198.51.100.1",
+            "203.0.113.1",
+            "224.0.0.1",
+            "240.0.0.1",
+            "::",
+            "::1",
+            "::ffff:127.0.0.1",
+            "fc00::1",
+            "fe80::1",
+            "ff02::1",
+            "2001:db8::1",
+        )
+        for host in hosts:
+            with self.subTest(host=host):
+                with self.assertRaises(tool.SafeNetworkError):
+                    tool.resolve_public_ips(host, 443)
+
+    def test_dns_resolution_rejects_a_mixed_public_and_private_answer_set(self):
+        public = ("AF_INET", "SOCK_STREAM", 6, "", ("8.8.8.8", 443))
+        private = ("AF_INET", "SOCK_STREAM", 6, "", ("127.0.0.1", 443))
+        with patch("nuge_tool.socket.getaddrinfo", return_value=[public, private]):
+            with self.assertRaises(tool.SafeNetworkError):
+                tool.resolve_public_ips("mixed.example.test", 443)
+
+    def test_dns_resolution_accepts_only_public_addresses(self):
+        first = ("AF_INET", "SOCK_STREAM", 6, "", ("8.8.8.8", 443))
+        second = ("AF_INET", "SOCK_STREAM", 6, "", ("1.1.1.1", 443))
+        with patch("nuge_tool.socket.getaddrinfo", return_value=[first, second]):
+            self.assertEqual(
+                tool.resolve_public_ips("public.example.test", 443),
+                ["8.8.8.8", "1.1.1.1"],
+            )
+
     def test_zip_slip_rejected(self):
         with tempfile.TemporaryDirectory() as d:
             root = Path(d)
@@ -538,6 +1028,36 @@ class SafetyTests(unittest.TestCase):
             status2, _ = tool.import_validated_file(staged, "Test Game", validation, {"source_label": "fixture"}, root, manifest, hashes)
             self.assertEqual(status2, "duplicate")
             self.assertEqual(len(list((root / "GameBoyAdvance").glob("*.gba"))), 1)
+
+    def test_missing_manifest_file_does_not_block_reimport_of_owned_copy(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d) / "library"
+            root.mkdir()
+            fixture = FormatTests()._gba_fixture()
+            staged = Path(d) / "one.gba"
+            staged.write_bytes(fixture)
+            validation = tool.validate_rom(staged)
+            manifest = tool.load_manifest(root)
+            hashes = tool.existing_hashes(root, manifest)
+            status, _ = tool.import_validated_file(
+                staged, "Test Game", validation,
+                {"source_label": "fixture"}, root, manifest, hashes,
+            )
+            self.assertEqual(status, "imported")
+
+            saved_path = root / manifest["entries"][0]["relative_path"]
+            self.assertTrue(saved_path.is_file())
+            saved_path.unlink()
+
+            hashes_after_loss = tool.existing_hashes(root, manifest)
+            self.assertNotIn(tool.sha256_file(staged), hashes_after_loss)
+            status_again, message = tool.import_validated_file(
+                staged, "Test Game", validation,
+                {"source_label": "fixture"}, root, manifest, hashes_after_loss,
+            )
+            self.assertEqual(status_again, "imported", message)
+            self.assertEqual(len(list((root / "GameBoyAdvance").glob("*.gba"))), 1)
+
 
 
 class LocalEndToEndTests(unittest.TestCase):

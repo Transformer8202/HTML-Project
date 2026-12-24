@@ -1,11 +1,41 @@
 NUGE COLLECTION TOOL — LIGHTWEIGHT EDITION
 =========================================
-Version: 1.4.16
+Version: 1.4.17
 Build date: 2026-12-23
 Runtime: Python 3.11+ standard library only
 Interface: Interactive Windows terminal menu
 
-V1.4.16 — ALPHABETICAL CATALOGS AND STABLE COVERAGE REPORTING
+V1.4.17 — FULL AUDIT RELIABILITY HARDENING
+------------------------------------------------
+- Fail closed on corrupt JSON, read UTF-8 BOM files, preserve byte-for-byte
+  corruption evidence, and never rotate an unreadable primary over a backup.
+- Verify Content-Length / framed response completeness and enforce a total
+  request deadline across redirects and streamed bodies.
+- Report failed/partial scans accurately, stop on HTTP 429, retain Retry-After,
+  and honor robots.txt policy before catalog adapters request listing pages.
+- Correct sequel/prefix identity rules; reclassify stored page metadata and
+  separate current authorized observations from preserved historical records.
+- Process cached sitemap/HTML pages after the request budget is spent.
+- Hold N64 signature-only images out of automatic import until completeness
+  and CIC-dependent checksum validation can be performed.
+- Migrate the canonical wishlist once; support saved wishlist removal; reimport
+  missing library files; distinguish duplicate-only archives; escape CSV
+  formula-like text; and isolate concurrent NUGE instances with a file lock.
+- No paid APIs, new dependencies, cache/index reset, data deletion, new source,
+  or access-control bypass. Catalog mode remains metadata-only.
+- Document the 24-hour cache refresh and non-resumable traversal limitation.
+- Make the dashboard and download processor share one exact candidate-eligibility
+  calculation, including current source authorization, URL, canonical wishlist,
+  confidence, platform, and distribution checks.
+- Show latest catalog coverage and page-reference totals separately from the
+  eligible direct-file queue; explain why catalog-only scans produce zero downloads.
+- Mark catalog reports as in-progress checkpoints or completed scans so an
+  interrupted report cannot be presented as a completed scan.
+- Verification: 178 tests pass on both ubuntu-latest and windows-latest
+  CI runners after this queue/status correction; Python compilation passes
+  on both runners.
+
+V1.4.17 — ALPHABETICAL CATALOGS AND STABLE COVERAGE REPORTING
 --------------------------------------------------------------
 - Follow explicit same-host one-letter catalog indexes such as `/letter/p`,
   without broadening discovery to arbitrary site links.
@@ -13,7 +43,7 @@ V1.4.16 — ALPHABETICAL CATALOGS AND STABLE COVERAGE REPORTING
   from exact-title page references already present in the saved catalog index.
 - Keep the 60-request default, cache/index schemas, download eligibility, and
   metadata-only behavior unchanged.
-- Bump the application version and User-Agent to 1.4.16.
+- Bump the application version and User-Agent to 1.4.17.
 
 V1.4.15 — DOWNLOAD, CACHE, AND VALIDATION HARDENING
 ---------------------------------------------------

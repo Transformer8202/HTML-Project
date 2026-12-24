@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
 """NUGE Collection Tool — a small, local-first ROM library utility.
 
-This tool supports discovery of direct downloadable game files from user-approved
-sources and organization of locally held game images. It does not execute files,
-bypass access controls, or treat a filename/extension as proof of validity.
+Default catalog discovery records public metadata references only. Separate
+legacy/authorized workflows may process eligible distributable content and
+locally held images. The tool does not bypass access controls or treat a
+filename/extension as proof of validity.
 """
 from __future__ import annotations
 
@@ -19,6 +20,7 @@ import socket
 import ssl
 import sys
 import tempfile
+import threading
 import time
 import unicodedata
 import urllib.parse
@@ -26,13 +28,13 @@ import zipfile
 import zlib
 import xml.etree.ElementTree as ET
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from html.parser import HTMLParser
 from pathlib import Path, PurePosixPath
 from typing import Any
 import http.client
 
-VERSION = "1.4.16"
+VERSION = "1.4.17"
 APP_DIR = Path(__file__).resolve().parent
 DATA_DIR = APP_DIR / "data"
 REPORT_DIR = APP_DIR / "reports"
@@ -42,7 +44,7 @@ SOURCES_PATH = DATA_DIR / "sources.json"
 WISHLIST_PATH = DATA_DIR / "wishlist.json"
 DISCOVERIES_PATH = DATA_DIR / "discoveries.json"
 MANIFEST_NAME = "nuge-lite-manifest.json"
-USER_AGENT = "NUGE-Collection-Tool/1.4.16 (+local library manager)"
+USER_AGENT = "NUGE-Collection-Tool/1.4.17 (+local library manager)"
 
 ROM_PLATFORM: dict[str, str] = {
     ".gba": "GameBoyAdvance",
@@ -110,9 +112,19 @@ def now_iso() -> str:
     return datetime.now(timezone.utc).astimezone().isoformat(timespec="seconds")
 
 
+_REPORT_STAMP_LOCK = threading.Lock()
+_LAST_REPORT_STAMP: datetime | None = None
+
+
 def report_stamp() -> str:
-    """Microsecond precision prevents rapid reports from overwriting one another."""
-    return datetime.now().strftime("%Y%m%d_%H%M%S_%f")
+    """Return a process-unique microsecond timestamp even on coarse Windows clocks."""
+    global _LAST_REPORT_STAMP
+    with _REPORT_STAMP_LOCK:
+        current = datetime.now()
+        if _LAST_REPORT_STAMP is not None and current <= _LAST_REPORT_STAMP:
+            current = _LAST_REPORT_STAMP + timedelta(microseconds=1)
+        _LAST_REPORT_STAMP = current
+        return current.strftime("%Y%m%d_%H%M%S_%f")
 
 
 def pretty_bytes(n: int) -> str:
@@ -230,22 +242,69 @@ def atomic_write(path: Path, data: bytes) -> None:
         tmp.unlink(missing_ok=True)
 
 
+class DataFileCorruptionError(RuntimeError):
+    """Raised when persisted JSON cannot be read safely without risking data loss."""
+
+
+def _preserve_corrupt_json(path: Path, cause: BaseException) -> DataFileCorruptionError:
+    path = Path(path)
+    preserved = ""
+    if path.is_file():
+        stamp = datetime.now(timezone.utc).strftime("%Y%m%d_%H%M%S_%f")
+        corrupt_path = path.with_name(f"{path.name}.corrupt.{stamp}")
+        sequence = 1
+        while corrupt_path.exists():
+            corrupt_path = path.with_name(f"{path.name}.corrupt.{stamp}.{sequence}")
+            sequence += 1
+        try:
+            shutil.copy2(path, corrupt_path)
+            preserved = f" A byte-for-byte copy was preserved at: {corrupt_path}."
+        except OSError as copy_error:
+            preserved = f" The original file was left untouched, but its safety copy failed: {copy_error}."
+    return DataFileCorruptionError(
+        f"Refusing to load or overwrite '{path}' because its JSON data is unreadable "
+        f"({type(cause).__name__}: {cause}). Do not delete the original or its .bak file; "
+        f"inspect and recover them manually.{preserved}"
+    )
+
+
+_ATOMIC_JSON_LOCK = threading.RLock()
+
+
 def atomic_json(path: Path, value: Any) -> None:
-    payload = json.dumps(value, ensure_ascii=False, indent=2).encode("utf-8") + b"\n"
-    atomic_write(path, payload)
+    path = Path(path)
+    # Serialize in-process writers so backup rotation and primary validation
+    # cannot race. The application-level instance lock also excludes another
+    # NUGE process from writing this installation's shared state.
+    with _ATOMIC_JSON_LOCK:
+        # Never rotate an unreadable primary over the last known-good backup.
+        if path.exists():
+            try:
+                current_text = path.read_text(encoding="utf-8-sig")
+            except FileNotFoundError:
+                current_text = None
+            except (OSError, UnicodeError) as exc:
+                raise _preserve_corrupt_json(path, exc) from exc
+            if current_text is not None:
+                try:
+                    json.loads(current_text)
+                except json.JSONDecodeError as exc:
+                    raise _preserve_corrupt_json(path, exc) from exc
+        payload = json.dumps(value, ensure_ascii=False, indent=2).encode("utf-8") + b"\n"
+        atomic_write(path, payload)
 
 
 def load_json(path: Path, default: Any) -> Any:
+    path = Path(path)
     try:
-        return json.loads(path.read_text(encoding="utf-8"))
+        return json.loads(path.read_text(encoding="utf-8-sig"))
     except FileNotFoundError:
         return default
-    except (OSError, UnicodeError, json.JSONDecodeError):
-        backup = path.with_suffix(path.suffix + ".bak")
-        try:
-            return json.loads(backup.read_text(encoding="utf-8"))
-        except Exception:
-            return default
+    except (OSError, UnicodeError, json.JSONDecodeError) as exc:
+        # A backup is evidence for manual recovery, not permission to silently
+        # replace the live file with an older snapshot. Fail closed and preserve
+        # the exact bytes before any caller can perform a later save.
+        raise _preserve_corrupt_json(path, exc) from exc
 
 
 def default_config() -> dict[str, Any]:
@@ -294,10 +353,19 @@ def ensure_layout() -> dict[str, Any]:
             atomic_json(WISHLIST_PATH, imported)
         else:
             atomic_json(WISHLIST_PATH, {"games": []})
-    else:
+
+    # Reconcile the legacy canonical list exactly once. Re-running this merge
+    # at every startup made intentional removals impossible because deleted
+    # titles were silently restored from the external canonical copy.
+    migration_key = "legacy_wishlist_reconciliation_completed"
+    if not config.get(migration_key):
         restored = reconcile_legacy_wishlist()
         if restored:
             print(f"Restored {restored} previously omitted wishlist entries from the canonical JSON.")
+        config[migration_key] = True
+        config["legacy_wishlist_reconciliation_completed_at"] = now_iso()
+        atomic_json(CONFIG_PATH, config)
+
     if not SOURCES_PATH.exists():
         atomic_json(SOURCES_PATH, {"sources": []})
     if not DISCOVERIES_PATH.exists():
@@ -475,7 +543,31 @@ def add_source(url: str, label: str, authorized: bool) -> dict[str, Any]:
 # ------------------------------ Safe HTTP ----------------------------------
 
 class SafeNetworkError(RuntimeError):
-    pass
+    def __init__(
+        self,
+        message: str,
+        *,
+        status_code: int | None = None,
+        retry_after: str | None = None,
+    ) -> None:
+        super().__init__(message)
+        self.status_code = status_code
+        self.retry_after = retry_after
+
+
+def _declared_content_length(headers: dict[str, str], limit: int, label: str) -> int | None:
+    raw_length = headers.get("content-length")
+    if raw_length is None:
+        return None
+    try:
+        expected = int(raw_length)
+    except (TypeError, ValueError, OverflowError) as exc:
+        raise SafeNetworkError("Server returned an invalid Content-Length header.") from exc
+    if expected < 0:
+        raise SafeNetworkError("Server returned a negative Content-Length header.")
+    if expected > limit:
+        raise SafeNetworkError(f"{label} exceeds the configured limit ({pretty_bytes(limit)}).")
+    return expected
 
 
 SENSITIVE_QUERY_KEYS = {"token", "access_token", "api_key", "apikey", "authorization", "password", "passwd", "session", "signature", "sig", "auth"}
@@ -492,14 +584,27 @@ def _host_matches_root(host: str, root_host: str) -> bool:
     return bool(host and root and (host == root or host.endswith("." + root)))
 
 
+def _is_public_unicast_address(address: Any) -> bool:
+    """Reject special-purpose and multicast IPs even when ipaddress marks them global."""
+    return bool(
+        address.is_global
+        and not address.is_multicast
+        and not address.is_unspecified
+        and not address.is_loopback
+        and not address.is_link_local
+        and not address.is_private
+        and not address.is_reserved
+    )
+
+
 def resolve_public_ips(host: str, port: int) -> list[str]:
     host = host.rstrip(".")
     # Block numeric encodings which some stacks interpret as alternate IPv4 forms.
     if re.fullmatch(r"[0-9.]+", host) or re.fullmatch(r"0[xX][0-9a-fA-F]+", host):
         try:
             literal = ipaddress.ip_address(host)
-            if not literal.is_global:
-                raise SafeNetworkError("Private or non-public IP addresses are blocked.")
+            if not _is_public_unicast_address(literal):
+                raise SafeNetworkError("Private, reserved, or non-unicast IP addresses are blocked.")
             return [str(literal)]
         except ValueError:
             raise SafeNetworkError("Obfuscated or invalid numeric hostnames are blocked.")
@@ -507,8 +612,8 @@ def resolve_public_ips(host: str, port: int) -> list[str]:
         literal = ipaddress.ip_address(host)
         if isinstance(literal, ipaddress.IPv6Address) and literal.ipv4_mapped:
             literal = literal.ipv4_mapped
-        if not literal.is_global:
-            raise SafeNetworkError("Private, loopback, link-local, or reserved IP addresses are blocked.")
+        if not _is_public_unicast_address(literal):
+            raise SafeNetworkError("Private, reserved, or non-unicast IP addresses are blocked.")
         return [str(literal)]
     except ValueError:
         pass
@@ -522,8 +627,8 @@ def resolve_public_ips(host: str, port: int) -> list[str]:
         ip = ipaddress.ip_address(raw_ip)
         if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped:
             ip = ip.ipv4_mapped
-        if not ip.is_global:
-            raise SafeNetworkError(f"Host {host} resolves to a non-public address; request blocked.")
+        if not _is_public_unicast_address(ip):
+            raise SafeNetworkError(f"Host {host} resolves to a non-public or non-unicast address; request blocked.")
         if str(ip) not in ips:
             ips.append(str(ip))
     if not ips:
@@ -584,7 +689,12 @@ class SafeFetcher:
             for host in (allowed_hosts or set()) if str(host).strip()
         }
 
-    def _request(self, url: str, headers: dict[str, str]) -> tuple[http.client.HTTPResponse, http.client.HTTPConnection]:
+    def _request(
+        self,
+        url: str,
+        headers: dict[str, str],
+        timeout: float | None = None,
+    ) -> tuple[http.client.HTTPResponse, http.client.HTTPConnection]:
         parsed = urllib.parse.urlsplit(url)
         if parsed.scheme not in {"http", "https"} or not parsed.hostname:
             raise SafeNetworkError("Only absolute HTTP(S) URLs are supported.")
@@ -606,10 +716,11 @@ class SafeFetcher:
         ips = resolve_public_ips(host, port)
         ip = ips[0]
         conn: http.client.HTTPConnection
+        request_timeout = self.timeout if timeout is None else max(0.1, min(self.timeout, float(timeout)))
         if parsed.scheme == "https":
-            conn = PinnedHTTPSConnection(host, port, ip, self.timeout)
+            conn = PinnedHTTPSConnection(host, port, ip, request_timeout)
         else:
-            conn = PinnedHTTPConnection(host, port, ip, self.timeout)
+            conn = PinnedHTTPConnection(host, port, ip, request_timeout)
         path = urllib.parse.urlunsplit(("", "", parsed.path or "/", parsed.query, ""))
         request_headers = {"User-Agent": USER_AGENT, "Accept": "*/*", "Connection": "close", **headers}
         # Host is explicitly set to the DNS name; TCP is pinned to the resolved IP.
@@ -631,18 +742,33 @@ class SafeFetcher:
                 pass
             raise
 
+    @staticmethod
+    def _set_deadline_timeout(conn: http.client.HTTPConnection, deadline: float) -> None:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            try:
+                conn.close()
+            finally:
+                raise SafeNetworkError("HTTP request exceeded its total time deadline.")
+        if conn.sock is not None:
+            conn.sock.settimeout(remaining)
+
     def fetch_bytes(self, url: str, limit: int = MAX_PAGE_BYTES, accept_html: bool = False) -> FetchResult:
         current = url
         visited: set[str] = set()
+        deadline = time.monotonic() + self.timeout
         for hop in range(self.max_redirects + 1):
             if current in visited:
                 raise SafeNetworkError("Redirect loop detected.")
             visited.add(current)
-            response, conn = self._request(current, {})
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise SafeNetworkError("HTTP request exceeded its total time deadline.")
+            response, conn = self._request(current, {}, timeout=remaining)
+            self._set_deadline_timeout(conn, deadline)
             headers = {k.casefold(): v for k, v in response.getheaders()}
             if response.status in {301, 302, 303, 307, 308}:
                 location = headers.get("location")
-                response.read(4096)
                 conn.close()
                 if not location:
                     raise SafeNetworkError("Redirect response did not include a Location header.")
@@ -652,36 +778,45 @@ class SafeFetcher:
                 continue
             if response.status != 200:
                 detail = response.reason or "HTTP error"
-                response.read(4096)
                 conn.close()
-                raise SafeNetworkError(f"Server returned HTTP {response.status} ({detail}).")
+                raise SafeNetworkError(
+                    f"Server returned HTTP {response.status} ({detail}).",
+                    status_code=response.status,
+                    retry_after=headers.get("retry-after"),
+                )
             content_type = headers.get("content-type", "").split(";", 1)[0].strip().casefold()
             if not accept_html and content_type in {"text/html", "application/xhtml+xml", "application/json", "application/xml", "text/xml"}:
-                response.read(4096)
                 conn.close()
                 raise SafeNetworkError(f"Server returned a webpage/data response ({content_type}), not a game file.")
-            length = headers.get("content-length")
-            if length:
-                try:
-                    if int(length) > limit:
-                        response.read(4096)
-                        conn.close()
-                        raise SafeNetworkError(f"Response exceeds the configured limit ({pretty_bytes(limit)}).")
-                except ValueError:
-                    pass
+            try:
+                expected_length = _declared_content_length(headers, limit, "Response")
+            except SafeNetworkError:
+                conn.close()
+                raise
             chunks: list[bytes] = []
             total = 0
             try:
                 while True:
-                    chunk = response.read(64 * 1024)
+                    self._set_deadline_timeout(conn, deadline)
+                    chunk = response.read1(64 * 1024)
                     if not chunk:
                         break
                     total += len(chunk)
                     if total > limit:
                         raise SafeNetworkError(f"Response exceeded the configured limit ({pretty_bytes(limit)}).")
                     chunks.append(chunk)
+            except http.client.IncompleteRead as exc:
+                raise SafeNetworkError(
+                    "HTTP response ended before its framed body was complete."
+                ) from exc
+            except (TimeoutError, socket.timeout) as exc:
+                raise SafeNetworkError("HTTP response exceeded its total time deadline.") from exc
             finally:
                 conn.close()
+            if expected_length is not None and total != expected_length:
+                raise SafeNetworkError(
+                    f"Incomplete response: expected {expected_length} bytes but received {total}."
+                )
             body = b"".join(chunks)
             if not accept_html and looks_like_web_response(body[:2048]):
                 raise SafeNetworkError("Downloaded content begins like HTML/XML/JSON; it is not accepted as a game file.")
@@ -691,15 +826,19 @@ class SafeFetcher:
     def fetch_to_path(self, url: str, destination: Path, limit: int) -> FetchResult:
         current = url
         visited: set[str] = set()
+        deadline = time.monotonic() + self.timeout
         for hop in range(self.max_redirects + 1):
             if current in visited:
                 raise SafeNetworkError("Redirect loop detected.")
             visited.add(current)
-            response, conn = self._request(current, {})
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise SafeNetworkError("HTTP request exceeded its total time deadline.")
+            response, conn = self._request(current, {}, timeout=remaining)
+            self._set_deadline_timeout(conn, deadline)
             headers = {k.casefold(): v for k, v in response.getheaders()}
             if response.status in {301, 302, 303, 307, 308}:
                 location = headers.get("location")
-                response.read(4096)
                 conn.close()
                 if not location:
                     raise SafeNetworkError("Redirect response did not include a Location header.")
@@ -709,30 +848,29 @@ class SafeFetcher:
                 continue
             if response.status != 200:
                 detail = response.reason or "HTTP error"
-                response.read(4096)
                 conn.close()
-                raise SafeNetworkError(f"Server returned HTTP {response.status} ({detail}).")
+                raise SafeNetworkError(
+                    f"Server returned HTTP {response.status} ({detail}).",
+                    status_code=response.status,
+                    retry_after=headers.get("retry-after"),
+                )
             content_type = headers.get("content-type", "").split(";", 1)[0].strip().casefold()
             if content_type in {"text/html", "application/xhtml+xml", "application/json", "application/xml", "text/xml"}:
-                response.read(4096)
                 conn.close()
                 raise SafeNetworkError(f"Server returned a webpage/data response ({content_type}), not a game file.")
-            length = headers.get("content-length")
-            if length:
-                try:
-                    if int(length) > limit:
-                        response.read(4096)
-                        conn.close()
-                        raise SafeNetworkError(f"File exceeds configured maximum ({pretty_bytes(limit)}).")
-                except ValueError:
-                    pass
+            try:
+                expected_length = _declared_content_length(headers, limit, "File")
+            except SafeNetworkError:
+                conn.close()
+                raise
             destination.parent.mkdir(parents=True, exist_ok=True)
             total = 0
             first = bytearray()
             try:
                 with destination.open("wb") as out:
                     while True:
-                        chunk = response.read(256 * 1024)
+                        self._set_deadline_timeout(conn, deadline)
+                        chunk = response.read1(256 * 1024)
                         if not chunk:
                             break
                         total += len(chunk)
@@ -741,8 +879,20 @@ class SafeFetcher:
                         if len(first) < 2048:
                             first.extend(chunk[:2048 - len(first)])
                         out.write(chunk)
+                    if expected_length is not None and total != expected_length:
+                        raise SafeNetworkError(
+                            f"Incomplete download: expected {expected_length} bytes but received {total}."
+                        )
                     out.flush()
                     os.fsync(out.fileno())
+            except http.client.IncompleteRead as exc:
+                destination.unlink(missing_ok=True)
+                raise SafeNetworkError(
+                    "HTTP download ended before its framed body was complete."
+                ) from exc
+            except (TimeoutError, socket.timeout) as exc:
+                destination.unlink(missing_ok=True)
+                raise SafeNetworkError("HTTP download exceeded its total time deadline.") from exc
             except Exception:
                 try:
                     destination.unlink(missing_ok=True)
@@ -1663,7 +1813,18 @@ def validate_rom(path: Path) -> Validation:
         magic = head[:4]
         if magic not in {b"\x80\x37\x12\x40", b"\x37\x80\x40\x12", b"\x40\x12\x37\x80"}:
             return Validation(False, platform, "invalid", "N64 byte-order magic is invalid.", [])
-        return Validation(True, platform, "structurally_valid", "N64 byte-order signature and minimum bootcode/game-data bounds passed.", ["CIC-dependent checksum was not recomputed.", "No cryptographic reference match was performed."])
+        return Validation(
+            True,
+            platform,
+            "signature_detected",
+            "N64 byte-order signature detected, but file completeness and CIC-dependent checksums are not validated; held from automatic import.",
+            [
+                "The current N64 validator cannot distinguish a complete cartridge image from a truncated file that retains the byte-order signature.",
+                "CIC-dependent CRC1/CRC2 checks were not recomputed.",
+                "No cryptographic reference match was performed.",
+                "The file remains outside the permanent library pending a stronger N64 validator.",
+            ],
+        )
 
     if ext in {".sfc", ".smc"}:
         offset_base = 512 if ext == ".smc" and size % 1024 == 512 else 0
@@ -1852,9 +2013,30 @@ def save_manifest(root: Path, manifest: dict[str, Any]) -> None:
 
 def existing_hashes(root: Path, manifest: dict[str, Any]) -> dict[str, str]:
     hashes: dict[str, str] = {}
+    try:
+        resolved_root = root.resolve()
+    except OSError:
+        resolved_root = root.absolute()
     for entry in manifest.get("entries", []):
-        if isinstance(entry, dict) and entry.get("sha256") and entry.get("relative_path"):
-            hashes[str(entry["sha256"])] = str(entry["relative_path"])
+        if not isinstance(entry, dict) or not entry.get("sha256") or not entry.get("relative_path"):
+            continue
+        try:
+            relative = Path(str(entry["relative_path"]))
+            if relative.is_absolute() or any(part in {"..", ""} for part in relative.parts):
+                continue
+            candidate = (root / relative).resolve(strict=True)
+            if resolved_root not in candidate.parents or not candidate.is_file():
+                continue
+            if candidate.suffix.casefold() not in ROM_PLATFORM:
+                continue
+            actual_digest = sha256_file(candidate)
+            if actual_digest.casefold() == str(entry["sha256"]).casefold():
+                hashes[actual_digest] = str(candidate.relative_to(resolved_root))
+        except (OSError, ValueError, RuntimeError):
+            # Stale, missing, outside-root, or unhashable manifest paths do not
+            # reserve a digest. The library walk below independently verifies
+            # files that still exist.
+            continue
     if root.exists():
         for path in root.rglob("*"):
             if not path.is_file() or path.name == MANIFEST_NAME or any(p.startswith(".") for p in path.relative_to(root).parts):
@@ -2500,18 +2682,13 @@ def _download_candidate_block_reason(
     return ""
 
 
-def process_downloads(config: dict[str, Any]) -> None:
-    root = library_root(config)
-    root.mkdir(parents=True, exist_ok=True)
-    manifest = load_manifest(root)
-    hashes = existing_hashes(root, manifest)
-    state = load_json(DISCOVERIES_PATH, {"candidates": []})
-    candidates = state.get("candidates", []) if isinstance(state, dict) else []
-    if not isinstance(candidates, list):
-        candidates = []
-    source_state = load_json(SOURCES_PATH, {"sources": []})
-    source_rows = source_state.get("sources", []) if isinstance(source_state, dict) else []
-    authorized_sources: dict[str, dict[str, Any]] = {}
+def _eligible_download_candidates(
+    candidates: list[Any],
+    source_rows: list[Any],
+    wishlist: list[dict[str, Any]],
+) -> tuple[list[dict[str, Any]], int, set[str]]:
+    """Apply the exact download-time eligibility checks for both menu and processor."""
+    authorized_source_ids: set[str] = set()
     approved_hosts: set[str] = set()
     for source in source_rows if isinstance(source_rows, list) else []:
         if not isinstance(source, dict) or not source.get("authorized_by_user") or not source.get("enabled", True):
@@ -2525,11 +2702,10 @@ def process_downloads(config: dict[str, Any]) -> None:
         if (source_id and source_parsed.scheme in {"http", "https"} and source_host
                 and not source_parsed.username and not source_parsed.password
                 and not has_sensitive_query(str(source.get("url", "")))):
-            authorized_sources[source_id] = source
+            authorized_source_ids.add(source_id)
             approved_hosts.add(source_host.casefold().rstrip("."))
-    wishlist = load_wishlist()
+
     wishlist_by_key = {wishlist_entry_key(game): game for game in wishlist}
-    authorized_source_ids = set(authorized_sources)
     pending: list[dict[str, Any]] = []
     held = 0
     for candidate in candidates:
@@ -2549,10 +2725,101 @@ def process_downloads(config: dict[str, Any]) -> None:
             held += 1
             continue
         pending.append(candidate)
+    return pending, held, approved_hosts
+
+
+def _latest_catalog_report_summary() -> dict[str, Any] | None:
+    """Read the newest catalog checkpoint without confusing it with download candidates."""
+    report_paths = sorted(REPORT_DIR.glob("catalog_discovery_*.json"))
+    if not report_paths:
+        return None
+    report = load_json(report_paths[-1], None)
+    if not isinstance(report, dict) or report.get("mode") != "catalog_metadata_only":
+        return None
+
+    try:
+        total = int(report.get("wishlist_total"))
+        matched = int(report.get("catalog_matches_this_scan", report.get("wishlist_matched")))
+    except (TypeError, ValueError, OverflowError):
+        return None
+    if isinstance(report.get("wishlist_total"), bool) or isinstance(
+        report.get("catalog_matches_this_scan", report.get("wishlist_matched")), bool
+    ):
+        return None
+    if total <= 0 or matched < 0 or matched > total:
+        return None
+
+    references = report.get("catalog_references_this_scan")
+    try:
+        references = int(references) if references is not None else None
+    except (TypeError, ValueError, OverflowError):
+        references = None
+    if references is not None and references < 0:
+        references = None
+
+    return {
+        "wishlist_total": total,
+        "wishlist_matched": matched,
+        "catalog_references": references,
+        "scan_status": str(report.get("scan_status", "checkpoint")),
+    }
+
+
+def _archive_candidate_status(
+    imported_count: int,
+    duplicate_count: int,
+    quarantined_count: int,
+    member_count: int,
+) -> str:
+    """Summarize extracted archive members without calling duplicates quarantined."""
+    if imported_count > 0:
+        return "imported"
+    if member_count > 0 and duplicate_count == member_count:
+        return "duplicate"
+    return "quarantined"
+
+
+def process_downloads(config: dict[str, Any]) -> None:
+    root = library_root(config)
+    root.mkdir(parents=True, exist_ok=True)
+    manifest = load_manifest(root)
+    hashes = existing_hashes(root, manifest)
+    state = load_json(DISCOVERIES_PATH, {"candidates": []})
+    candidates = state.get("candidates", []) if isinstance(state, dict) else []
+    if not isinstance(candidates, list):
+        candidates = []
+    source_state = load_json(SOURCES_PATH, {"sources": []})
+    source_rows = source_state.get("sources", []) if isinstance(source_state, dict) else []
+    wishlist = load_wishlist()
+    pending, held, approved_hosts = _eligible_download_candidates(candidates, source_rows, wishlist)
     if not pending:
-        print("No eligible high-confidence pending downloads.")
+        print("No eligible direct-file downloads are queued.")
         if held:
             print(f"Held {held} saved candidate(s) because current source authorization, wishlist identity, platform, or URL checks did not pass.")
+        if str(config.get("free_discovery_engine", "catalog_first")).strip().casefold() == "catalog_first":
+            try:
+                catalog_summary = _latest_catalog_report_summary()
+            except Exception:
+                catalog_summary = None
+            if catalog_summary:
+                detail = (
+                    f"Latest catalog scan: {catalog_summary['wishlist_matched']:,}/"
+                    f"{catalog_summary['wishlist_total']:,} exact-title matches"
+                )
+                if catalog_summary["catalog_references"] is not None:
+                    detail += f"; {catalog_summary['catalog_references']:,} page references"
+                status = catalog_summary["scan_status"]
+                if status == "in_progress":
+                    detail += " (last checkpoint; scan may have been interrupted)"
+                elif status == "completed_with_source_warnings":
+                    detail += " (completed with source limitations)"
+                elif status == "complete":
+                    detail += " (complete)"
+                else:
+                    detail += " (completion status not recorded)"
+                print(detail + ".")
+            print("The free catalog scanner stores public page references only. It does not collect game-file URLs or add catalog pages to the direct-file download queue.")
+        print("To add game files already on your device, choose menu option 9: Import local files from a folder.")
         return
     if held:
         print(f"Held {held} saved candidate(s) pending current authorization/identity checks.")
@@ -2594,6 +2861,8 @@ def process_downloads(config: dict[str, Any]) -> None:
                     for warning in warnings[:5]:
                         print("  Archive: " + warning)
                 imported_count = 0
+                duplicate_count = 0
+                quarantined_count = 0
                 wishlist = load_wishlist()
                 if not members:
                     reason = "Archive contained no supported game files or could not be extracted safely. " + " ".join(warnings[:3])
@@ -2613,12 +2882,21 @@ def process_downloads(config: dict[str, Any]) -> None:
                         status, message = import_validated_file(member.path, resolved_title, validation, candidate, root, manifest, hashes, result.final_url, member.original_name)
                         print(f"  {status.upper()}: {member.path.name} — {message}")
                         imported_count += status == "imported"
+                        duplicate_count += status == "duplicate"
+                        quarantined_count += status == "quarantined"
                         continue
                     quarantine_file(member.path, candidate["game_title"], validation, candidate, root, result.final_url)
+                    quarantined_count += 1
                     print(f"  QUARANTINED: {member.path.name} — {validation.summary}")
-                candidate["status"] = "imported" if imported_count else "quarantined"
-                candidate["result"] = (f"{imported_count} member(s) imported; {len(members)-imported_count} member(s) quarantined or skipped."
-                                       if members else "Archive preserved in quarantine because no supported game files were extracted.")
+                candidate["status"] = _archive_candidate_status(
+                    imported_count, duplicate_count, quarantined_count, len(members),
+                )
+                candidate["result"] = (
+                    f"{imported_count} member(s) imported; {duplicate_count} duplicate(s); "
+                    f"{quarantined_count} quarantined."
+                    if members else
+                    "Archive preserved in quarantine because no supported game files were extracted."
+                )
                 # Extraction folders are cleaned in the per-candidate finally
                 # block, so failures cannot leave staging debris and parallel
                 # NUGE instances cannot delete each other's work directories.
@@ -2695,6 +2973,20 @@ def quarantine_file(path: Path, title: str, validation: Validation, candidate: d
     atomic_json(quarantine / "quarantine-manifest.json", log)
 
 
+def _csv_safe_value(value: Any) -> Any:
+    """Neutralize spreadsheet formulas in untrusted text while preserving numbers."""
+    if not isinstance(value, str):
+        return value
+    probe = value.lstrip(" \\t\\r\\n\\v\\f\\x00\\ufeff")
+    if probe[:1] in {"=", "+", "-", "@"}:
+        return "'" + value
+    return value
+
+
+def _csv_safe_row(row: dict[str, Any]) -> dict[str, Any]:
+    return {key: _csv_safe_value(value) for key, value in row.items()}
+
+
 def write_batch_report(rows: list[dict[str, Any]]) -> None:
     stamp = report_stamp()
     csv_path = REPORT_DIR / f"batch_{stamp}.csv"
@@ -2704,7 +2996,7 @@ def write_batch_report(rows: list[dict[str, Any]]) -> None:
     with csv_path.open("w", encoding="utf-8-sig", newline="") as stream:
         writer = csv.DictWriter(stream, fieldnames=fields)
         writer.writeheader()
-        writer.writerows(rows)
+        writer.writerows(_csv_safe_row(row) for row in rows)
     counts: dict[str, int] = {}
     for row in rows:
         counts[row.get("status", "unknown")] = counts.get(row.get("status", "unknown"), 0) + 1
@@ -2936,6 +3228,51 @@ def import_wishlist_file() -> None:
     print(f"Imported {added} new wishlist entries; {len(incoming) - added} already existed. Wishlist total: {len(load_wishlist())}.")
 
 
+def remove_wishlist_title() -> None:
+    data = load_json(WISHLIST_PATH, {"games": []})
+    if not isinstance(data, dict) or not isinstance(data.get("games"), list):
+        print("The saved wishlist has an unexpected structure; nothing was changed.")
+        return
+    games = data["games"]
+    if not games:
+        print("The wishlist is empty.")
+        return
+
+    print("\\nWISHLIST — REMOVE AN ENTRY")
+    for index, game in enumerate(games, 1):
+        if isinstance(game, dict):
+            title = str(game.get("title", "Untitled"))
+            platform = str(game.get("platform", "")).strip()
+        else:
+            title = str(game)
+            platform = ""
+        suffix = f" [{platform}]" if platform else ""
+        print(f"  {index}. {title}{suffix}")
+
+    choice = input("Entry number to remove, or Enter to cancel: ").strip()
+    if not choice:
+        print("No changes made.")
+        return
+    try:
+        index = int(choice) - 1
+        if not 0 <= index < len(games):
+            raise ValueError
+    except ValueError:
+        print("Invalid wishlist entry number.")
+        return
+
+    removed = games[index]
+    title = str(removed.get("title", "Untitled")) if isinstance(removed, dict) else str(removed)
+    confirm = input(f"Remove '{title}' from the saved wishlist? [y/N]: ").strip().casefold()
+    if confirm != "y":
+        print("No changes made.")
+        return
+
+    games.pop(index)
+    atomic_json(WISHLIST_PATH, data)
+    print(f"Removed '{title}'. The original canonical wishlist file was not modified.")
+
+
 def add_wishlist_title() -> None:
     title = input("Game title: ").strip()
     if not title:
@@ -2962,14 +3299,62 @@ def add_wishlist_title() -> None:
 
 def menu(config: dict[str, Any]) -> None:
     while True:
-        root = library_root(config)
-        candidates = load_json(DISCOVERIES_PATH, {"candidates": []}).get("candidates", [])
-        pending = sum(1 for c in candidates if c.get("status") == "discovered" and c.get("confidence", 0) >= 85 and c.get("distribution_type") in AUTO_DISTRIBUTABLE_TYPES)
+        root_display = str(config.get("library_dir", "(not configured)"))
+        wishlist_display = "unavailable"
+        eligible_downloads = 0
+        catalog_summary = None
+        catalog_summary_unavailable = False
+        try:
+            root_display = str(library_root(config))
+            candidates_state = load_json(DISCOVERIES_PATH, {"candidates": []})
+            candidates = (
+                candidates_state.get("candidates", [])
+                if isinstance(candidates_state, dict) else []
+            )
+            if not isinstance(candidates, list):
+                candidates = []
+            source_state = load_json(SOURCES_PATH, {"sources": []})
+            source_rows = source_state.get("sources", []) if isinstance(source_state, dict) else []
+            wishlist = load_wishlist()
+            pending_candidates, _held, _approved_hosts = _eligible_download_candidates(
+                candidates, source_rows, wishlist,
+            )
+            eligible_downloads = len(pending_candidates)
+            wishlist_display = str(len(wishlist))
+            try:
+                catalog_summary = _latest_catalog_report_summary()
+            except Exception:
+                catalog_summary_unavailable = True
+        except KeyboardInterrupt:
+            raise
+        except Exception as exc:
+            print(
+                f"Status summary unavailable: {type(exc).__name__}: {exc}. "
+                "You can still select Exit or try an unaffected menu action."
+            )
         print("\n" + "=" * 58)
         print(" NUGE COLLECTION TOOL")
         print("=" * 58)
-        print(f"Wishlist: {len(load_wishlist())} games | Pending: {pending}")
-        print(f"Library: {root}")
+        print(f"Wishlist: {wishlist_display} games | Eligible direct-file downloads: {eligible_downloads}")
+        if catalog_summary:
+            coverage = (
+                f"{catalog_summary['wishlist_matched']:,}/"
+                f"{catalog_summary['wishlist_total']:,} exact-title matches"
+            )
+            if catalog_summary["catalog_references"] is not None:
+                coverage += f" | {catalog_summary['catalog_references']:,} page references"
+            status = catalog_summary["scan_status"]
+            status_label = {
+                "complete": "complete",
+                "completed_with_source_warnings": "completed with source limitations",
+                "in_progress": "checkpoint; scan may have been interrupted",
+            }.get(status, "completion status not recorded")
+            print(f"Latest catalog discovery: {coverage} ({status_label}).")
+        elif catalog_summary_unavailable:
+            print("Latest catalog discovery summary is unavailable; the saved report was not trusted.")
+        elif str(config.get("free_discovery_engine", "catalog_first")).strip().casefold() == "catalog_first":
+            print("Catalog discovery: no saved catalog report yet; select option 2 to scan page references.")
+        print(f"Library: {root_display}")
         print("\n  1. Add an authorized source")
         print("  2. Discover wishlist matches")
         print("  3. Download, validate and organize batch")
@@ -2980,58 +3365,143 @@ def menu(config: dict[str, Any]) -> None:
         print("  8. Open reports folder")
         print("  9. Import local files from a folder")
         print(" 10. Apply a local IPS/BPS/UPS patch")
-        print(" 11. Exit")
+        print(" 11. Remove a wishlist title")
+        print(" 12. Exit")
         choice = input("\nSelect: ").strip()
-        if choice == "1":
-            url = input("Source page URL: ").strip()
-            label = input("Short name (optional): ").strip()
-            print("\nOnly add sources authorized to distribute homebrew, public-domain games, or official patch files.")
-            print("Commercial wishlist entries default to local-file-only; source approval alone does not unlock their web downloads.")
-            confirm = input("Confirm this source is authorized for the permitted content types above? [y/N]: ").strip().casefold() == "y"
-            if not confirm:
-                print("Source not saved.")
-                continue
-            try:
-                source = add_source(url, label, confirm)
-                print(f"Saved: {source['label']}")
-            except Exception as exc:
-                print(f"Could not save source: {exc}")
-        elif choice == "2":
-            scan_sources(config)
-        elif choice == "3":
-            process_downloads(config)
-        elif choice == "4":
-            import_wishlist_file()
-        elif choice == "5":
-            add_wishlist_title()
-        elif choice == "6":
-            manage_sources()
-        elif choice == "7":
-            audit_library(config)
-        elif choice == "8":
-            REPORT_DIR.mkdir(parents=True, exist_ok=True)
-            try:
-                if os.name == "nt":
-                    os.startfile(str(REPORT_DIR))  # type: ignore[attr-defined]
-                elif sys.platform == "darwin":
-                    os.system(f'open "{REPORT_DIR}"')
-                else:
-                    os.system(f'xdg-open "{REPORT_DIR}" >/dev/null 2>&1')
-            except Exception:
-                print(f"Reports are located at: {REPORT_DIR}")
-        elif choice == "9":
-            import_local_folder(config)
-        elif choice == "10":
-            apply_local_patch(config)
-        elif choice == "11":
-            print("Goodbye.")
+        try:
+            if choice == "1":
+                url = input("Source page URL: ").strip()
+                label = input("Short name (optional): ").strip()
+                print("\nOnly add sources authorized to distribute homebrew, public-domain games, or official patch files.")
+                print("Commercial wishlist entries default to local-file-only; source approval alone does not unlock their web downloads.")
+                confirm = input("Confirm this source is authorized for the permitted content types above? [y/N]: ").strip().casefold() == "y"
+                if not confirm:
+                    print("Source not saved.")
+                    continue
+                try:
+                    source = add_source(url, label, confirm)
+                    print(f"Saved: {source['label']}")
+                except Exception as exc:
+                    print(f"Could not save source: {exc}")
+            elif choice == "2":
+                scan_sources(config)
+            elif choice == "3":
+                process_downloads(config)
+            elif choice == "4":
+                import_wishlist_file()
+            elif choice == "5":
+                add_wishlist_title()
+            elif choice == "6":
+                manage_sources()
+            elif choice == "7":
+                audit_library(config)
+            elif choice == "8":
+                REPORT_DIR.mkdir(parents=True, exist_ok=True)
+                try:
+                    if os.name == "nt":
+                        os.startfile(str(REPORT_DIR))  # type: ignore[attr-defined]
+                    elif sys.platform == "darwin":
+                        os.system(f'open "{REPORT_DIR}"')
+                    else:
+                        os.system(f'xdg-open "{REPORT_DIR}" >/dev/null 2>&1')
+                except Exception:
+                    print(f"Reports are located at: {REPORT_DIR}")
+            elif choice == "9":
+                import_local_folder(config)
+            elif choice == "10":
+                apply_local_patch(config)
+            elif choice == "11":
+                remove_wishlist_title()
+            elif choice == "12":
+                print("Goodbye.")
+                return
+            else:
+                print("Choose a number from 1 to 12.")
+
+        except KeyboardInterrupt:
+            raise
+        except Exception as exc:
+            print(f"Action failed: {type(exc).__name__}: {exc}")
+            print("The menu is still available; no automatic recovery or data reset was attempted.")
+
+
+class SingleInstanceLock:
+    """Prevent two NUGE processes from writing the same local state concurrently."""
+
+    def __init__(self, path: Path) -> None:
+        self.path = Path(path)
+        self._stream = None
+        self._backend = ""
+
+    def acquire(self) -> bool:
+        if self._stream is not None:
+            return True
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        stream = self.path.open("a+b")
+        try:
+            if os.name == "nt":
+                import msvcrt
+
+                stream.seek(0, os.SEEK_END)
+                if stream.tell() == 0:
+                    stream.write(bytes([0]))
+                    stream.flush()
+                stream.seek(0)
+                try:
+                    msvcrt.locking(stream.fileno(), msvcrt.LK_NBLCK, 1)
+                except OSError:
+                    stream.close()
+                    return False
+                self._backend = "windows"
+            else:
+                import fcntl
+
+                try:
+                    fcntl.flock(stream.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+                except (BlockingIOError, OSError):
+                    stream.close()
+                    return False
+                self._backend = "posix"
+            self._stream = stream
+            return True
+        except Exception:
+            stream.close()
+            raise
+
+    def release(self) -> None:
+        stream = self._stream
+        if stream is None:
             return
-        else:
-            print("Choose a number from 1 to 11.")
+        try:
+            stream.seek(0)
+            if self._backend == "windows":
+                import msvcrt
+                msvcrt.locking(stream.fileno(), msvcrt.LK_UNLCK, 1)
+            elif self._backend == "posix":
+                import fcntl
+                fcntl.flock(stream.fileno(), fcntl.LOCK_UN)
+        finally:
+            stream.close()
+            self._stream = None
+            self._backend = ""
+
+    def __enter__(self) -> "SingleInstanceLock":
+        if not self.acquire():
+            raise RuntimeError("Another NUGE Collection Tool instance is already running.")
+        return self
+
+    def __exit__(self, exc_type: Any, exc: Any, traceback: Any) -> None:
+        self.release()
 
 
 def main() -> int:
+    instance_lock = SingleInstanceLock(APP_DIR / ".nuge_instance.lock")
     try:
+        if not instance_lock.acquire():
+            print("NUGE Collection Tool is already running for this installation.")
+            print("Close the other window before starting another instance.")
+            return 2
+
         # Apply the free-mode scanner and hardened ZIP extraction regardless
         # of whether the user launched the .bat wrapper or this script directly.
         from nuge_free_mode import install as install_free_mode
@@ -3044,11 +3514,13 @@ def main() -> int:
         menu(config)
         return 0
     except KeyboardInterrupt:
-        print("\nStopped. Temporary files are kept separate from the permanent library.")
+        print("\\nStopped. Temporary files are kept separate from the permanent library.")
         return 130
     except Exception as exc:
-        print(f"\nFatal error: {type(exc).__name__}: {exc}")
+        print(f"\\nFatal error: {type(exc).__name__}: {exc}")
         return 1
+    finally:
+        instance_lock.release()
 
 
 if __name__ == "__main__":
