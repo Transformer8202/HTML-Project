@@ -161,8 +161,21 @@ def _https_fetcher(core: Any, hosts: set[str], timeout: int) -> Any:
 def _parse_manifest_bytes(core: Any, raw: bytes) -> tuple[dict[str, Any], str]:
     if not raw or len(raw) > MAX_MANIFEST_BYTES:
         raise DistributionManifestError("Manifest is empty or exceeds the 2 MiB safety limit.")
+    def reject_duplicate_keys(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+        result: dict[str, Any] = {}
+        for key, value in pairs:
+            if key in result:
+                raise DistributionManifestError(
+                    f"Publisher manifest contains a duplicate JSON key: {key!r}."
+                )
+            result[key] = value
+        return result
+
     try:
-        manifest = json.loads(raw.decode("utf-8-sig"))
+        manifest = json.loads(
+            raw.decode("utf-8-sig"),
+            object_pairs_hook=reject_duplicate_keys,
+        )
     except (UnicodeError, json.JSONDecodeError) as exc:
         raise DistributionManifestError("Publisher manifest is not valid UTF-8 JSON.") from exc
     if not isinstance(manifest, dict):
@@ -229,12 +242,11 @@ def _match_wishlist_game(core: Any, entry: dict[str, Any], wishlist: list[dict[s
 
 
 def _positive_size(value: Any, maximum: int, label: str) -> int:
-    if isinstance(value, bool):
-        raise DistributionManifestError(f"{label} must be a positive integer.")
-    try:
-        parsed = int(value)
-    except (TypeError, ValueError, OverflowError) as exc:
-        raise DistributionManifestError(f"{label} must be a positive integer.") from exc
+    if isinstance(value, bool) or not isinstance(value, int):
+        raise DistributionManifestError(
+            f"{label} must be a JSON integer (not text or a rounded decimal)."
+        )
+    parsed = value
     if parsed <= 0 or parsed > maximum:
         raise DistributionManifestError(f"{label} is outside the configured size limit.")
     return parsed
@@ -427,7 +439,12 @@ def scan_candidates(
         if not source.get("enabled", True):
             continue
         if source.get("authorized_by_user") is not True or source.get("rights_review_confirmed") is not True:
-            summaries.append({"source": source.get("label", source.get("manifest_url", "")), "status": "blocked", "reason": "User rights review is missing."})
+            summaries.append({
+                "source_id": str(source.get("id", "")),
+                "source": source.get("label", source.get("manifest_url", "")),
+                "status": "blocked",
+                "reason": "User rights review is missing.",
+            })
             continue
         try:
             manifest, manifest_digest = _fetch_manifest(core, source, config)
@@ -448,6 +465,7 @@ def scan_candidates(
                     break
             candidates.extend(fresh)
             summaries.append({
+                "source_id": str(source.get("id", "")),
                 "source": str(source.get("label", source.get("manifest_url", ""))),
                 "publisher": str(manifest.get("publisher", "")),
                 "status": "candidates_found" if fresh else "no_eligible_entries",
@@ -458,6 +476,7 @@ def scan_candidates(
             })
         except Exception as exc:
             summaries.append({
+                "source_id": str(source.get("id", "")),
                 "source": str(source.get("label", source.get("manifest_url", ""))),
                 "status": "scan_failed",
                 "reason": f"{type(exc).__name__}: {exc}",
@@ -483,7 +502,8 @@ def scan_and_update(
     merged: list[dict[str, Any]] = []
     seen_ids: set[str] = set()
     terminal_statuses = {"imported", "duplicate", "rejected", "quarantined"}
-    active_source_ids = {str(row.get("id")) for row in sources if row.get("enabled", True)}
+    summary_by_source = {str(row.get("source_id", "")): row for row in summaries}
+    source_by_id = {str(row.get("id", "")): row for row in sources}
     for old in old_candidates:
         if not isinstance(old, dict):
             continue
@@ -503,8 +523,21 @@ def scan_and_update(
             merged.append(current)
             seen_ids.add(old_id)
         else:
-            old["status"] = "source_withdrawn" if str(old.get("source_id", "")) in active_source_ids else "source_disabled_or_removed"
-            old["result"] = "This entry is no longer present in a currently enabled, reviewed publisher manifest."
+            if old.get("status") in terminal_statuses:
+                merged.append(old)
+                continue
+            source_id = str(old.get("source_id", ""))
+            source_summary = summary_by_source.get(source_id, {})
+            registered_source = source_by_id.get(source_id)
+            if source_summary.get("status") == "scan_failed":
+                old["status"] = "source_validation_failed"
+                old["result"] = "The publisher manifest could not be revalidated. Download is blocked until a successful review/scan."
+            elif registered_source is None or not registered_source.get("enabled", True) or source_summary.get("status") == "blocked":
+                old["status"] = "source_disabled_or_removed"
+                old["result"] = "Publisher source is disabled, removed, or no longer has a valid rights review."
+            else:
+                old["status"] = "source_withdrawn"
+                old["result"] = "This entry is no longer present in the current, successfully fetched publisher manifest."
             merged.append(old)
     for candidate in fresh:
         if candidate["id"] not in seen_ids:
@@ -547,6 +580,8 @@ def refresh_queued_candidates(
     fresh, summaries = scan_candidates(core, wishlist, config)
     fresh_by_id = {item["id"]: item for item in fresh}
     terminal_statuses = {"imported", "duplicate", "rejected", "quarantined"}
+    summary_by_source = {str(row.get("source_id", "")): row for row in summaries}
+    source_by_id = {str(row.get("id", "")): row for row in _load_sources(core)}
     updated: list[dict[str, Any]] = []
     for old in candidates:
         if not isinstance(old, dict) or old.get("candidate_origin") != "authorized_distribution_manifest":
@@ -554,8 +589,21 @@ def refresh_queued_candidates(
             continue
         current = fresh_by_id.get(str(old.get("id", "")))
         if current is None:
-            old["status"] = "source_withdrawn"
-            old["result"] = "Not present in the current, user-reviewed publisher manifest; download blocked."
+            if old.get("status") in terminal_statuses:
+                updated.append(old)
+                continue
+            source_id = str(old.get("source_id", ""))
+            source_summary = summary_by_source.get(source_id, {})
+            registered_source = source_by_id.get(source_id)
+            if source_summary.get("status") == "scan_failed":
+                old["status"] = "source_validation_failed"
+                old["result"] = "Publisher manifest revalidation failed; download blocked rather than assuming the entry was withdrawn."
+            elif registered_source is None or not registered_source.get("enabled", True) or source_summary.get("status") == "blocked":
+                old["status"] = "source_disabled_or_removed"
+                old["result"] = "Publisher source is disabled, removed, or no longer has a valid rights review."
+            else:
+                old["status"] = "source_withdrawn"
+                old["result"] = "Not present in the current, successfully fetched publisher manifest; download blocked."
             updated.append(old)
             continue
         if old.get("status") in terminal_statuses:
