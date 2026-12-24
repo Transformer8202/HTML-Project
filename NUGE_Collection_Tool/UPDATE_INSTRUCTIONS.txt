@@ -1,4 +1,4 @@
-NUGE COLLECTION TOOL v1.4.17 UPDATE
+NUGE COLLECTION TOOL v1.5.0 UPDATE
 ====================================
 
 1. Close the running NUGE Collection Tool.
@@ -10,37 +10,61 @@ NUGE COLLECTION TOOL v1.4.17 UPDATE
    - E:\ROM_Downloader\NUGE_Game_Wishlist.json.
    Keep the original files untouched. Do not reset the catalog cache or index.
 
-3. Replace these program files in E:\ROM_Downloader\NUGE_Collection_Tool:
+3. Replace only these three runtime program files in
+   E:\ROM_Downloader\NUGE_Collection_Tool:
    - nuge_tool.py
    - nuge_free_mode.py
-   - nuge_catalog_discovery.py
+   - nuge_distribution.py
+
+   nuge_catalog_discovery.py is unchanged and does not need replacement.
 
 4. Optional documentation/test files to update:
    - README.txt
    - BUILD_INFO.txt
    - UPDATE_INSTRUCTIONS.txt
-   - test_catalog_discovery.py
+   - PUBLISHER_MANIFEST_GUIDE.md
+   - test_distribution.py
    - test_nuge_tool.py
    - test_free_mode.py
 
 5. Run_NUGE_Collection_Tool.bat and nuge_free_runner.py are unchanged in
-   v1.4.17. The ai_discovery.py module is dormant and is not called by the
-   free launcher/menu.
+   v1.5.0. The new nuge_distribution.py module is imported lazily only when
+   publisher-manifest features are used. The dormant ai_discovery.py module
+   remains unused by the free launcher/menu.
 
 6. Do NOT delete, replace, or reset config.json or the data folder. Keep your
-   saved sources, wishlist, discovery history, catalog index/cache, reports,
-   and library files.
+   saved sources, wishlist, discovery queue, catalog index/cache, reports,
+   publisher registry (if already created), and library files. The new
+   distribution_sources.json file is created only when you register a
+   publisher manifest; it is separate from the catalog index.
 
-7. Launch Run_NUGE_Collection_Tool.bat and confirm the header reports v1.4.17.
-   Run option 2 to refresh catalog classifications. Cached pages are reused
-   within the configured 24-hour window; no cache reset is needed.
+7. Launch Run_NUGE_Collection_Tool.bat and confirm the header reports v1.5.0.
+   Existing catalog matches and files remain in place. Use option 13 only after
+   reviewing a publisher's redistribution terms; use option 2 to check the
+   separate catalog and publisher-manifest sources. ZIP extraction is automatic
+   for supported ZIP files. No cache/index reset is needed.
 
 8. If a JSON corruption warning appears, close the app and preserve the
    original, .bak, and timestamped .corrupt.* files. Do not replace them with
    empty defaults; inspect/recover from a known-good copy before continuing.
 
-WHAT CHANGED
-------------
+WHAT CHANGED IN V1.5.0
+----------------------
+- Add a separate HTTPS publisher-manifest route for content explicitly allowed
+  to be redistributed. It requires a human licence review and exact
+  confirmation, per-file rights declarations, a pinned manifest SHA-256,
+  approved asset hosts, and exact per-file size/SHA-256 metadata.
+- Re-fetch manifests before batch processing. Changed/withdrawn entries are
+  held until reviewed. ZIP publisher bundles must match one declared ROM member
+  by filename, size, and SHA-256.
+- Deduplicate by exact file SHA-256 and organize new imports under
+  Platform/Game Title/Filename. Existing files are not moved; ROM bytes are
+  copied losslessly and re-hashed.
+- Catalog page references remain metadata-only and are never download URLs.
+  Catalog index/cache and user data are not reset or migrated.
+
+WHAT CHANGED IN V1.4.17
+-----------------------
 - Corrupt/unreadable JSON is preserved byte-for-byte and causes a safe stop;
   UTF-8 BOM files are accepted, and unreadable primaries cannot overwrite a
   valid backup during rotation.
@@ -67,6 +91,20 @@ WHAT CHANGED
   validation can be performed.
 - The free catalog mode remains metadata-only; no new paid API, dependency,
   source, subscription, or access-control bypass was added.
+
+V1.5.0 BOUNDARIES AND LIMITATIONS
+----------------------------------
+- NUGE cannot independently certify a publisher's legal claim. User review is
+  required. A changed manifest hash or publisher identity blocks that source
+  until it is removed and re-added after review.
+- Only explicitly distributable homebrew, public-domain, and authorized
+  fan-game entries can be auto-downloaded. Commercial/unspecified wishlist
+  entries remain local-file-only.
+- ZIP is the only automatically extracted archive format. Publisher ZIPs must
+  declare exactly one ROM member. 7z/RAR are not supported.
+- New files are placed in Platform/Game Title folders; existing files are not
+  moved retroactively.
+- No lossy optimization is performed. ROM data is preserved byte-for-byte.
 
 KNOWN LIMITATIONS
 -----------------
