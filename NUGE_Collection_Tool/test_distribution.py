@@ -76,7 +76,7 @@ class DistributionManifestTests(unittest.TestCase):
             "authorized_by_user": True,
             "rights_review_confirmed": True,
             "rights_confirmation_version": 1,
-            "reviewed_manifest_sha256": hashlib.sha256(self.manifest_bytes).hexdigest(),
+            "reviewed_manifest_sha256": hashlib.sha256(manifest_bytes).hexdigest(),
             "enabled": True,
         }
 
@@ -439,6 +439,8 @@ class ManifestDownloadIntegrationTests(unittest.TestCase):
                     distribution._positive_size(value, 1000, "Fixture")
 
     def test_manifest_network_failure_does_not_masquerade_as_withdrawal(self):
+        manifest_url = "https://publisher.example.test/nuge-distribution.json"
+        wishlist = fixture_wishlist()
         old = {
             "id": "old-candidate",
             "candidate_origin": "authorized_distribution_manifest",
@@ -448,8 +450,8 @@ class ManifestDownloadIntegrationTests(unittest.TestCase):
         source = {
             "id": "source-a",
             "source_kind": "authorized_distribution_manifest",
-            "manifest_url": self.url,
-            "url": self.url,
+            "manifest_url": manifest_url,
+            "url": manifest_url,
             "enabled": True,
         }
         with tempfile.TemporaryDirectory() as directory:
@@ -468,13 +470,16 @@ class ManifestDownloadIntegrationTests(unittest.TestCase):
                 }]),
             ):
                 updated, summaries = distribution.refresh_queued_candidates(
-                    core, [old], self.wishlist, {},
+                    core, [old], wishlist, {},
                 )
         self.assertEqual(updated[0]["status"], "source_validation_failed")
         self.assertIn("download blocked", updated[0]["result"])
         self.assertEqual(summaries[0]["status"], "scan_failed")
 
     def test_completed_candidate_history_survives_manifest_withdrawal(self):
+        manifest_url = "https://publisher.example.test/nuge-distribution.json"
+        manifest_bytes = json.dumps(fixture_manifest(gba_fixture()), sort_keys=True).encode("utf-8")
+        wishlist = fixture_wishlist()
         old = {
             "id": "old-candidate",
             "candidate_origin": "authorized_distribution_manifest",
@@ -486,8 +491,8 @@ class ManifestDownloadIntegrationTests(unittest.TestCase):
         source = {
             "id": "source-a",
             "source_kind": "authorized_distribution_manifest",
-            "manifest_url": self.url,
-            "url": self.url,
+            "manifest_url": manifest_url,
+            "url": manifest_url,
             "publisher": "Fixture Publisher",
             "asset_hosts": ["downloads.example.test"],
             "authorized_by_user": True,
@@ -512,7 +517,7 @@ class ManifestDownloadIntegrationTests(unittest.TestCase):
                 }]),
             ):
                 updated, _summaries = distribution.refresh_queued_candidates(
-                    core, [old], self.wishlist, {},
+                    core, [old], wishlist, {},
                 )
         self.assertEqual(updated[0]["status"], "imported")
         self.assertEqual(updated[0]["result"], "Already imported to library.")
