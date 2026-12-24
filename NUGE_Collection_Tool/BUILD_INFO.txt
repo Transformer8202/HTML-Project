@@ -1,9 +1,33 @@
 NUGE COLLECTION TOOL — LIGHTWEIGHT EDITION
 =========================================
-Version: 1.4.17
+Version: 1.5.0
 Build date: 2026-12-23
 Runtime: Python 3.11+ standard library only
 Interface: Interactive Windows terminal menu
+
+V1.5.0 — REVIEWED DISTRIBUTION MANIFESTS AND LOSSLESS ORGANIZER
+-----------------------------------------------------------------
+- Add an opt-in HTTPS JSON manifest route for explicitly redistributable
+  homebrew, public-domain, and authorized fan-game files only.
+- Require an exact user rights-review confirmation, per-entry redistribution
+  declaration, rightsholder, HTTPS licence reference, canonical wishlist
+  title/platform/type match, expected byte size, and SHA-256.
+- Pin the exact reviewed manifest bytes. A changed manifest/publisher is held
+  until the user reviews and re-registers the source.
+- Require explicitly approved asset hosts and enforce HTTPS for manifest and
+  file downloads/redirects. Revalidate the manifest immediately before batch
+  processing.
+- Verify downloaded file/archive size and SHA-256. Publisher ZIPs must contain
+  exactly one declared ROM member with its own filename/size/SHA-256.
+- Retain exact-byte SHA-256 deduplication and non-overwriting atomic imports.
+  New files are organized as Platform/Game Title/Original Filename; existing
+  library files are not migrated or moved.
+- ROM bytes are never altered, transcoded, or lossily recompressed. Download
+  hashes and the staged-copy hash are verified before permanent placement.
+- Keep distribution_sources.json separate from the catalog index/cache.
+  Catalog discovery remains page-reference-only.
+- No paid API, new package, credential, commercial-ROM source, access-control
+  bypass, or automatic rights certification is introduced.
 
 V1.4.17 — FULL AUDIT RELIABILITY HARDENING
 ------------------------------------------------
