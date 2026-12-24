@@ -2700,7 +2700,7 @@ def _download_candidate_block_reason(
                 or has_sensitive_query(str(candidate.get("license_url", "")))):
             return "Publisher manifest licence URL must be a public HTTPS reference."
         if (isinstance(expected_size, bool) or not isinstance(expected_size, int)
-                or expected_size <= 0 or expected_size > DEFAULT_MAX_DOWNLOAD):
+                or expected_size <= 0 or expected_size > 4 * 1024 * 1024 * 1024):
             return "Publisher manifest expected size is invalid."
         if not re.fullmatch(r"[0-9a-f]{64}", expected_sha256):
             return "Publisher manifest expected SHA-256 is invalid."
