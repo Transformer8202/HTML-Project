@@ -100,7 +100,7 @@ class FreeModeTests(unittest.TestCase):
             dummy = DummyCore()
             with patch.object(free_mode, "scan_catalog_sources", return_value=(0, [])) as catalog_scan:
                 free_mode.install(dummy)
-                self.assertEqual(dummy.VERSION, "1.4.17")
+                self.assertEqual(dummy.VERSION, "1.5.0")
                 self.assertIn("1.4.17", dummy.USER_AGENT)
                 self.assertIs(dummy.extract_zip_safely, free_mode.extract_zip_safely)
                 self.assertTrue(dummy._nuge_free_mode_installed)
@@ -209,7 +209,7 @@ class FreeModeTests(unittest.TestCase):
                     "request_delay_ms": 0,
                 })
 
-            imported = library / "GameBoyAdvance" / "Fixture Homebrew.gba"
+            imported = library / "GameBoyAdvance" / "Fixture Homebrew" / "Fixture Homebrew.gba"
             self.assertTrue(imported.is_file())
             self.assertEqual(imported.read_bytes(), bytes(rom))
             saved = json.loads(discoveries.read_text(encoding="utf-8"))
