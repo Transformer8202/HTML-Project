@@ -831,7 +831,7 @@ class ArchiveBatchIdentityTests(unittest.TestCase):
                      patch.object(tool, "STAGING_DIR", staging), \
                      patch.object(tool, "REPORT_DIR", reports):
                     tool.process_downloads(config)
-                files = sorted(p.name for p in (library / "GameBoyAdvance").glob("*.gba"))
+                files = sorted(p.name for p in (library / "GameBoyAdvance").rglob("*.gba"))
                 self.assertEqual(files, ["Pokemon Blue.gba", "Pokemon Red.gba"])
                 manifest = json.loads((library / tool.MANIFEST_NAME).read_text(encoding="utf-8"))
                 titles = {entry["title"] for entry in manifest["entries"]}
@@ -1025,9 +1025,13 @@ class SafetyTests(unittest.TestCase):
             hashes = tool.existing_hashes(root, manifest)
             status, _ = tool.import_validated_file(staged, "Test Game", validation, {"source_label": "fixture"}, root, manifest, hashes)
             self.assertEqual(status, "imported")
+            self.assertEqual(
+                Path(manifest["entries"][0]["relative_path"]),
+                Path("GameBoyAdvance") / "Test Game" / "one.gba",
+            )
             status2, _ = tool.import_validated_file(staged, "Test Game", validation, {"source_label": "fixture"}, root, manifest, hashes)
             self.assertEqual(status2, "duplicate")
-            self.assertEqual(len(list((root / "GameBoyAdvance").glob("*.gba"))), 1)
+            self.assertEqual(len(list((root / "GameBoyAdvance").rglob("*.gba"))), 1)
 
     def test_missing_manifest_file_does_not_block_reimport_of_owned_copy(self):
         with tempfile.TemporaryDirectory() as d:
@@ -1056,7 +1060,7 @@ class SafetyTests(unittest.TestCase):
                 {"source_label": "fixture"}, root, manifest, hashes_after_loss,
             )
             self.assertEqual(status_again, "imported", message)
-            self.assertEqual(len(list((root / "GameBoyAdvance").glob("*.gba"))), 1)
+            self.assertEqual(len(list((root / "GameBoyAdvance").rglob("*.gba"))), 1)
 
 
 
@@ -1159,7 +1163,7 @@ class LocalEndToEndTests(unittest.TestCase):
                          patch.object(tool, "STAGING_DIR", staging), \
                          patch.object(tool, "REPORT_DIR", reports):
                         tool.process_downloads(candidate_config)
-                    imported = list((library / "GameBoyAdvance").glob("*.gba"))
+                    imported = list((library / "GameBoyAdvance").rglob("*.gba"))
                     self.assertEqual(len(imported), 1)
                     saved = __import__("json").loads(discoveries_file.read_text(encoding="utf-8"))
                     self.assertEqual(saved["candidates"][0]["status"], "imported")
@@ -1453,7 +1457,7 @@ class LocalFolderImportTests(unittest.TestCase):
                  patch.object(tool, "STAGING_DIR", staging), \
                  patch.object(tool, "REPORT_DIR", reports):
                 tool.import_local_folder({"library_dir": str(library), "max_download_mb": 4, "max_unpacked_mb": 8, "max_archive_ratio": 120})
-            imported = list((library / "GameBoyAdvance").glob("*.gba"))
+            imported = list((library / "GameBoyAdvance").rglob("*.gba"))
             self.assertEqual(len(imported), 1)
             self.assertEqual(imported[0].read_bytes(), original_bytes)
             self.assertEqual(original.read_bytes(), original_bytes)
@@ -1663,7 +1667,7 @@ class PatchWorkflowTests(unittest.TestCase):
             with patch_module_paths(app_data / "staging", reports):
                 with patch("builtins.input", side_effect=[str(base), str(patch_path), "My Test Hack"]):
                     tool.apply_local_patch(config)
-            output = root / "Library" / "GameBoyAdvance" / "Patched" / "My Test Hack [Patched].gba"
+            output = root / "Library" / "GameBoyAdvance" / "Patched" / "My Test Hack" / "My Test Hack [Patched].gba"
             self.assertTrue(output.is_file())
             self.assertEqual(output.read_bytes(), target)
             self.assertEqual(base.read_bytes(), source)
