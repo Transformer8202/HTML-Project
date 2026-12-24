@@ -202,6 +202,11 @@ def _fetch_manifest(core: Any, source: dict[str, Any], config: dict[str, Any]) -
     saved_publisher = str(source.get("publisher", "")).strip()
     if saved_publisher and core.normalize_text(saved_publisher) != core.normalize_text(str(manifest.get("publisher", ""))):
         raise DistributionManifestError("Publisher identity changed since this manifest was reviewed; re-add it after review.")
+    reviewed_digest = str(source.get("reviewed_manifest_sha256", "")).casefold()
+    if reviewed_digest and reviewed_digest != digest:
+        raise DistributionManifestError(
+            "Manifest contents changed after the rights review. Re-review the new manifest and remove/re-add this registration."
+        )
     return manifest, digest
 
 
@@ -403,6 +408,7 @@ def add_source(
     }
     manifest, _digest = _fetch_manifest(core, source, config or {})
     source["publisher"] = str(manifest["publisher"])
+    source["reviewed_manifest_sha256"] = _digest
     sources.append(source)
     _save_sources(core, sources)
     return source
