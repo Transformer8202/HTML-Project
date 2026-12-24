@@ -3,6 +3,7 @@ from __future__ import annotations
 import hashlib
 import json
 import tempfile
+import urllib.parse
 import unittest
 import zipfile
 from pathlib import Path
