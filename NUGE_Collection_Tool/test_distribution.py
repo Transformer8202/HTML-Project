@@ -76,7 +76,7 @@ class DistributionManifestTests(unittest.TestCase):
             "authorized_by_user": True,
             "rights_review_confirmed": True,
             "rights_confirmation_version": 1,
-            "reviewed_manifest_sha256": hashlib.sha256(manifest_bytes).hexdigest(),
+            "reviewed_manifest_sha256": hashlib.sha256(self.manifest_bytes).hexdigest(),
             "enabled": True,
         }
 
@@ -498,7 +498,7 @@ class ManifestDownloadIntegrationTests(unittest.TestCase):
             "authorized_by_user": True,
             "rights_review_confirmed": True,
             "rights_confirmation_version": 1,
-            "reviewed_manifest_sha256": hashlib.sha256(self.manifest_bytes).hexdigest(),
+            "reviewed_manifest_sha256": hashlib.sha256(manifest_bytes).hexdigest(),
             "enabled": True,
         }
         with tempfile.TemporaryDirectory() as directory:
